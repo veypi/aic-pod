@@ -42,6 +42,10 @@
     "login.phone_label": "手机号",
     "login.phone_code_label": "手机验证码",
     "login.connected_title": "已连接",
+    "login.unreachable_title": "平台不可达",
+    "login.device_disconnected": "设备未连接，正在重连…",
+    "login.device_disconnected_hint": "本机设备已断连，正在自动重连；若长时间未恢复，请检查网络与设备电源",
+    "login.retry_connect": "重试连接",
 
     "consent.title": "欢迎使用 %@",
     "consent.body": "开始使用前，请阅读并同意用户协议与隐私政策。我们按最小必要原则收集数据，不读取通讯录、位置与设备标识符。",
@@ -93,6 +97,8 @@
 
     "common.ok": "好",
     "common.retry": "重试",
+    "common.close": "关闭",
+    "common.minimise": "最小化",
 
     "error.40001": "登录信息有误，请检查后重试",
     "error.40002": "请完整填写登录信息",
@@ -107,7 +113,8 @@
     "error.40901": "该账号已存在",
     "error.42900": "请求过于频繁，请稍后再试",
     "error.unknown": "操作失败，请重试。",
-    "error.50000": "服务暂时不可用，请稍后再试"
+    "error.50000": "服务暂时不可用，请稍后再试",
+    "native.network_error": "无法连接平台服务器，请检查网络或服务器地址后重试"
   },
   "en-US": {
     "app.name": "ivec.ai",
@@ -152,6 +159,10 @@
     "login.phone_label": "Mobile",
     "login.phone_code_label": "Mobile code",
     "login.connected_title": "Connected",
+    "login.unreachable_title": "Platform unreachable",
+    "login.device_disconnected": "Device disconnected, reconnecting…",
+    "login.device_disconnected_hint": "The local device is disconnected and reconnecting automatically; check the network and power if it does not recover",
+    "login.retry_connect": "Retry connection",
 
     "consent.title": "Welcome to %@",
     "consent.body": "Before you start, please read and agree to the Terms of Service and the Privacy Policy. We collect only what the service needs, and never read your contacts, location or device identifiers.",
@@ -203,6 +214,8 @@
 
     "common.ok": "OK",
     "common.retry": "Retry",
+    "common.close": "Close",
+    "common.minimise": "Minimise",
 
     "error.40001": "Check your sign-in details and try again",
     "error.40002": "Complete all required fields",
@@ -217,6 +230,7 @@
     "error.40901": "This account already exists",
     "error.42900": "Too many requests, please try again later",
     "error.unknown": "Something went wrong. Please try again.",
-    "error.50000": "Service temporarily unavailable, please try again later"
+    "error.50000": "Service temporarily unavailable, please try again later",
+    "native.network_error": "Cannot reach the platform server. Check your network or server address, then try again"
   }
 }

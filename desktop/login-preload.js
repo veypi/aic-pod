@@ -10,6 +10,8 @@ if (location.protocol === 'app:' && location.hostname === 'aic' && location.path
       ipcRenderer.on('native:auth:sync', listener)
       return () => ipcRenderer.removeListener('native:auth:sync', listener)
     },
+    // 自绘窗口按钮（登录窗无系统标题栏）：主进程只认 minimise / close。
+    windowAction: action => ipcRenderer.invoke('native:window', String(action || '')),
   }
   try {
     contextBridge.exposeInMainWorld('aicNative', api)

@@ -8,6 +8,23 @@ const { createElectronCookies } = require('./electron-cookies.cjs')
 const { createDeviceIdentity } = require('./device-identity.cjs')
 const { normalizeServer, credentialsFromCookies } = require('./auth-cookies.cjs')
 
+// 远端登录配置拉不到时的降级形态：至少保留密码登录，其余登录方式与三方
+// 一律按「未开启」处理。登录窗靠它把表单渲染出来（否则断网时整页空壳）。
+// providers 必须是新数组：常量冻结，但数组内容仍可被调用方改写。
+const FALLBACK_AUTH_CONFIG = Object.freeze({
+  passwordLogin: true,
+  emailCodeLogin: false,
+  smsCodeLogin: false,
+  registration: false,
+  requireEmail: false,
+  requirePhone: false,
+  emailEnabled: false,
+  smsEnabled: false,
+  termsURL: '',
+  privacyURL: '',
+  providers: Object.freeze([]),
+})
+
 function createNativeApp({
   server,
   safeStorage,
@@ -32,8 +49,17 @@ function createNativeApp({
   let active = false
   let activating = null
   let lastError = ''
+  let lastErrorCode = ''
   let booted = false
   let authConfig = null
+  // 平台可达性（与登录态是两件事）：登录窗的「已连接」必须同时满足
+  // 「登录态有效」与「平台可达」——否则服务一关，窗口还写着「已连接」，
+  // 用户以为一切正常（2026-11-28 实测：4002 已停，登录窗仍显示已连接）。
+  // null = 尚未探测，不据此下结论（未探测时按登录态展示，不误报不可达）。
+  let reachable = null
+  // 本机设备（Session Host）连接状态：由主进程从 state.json 读出后告知
+  // （native-app 是纯模块，不自己读盘）。null = 尚未探测。
+  let deviceState = null
 
   const auth = createNativeAuth({
     server: base,
@@ -55,13 +81,27 @@ function createNativeApp({
     return store.profile()
   }
 
+  // 登录配置按需拉取并缓存；失败清缓存，下次重试重新拉（不缓存失败结果）。
+  const fetchAuthConfig = () => {
+    if (!authConfig) {
+      authConfig = auth.fetchAuthConfig().catch(error => {
+        authConfig = null
+        throw error
+      })
+    }
+    return authConfig
+  }
+
   function state() {
     return {
       ...auth.state(),
       active,
       error: lastError,
+      errorCode: lastErrorCode,
       host_id: currentProfile()?.host_id || '',
       server: base,
+      reachable,
+      device: deviceState,
     }
   }
 
@@ -69,6 +109,7 @@ function createNativeApp({
     if (activating) return activating
     activating = (async () => {
       lastError = ''
+      lastErrorCode = ''
       try {
         await auth.ensureProfile()
         if (!backend.alive()) {
@@ -88,6 +129,7 @@ function createNativeApp({
       } catch (error) {
         active = false
         lastError = error.message || String(error)
+        lastErrorCode = (error && error.code) || ''
         await backend.stop().catch(() => {})
         showLogin(lastError)
         throw error
@@ -128,6 +170,7 @@ function createNativeApp({
   async function switchAccount() {
     active = false
     lastError = ''
+    lastErrorCode = ''
     await backend.stop()
     await auth.signOut()
     showLogin('')
@@ -136,6 +179,7 @@ function createNativeApp({
 
   async function signOut({ remote = false } = {}) {
     lastError = ''
+    lastErrorCode = ''
     await auth.signOut({ remote })
     active = false
     await backend.stop()
@@ -193,6 +237,7 @@ function createNativeApp({
   function handleBackendFatal(error) {
     active = false
     lastError = error?.message || String(error)
+    lastErrorCode = (error && error.code) || ''
     showLogin(lastError)
   }
 
@@ -215,16 +260,33 @@ function createNativeApp({
     loginCode: input => login('loginCode', input),
     register: input => login('register', input),
     sendCode: input => auth.sendCode(input),
-    fetchAuthConfig: () => {
-      if (!authConfig) {
-        authConfig = auth.fetchAuthConfig().catch(error => {
-          authConfig = null
-          throw error
-        })
+    fetchAuthConfig: () => fetchAuthConfig(),
+    // 拉不到远端配置时（断网/平台不可达）不整包失败：登录窗仍要拿到本地文案与
+    // 状态，失败原因单独带回。整包失败会让登录窗退化成没有标签、没有按钮文字的
+    // 空表单，只剩一条原始英文网络错误（2026-11-28 断网实测）。
+    fetchAuthConfigSafe: async () => {
+      try {
+        return { config: await fetchAuthConfig(), error: null }
+      } catch (error) {
+        return {
+          config: { ...FALLBACK_AUTH_CONFIG, providers: [] },
+          error: {
+            message: (error && error.message) || String(error),
+            code: (error && error.code) || '',
+          },
+        }
       }
-      return authConfig
     },
     handleBackendFatal,
+    // 平台可达性由主进程探测后告知（主进程有 probeRoot 与巡检循环，
+    // native-app 自己不再发探测请求——避免两套探测口径不一致）。
+    setReachable: value => {
+      reachable = value === null || value === undefined ? null : !!value
+    },
+    // 设备状态由主进程告知（它才有 state.json 的读法）。
+    setDeviceState: value => {
+      deviceState = value ? { ...value } : null
+    },
     sessionRPC: {
       bootstrap: () => auth.sessionBootstrap(),
       accessToken: () => auth.accessToken().then(access_token => ({ access_token })),
@@ -233,4 +295,4 @@ function createNativeApp({
   }
 }
 
-module.exports = { createNativeApp }
+module.exports = { createNativeApp, FALLBACK_AUTH_CONFIG }

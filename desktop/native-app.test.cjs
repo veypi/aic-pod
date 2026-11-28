@@ -131,3 +131,36 @@ test('连接失败不进入工作区，登出完整停止 Pod 并回原生登录
   assert.equal(ctx.backend.running, false)
   assert.ok(ctx.backend.stops > beforeStop)
 })
+
+test('平台可达性独立于登录态：未探测为 null，探测后随状态带出', async () => {
+  const ctx = await setup()
+  assert.equal(ctx.app.state().reachable, null)
+  ctx.app.setReachable(false)
+  assert.equal(ctx.app.state().reachable, false)
+  ctx.app.setReachable(true)
+  assert.equal(ctx.app.state().reachable, true)
+  ctx.app.setReachable(null)
+  assert.equal(ctx.app.state().reachable, null)
+})
+
+test('已登录但平台不可达：两个维度都如实带出（不再混成一句「已连接」）', async () => {
+  const ctx = await setup()
+  await ctx.app.loginPassword({ username: 'alice', password: 'secret' })
+  ctx.app.setReachable(false)
+  const state = ctx.app.state()
+  assert.equal(state.signedIn, true)
+  assert.equal(state.reachable, false)
+})
+
+test('设备状态独立于登录态与平台可达性（连接页据此显示「设备未连接」）', async () => {
+  const ctx = await setup()
+  assert.equal(ctx.app.state().device, null)
+  ctx.app.setDeviceState({ connected: false, running: true, retrying: true, last_error: '平台不可达' })
+  const state = ctx.app.state()
+  assert.equal(state.device.connected, false)
+  assert.equal(state.device.last_error, '平台不可达')
+  // 平台可达 ≠ 设备已连接：两个维度必须分开。
+  ctx.app.setReachable(true)
+  assert.equal(ctx.app.state().reachable, true)
+  assert.equal(ctx.app.state().device.connected, false)
+})

@@ -269,6 +269,7 @@ function quitFlushingCookies(event) {
 // 路径同样要回收子进程（原先注册在 start() 末尾，这些路径漏 kill 会留下孤儿后端）。
 app.on("will-quit", () => {
   backendCtl.terminate();
+  stopHealthWatch();
 });
 
 // ---- 应用菜单 ----
@@ -370,6 +371,9 @@ async function start() {
     homePath = "/";
 
   nativeApp = await buildNativeApp(host);
+  // 平台可达巡检从启动就开（不依赖登录态）：未登录时登录窗也要知道平台通不通，
+  // 否则服务恢复后没人通知它，界面上会留着上一次的网络错误。
+  startHealthWatch();
   try {
     createTray();
   } catch (err) {
@@ -395,6 +399,9 @@ async function buildNativeApp(server) {
       if (!(await probeRoot(host)))
         throw new Error("平台不可达，请检查服务器地址或网络");
       loadMain(platformUrl());
+      // 开始巡检本机可用性：平台不可达 / 设备断连都切连接页，
+      // 而不是停在半残的工作区（页面侧不感知本机状态）。
+      startHealthWatch();
     },
     onChanged: (authState) => {
       // 登录成功：登录窗让位给工作区。
@@ -406,6 +413,7 @@ async function buildNativeApp(server) {
           payload: authState,
         });
       }
+      // 本机设备状态轮询与平台可达巡检均由健康巡检统一负责（页面不感知）。
     },
   });
   await value.init();
@@ -435,7 +443,12 @@ function showNativeLogin() {
     minWidth: 380,
     maxWidth: 520,
     resizable: true,
-    frame: true,
+    // 不要系统标题栏：macOS 的红绿灯与平台页的操作按钮风格不一致，
+    // 改为窗口内自绘的圆形 icon 按钮（标题栏同时是拖动区）。
+    // 一律 frameless（不用 titleBarStyle+trafficLightPosition 移位：红绿灯
+    // 能否完全移出可视区并不保证，frameless 才彻底没有系统工具栏）。
+    // 拖动靠标题栏的 -webkit-app-region: drag（见 settings-ui/login.html）。
+    frame: false,
     center: true,
     title: "ivec.ai",
     autoHideMenuBar: true,
@@ -823,6 +836,143 @@ async function retryPlatform() {
   }
 }
 
+// ---- 平台健康巡检：运行中服务挂掉 → 切连接页（2026-11-28）----
+// 原有机制只兜住「主框架加载失败」（did-fail-load → loading 页 + 退避复查）。
+// 页面已经加载之后服务再挂掉，动态组件只是拉取失败（页内一条红条），
+// 用户看到的是一个「还能用」的工作区，直到操作失败才发现设备早断了。
+// 这里持续探测平台根：不可达即切到连接页（原生登录窗），恢复后自动回主窗口。
+const healthIntervalMin = 8000; // 巡检间隔（可达时）
+const healthIntervalMax = 30000; // 不可达时的退避上限
+const deviceOfflineGraceMs = 10000; // 设备断连持续多久才切连接页（网络抖动不切）
+let healthTimer = null;
+let healthMs = healthIntervalMin;
+let platformOffline = false; // 当前是否处于「平台不可达」状态
+let deviceOffline = false; // 当前是否处于「本机设备断连」状态
+let deviceDownSince = 0; // 设备开始断连的时间戳（宽限期判定）
+
+function stopHealthWatch() {
+  clearTimeout(healthTimer);
+  healthTimer = null;
+}
+
+function scheduleHealth(delay) {
+  if (healthTimer || quitting) return;
+  healthTimer = setTimeout(runHealthCheck, delay);
+}
+
+async function runHealthCheck() {
+  healthTimer = null;
+  if (quitting) return;
+  // 主框架加载失败时由 loading 页 + 退避复查负责，不重复动作。
+  if (platformWaiting) {
+    scheduleHealth(healthMs);
+    return;
+  }
+  const reachable = await probeRoot(host);
+  if (quitting) return;
+  const signedIn = !!nativeApp?.state().signedIn;
+  if (!reachable) {
+    healthMs = Math.min(healthMs * 2, healthIntervalMax);
+    nativeApp?.setReachable(false);
+    if (!platformOffline) {
+      platformOffline = true;
+      // 已登录：切连接页（主窗口藏起来）；未登录：让登录窗重拉一次状态。
+      if (signedIn) enterConnectMode();
+      else notifyLoginSync();
+    }
+    scheduleHealth(healthMs);
+    return;
+  }
+  healthMs = healthIntervalMin;
+  nativeApp?.setReachable(true);
+  if (platformOffline) {
+    platformOffline = false;
+    // 恢复：已登录回主窗口；未登录通知登录窗重拉（把旧的网络错误擦掉）。
+    if (signedIn) exitConnectMode();
+    else notifyLoginSync();
+  }
+  // 平台可达但本机设备断连：持续超过宽限期才切连接页。
+  await checkDeviceHealth(signedIn);
+  scheduleHealth(healthMs);
+}
+
+// 本机设备（Session Host）健康：读 Go pod 写的 state.json（localStatus）。
+// 断连常是瞬时网络抖动，故要求「持续断连」超过宽限期才切连接页；
+// 恢复后自动回主窗口。平台页不感知本机状态——处置全在桌面端。
+async function checkDeviceHealth(signedIn) {
+  let status = null;
+  try {
+    status = await localStatus();
+  } catch (_) {
+    return;
+  }
+  const connected = !!status?.connected;
+  const running = !!status?.running;
+  nativeApp?.setDeviceState({
+    connected,
+    running,
+    retrying: !!status?.retrying,
+    last_error: status?.last_error || "",
+  });
+  if (!signedIn) return;
+  const down = !connected || !running;
+  if (!down) {
+    deviceDownSince = 0;
+    if (deviceOffline) {
+      deviceOffline = false;
+      exitConnectMode();
+    }
+    return;
+  }
+  if (!deviceDownSince) deviceDownSince = Date.now();
+  if (!deviceOffline && Date.now() - deviceDownSince >= deviceOfflineGraceMs) {
+    deviceOffline = true;
+    enterConnectMode();
+  }
+}
+
+// 通知登录窗重新拉状态（可达性变了、或错误需要清掉时）。
+function notifyLoginSync() {
+  if (loginWin && !loginWin.isDestroyed()) {
+    loginWin.webContents.send("native:auth:sync");
+  }
+}
+
+function startHealthWatch() {
+  stopHealthWatch();
+  healthMs = healthIntervalMin;
+  scheduleHealth(healthMs);
+}
+
+// 切到连接页：主窗口藏起来，连接窗（原生登录页）接管——它有明确的平台地址、
+// 重试入口与本地文案，比停在半残的工作区有用。
+// 平台是否可达由巡检分支各自设置（setReachable），这里只负责切界面。
+function enterConnectMode() {
+  showNativeLogin();
+}
+
+// 平台恢复：回主窗口并重载平台页（服务重启过，旧的页面与会话多半已失效）。
+// reactivate=false 用于「已经 activate 成功」的场景（如登录窗的「重试连接」），
+// 避免重复重连。
+async function exitConnectMode({ reactivate = true } = {}) {
+  nativeApp?.setReachable(true);
+  if (loginWin && !loginWin.isDestroyed()) {
+    loginWin.close();
+    loginWin = null;
+  }
+  if (mainWin && !mainWin.isDestroyed()) {
+    mainWin.show();
+    mainWin.focus();
+  }
+  if (!reactivate) return;
+  try {
+    if (nativeApp) await nativeApp.activate();
+    else loadMain(platformUrl());
+  } catch (_) {
+    /* 原生页展示具体原因 */
+  }
+}
+
 // failedUrl 是否落在当前平台 origin（did-fail-load 只对自家平台回落 loading）
 function samePlatform(url) {
   try {
@@ -1032,22 +1182,45 @@ function registerIpc() {
     // 否则渲染进程只能拿到 "Error invoking remote method 'native:auth': ..." 这种字符串。
     try {
       switch (method) {
-        case "bootstrap":
+        case "bootstrap": {
+          // 本地文案与登录态永远可用；只有远端登录配置受网络影响。
+          // 网络不可达时用降级配置继续渲染表单并单独带回失败原因——
+          // 不能整包丢掉，否则登录窗会变成没有标签、没有按钮文字的空壳，
+          // 只剩一条原始英文网络错误（2026-11-28 断网实测）。
+          // 并行探测平台可达性：登录窗据此区分「已登录」与「平台可达」，
+          // 两者不再混成一句「已连接」（服务关了还显示已连接就是这么来的）。
+          const [{ config, error: configError }, reachable] = await Promise.all([
+            nativeApp.fetchAuthConfigSafe(),
+            probeRoot(host),
+          ]);
+          nativeApp.setReachable(reachable);
           return {
             state: nativeApp.state(),
-            config: await nativeApp.fetchAuthConfig(),
+            config,
+            configError,
             ...nativeLoginTexts(),
           };
+        }
         case "login_password":
+          await assertPlatformReachable();
           return await nativeApp.loginPassword(a);
         case "login_code":
+          await assertPlatformReachable();
           return await nativeApp.loginCode(a);
         case "register":
+          await assertPlatformReachable();
           return await nativeApp.register(a);
         case "send_code":
           return await nativeApp.sendCode(a);
         case "retry":
-          return await nativeApp.activate();
+          // 重连成功即回主窗口：连接模式下主窗口是藏着的，不切回去就等于
+          // 「连上了但界面还停在连接页」。
+          {
+            const result = await nativeApp.activate();
+            platformOffline = false;
+            await exitConnectMode({ reactivate: false });
+            return result;
+          }
         case "switch_account":
           return await nativeApp.switchAccount();
         case "third_party": {
@@ -1066,9 +1239,31 @@ function registerIpc() {
         error: {
           message: (error && error.message) || String(error),
           serverCode: Number(error && error.serverCode) || 0,
+          // 本机错误码（如 network_error）也要过桥：渲染层据此选本地化文案，
+          // 不把原始英文网络错误直接怼给用户。
+          code: (error && error.code) || '',
         },
       };
     }
+  });
+
+  // 登录类操作前先探平台：服务不可达时立即返回本机网络错误码，
+  // 不让用户在「点了没反应」的请求超时里干等（2026-11-29 实测：断网点登录无反应）。
+  async function assertPlatformReachable() {
+    if (await probeRoot(host)) return;
+    const error = new Error("平台不可达");
+    error.code = "network_error";
+    throw error;
+  }
+
+  // 登录窗自绘的窗口按钮（无系统标题栏时的最小化/关闭）。
+  ipcMain.handle("native:window", (event, action) => {
+    if (!hostPolicy.isLoginFrame(event)) throw new Error("forbidden");
+    const win = loginWin;
+    if (!win || win.isDestroyed()) return { ok: true };
+    if (action === "minimise") win.minimize();
+    else if (action === "close") win.hide();
+    return { ok: true };
   });
 
   // 三端统一 App 桥。当前仅启用认证与外链；其他能力由 preload 明确声明为 false。
@@ -1090,7 +1285,22 @@ function registerIpc() {
       case "auth_state":
         return publicNativeAuthState();
       case "auth_refresh":
-        await nativeApp.refresh();
+        // 刷新失败（平台不可达/断网）不应以未捕获异常形式抛出：那会在主进程刷
+        // “Error occurred in handler for 'aic-host:call'” 堆栈。语义上仍报
+        // “本次没续上”（signedIn:false），页面侧据此走 /me 复核路径——与抛异常时
+        // vbase 的降级行为一致，只是不再产生未处理异常。
+        try {
+          await nativeApp.refresh();
+        } catch (error) {
+          return {
+            signedIn: false,
+            refreshFailed: true,
+            error: {
+              message: (error && error.message) || String(error),
+              code: (error && error.code) || "",
+            },
+          };
+        }
         return publicNativeAuthState();
       case "auth_sign_out":
         return await nativeApp.signOut();
@@ -1576,6 +1786,12 @@ function state() {
 }
 
 function focusMain() {
+  // 连接模式（平台不可达）下主窗口是藏着的：托盘「打开」应该唤出连接页，
+  // 而不是把一个拉不到组件的工作区摆到前面。
+  if (platformOffline) {
+    showNativeLogin();
+    return;
+  }
   if (!mainWin) return;
   if (mainWin.isMinimized()) mainWin.restore();
   mainWin.show();

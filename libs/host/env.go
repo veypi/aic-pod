@@ -23,6 +23,26 @@ func NormalizeHostPathList(value string) string {
 	return strings.Join(paths, ":")
 }
 
+// runtimeEnvVars 是 Go 运行时调参变量：只对 pod 自身生效，不应进入 exec 子进程
+// 环境（子进程里的 go build 会被同一个 GOMEMLIMIT 限住，Go 程序会被 gctrace 刷屏）。
+var runtimeEnvVars = map[string]bool{
+	"GOMEMLIMIT": true,
+	"GODEBUG":    true,
+}
+
+// dropRuntimeEnv 从环境序列里摘掉 Go 运行时调参变量（大小写不敏感）。
+func dropRuntimeEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		if runtimeEnvVars[strings.ToUpper(name)] {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
 // HostEnvMapToOS 将 shell 导出的环境转为 OS 环境，不修改调用方的 map。
 // 与 cwd 一样，标准路径变量在进程或 service 协议边界还原，普通值原样传递。
 func HostEnvMapToOS(env map[string]string) map[string]string {

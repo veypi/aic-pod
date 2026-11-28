@@ -7,8 +7,8 @@
   <title>ivec.ai</title>
   <style>
     /* 窗口本身就是登录面板：直接平铺，不再外套一层卡片。 */
-    :root { color-scheme: light; --bg:#f1f8ff; --card:#fff; --fill:rgba(20,32,51,.06); --fg:#142033; --muted:#6d7787; --line:#dfe4ec; --brand:#245fd1; --danger:#c73535; }
-    @media (prefers-color-scheme:dark) { :root { color-scheme:dark; --bg:#11141a; --card:#1b1f27; --fill:rgba(255,255,255,.08); --fg:#edf1f7; --muted:#9aa4b2; --line:#323844; --brand:#8aafff; --danger:#ff9696; } }
+    :root { color-scheme: light; --bg:#f1f8ff; --card:#fff; --fill:rgba(20,32,51,.06); --fg:#142033; --muted:#6d7787; --line:#dfe4ec; --brand:#245fd1; --danger:#c73535; --ok:#2f9e5f; }
+    @media (prefers-color-scheme:dark) { :root { color-scheme:dark; --bg:#11141a; --card:#1b1f27; --fill:rgba(255,255,255,.08); --fg:#edf1f7; --muted:#9aa4b2; --line:#323844; --brand:#8aafff; --danger:#ff9696; --ok:#4ecb80; } }
     * { box-sizing:border-box }
     /* 三方品牌图标：Font Awesome Free 6.7.2 品牌字形（Icons CC BY 4.0 / Fonts SIL OFL 1.1）。
        只搬必要字形与码点，不引整套 FA CSS。 */
@@ -49,8 +49,26 @@
     .fab-chrome:before { content: "\f268" }
     .fab-edge:before { content: "\f282" }
     html,body { height:100% }
+    /* 自绘标题栏（不要系统标题栏）：整条是拖动区，右侧圆形 icon 按钮与平台页
+       header 的图标按钮同风格（无边框、灰、hover 变亮）。 */
+    .titlebar {
+      position:fixed; top:0; left:0; right:0; height:44px; z-index:20;
+      display:flex; align-items:center; gap:4px; padding:0 10px 0 16px;
+      -webkit-app-region:drag;
+    }
+    .titlebar .brand-name { font-size:13px; font-weight:600; color:var(--muted) }
+    .titlebar .spacer { flex:1 }
+    .icon-btn {
+      -webkit-app-region:no-drag;
+      width:30px; height:30px; border:0; border-radius:50%; padding:0;
+      background:transparent; color:var(--muted); cursor:pointer;
+      display:inline-flex; align-items:center; justify-content:center;
+      transition:background 140ms ease, color 140ms ease;
+    }
+    .icon-btn:hover { background:var(--fill); color:var(--fg) }
+    .icon-btn svg { width:15px; height:15px; display:block }
     body {
-      margin:0; padding:32px 20px 20px; background:var(--bg); color:var(--fg);
+      margin:0; padding:56px 20px 20px; background:var(--bg); color:var(--fg);
       font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;
       /* 顶部对齐：切换登录方式/注册时内容只向下展开，品牌区不会跟着跳。 */
       display:flex; flex-direction:column; align-items:center; justify-content:flex-start;
@@ -59,11 +77,6 @@
     /* 表单比窗口高时仍可滚动，但不显示滚动条（原生窗口里没有滚动条才像 App）。 */
     body::-webkit-scrollbar { width:0; height:0 }
     .shell { width:100%; max-width:340px; display:flex; flex-direction:column; align-items:center; gap:26px; position:relative }
-    .settings {
-      position:absolute; top:-4px; right:-4px; border:0; background:transparent; color:var(--muted);
-      font-size:17px; cursor:pointer; padding:6px; line-height:1;
-    }
-    .settings:hover { color:var(--fg) }
     .brand { display:flex; flex-direction:column; align-items:center; gap:10px }
     .brand img { width:52px; height:52px; display:block }
     .brand h1 { margin:0; font-size:18px; font-weight:650; letter-spacing:-0.01em }
@@ -71,6 +84,13 @@
       width:100%;
     }
     .card h2 { margin:0 0 12px; font-size:17px; font-weight:650; text-align:center; letter-spacing:-0.01em }
+    /* 状态点：登录态与平台可达是两个维度，标题旁的状态点说平台通不通。 */
+    .status { display:flex; align-items:center; justify-content:center; gap:9px; margin-bottom:6px }
+    .status h2 { margin:0 }
+    .dot { width:8px; height:8px; border-radius:50%; background:var(--muted); flex:none }
+    .dot.ok { background:var(--ok); box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 16%,transparent) }
+    .dot.bad { background:var(--danger); box-shadow:0 0 0 3px color-mix(in srgb,var(--danger) 16%,transparent) }
+    .status-hint { color:var(--muted); font-size:12px; text-align:center; margin:0 0 14px; line-height:1.5 }
     .social { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; margin-bottom:16px }
     .social-btn {
       border:1px solid var(--line); background:transparent; color:var(--fg); font:inherit; font-size:13px;
@@ -125,8 +145,20 @@
   </style>
 </head>
 <body>
+<div class="titlebar">
+  <span class="brand-name" id="titleName">ivec.ai</span>
+  <span class="spacer"></span>
+  <button class="icon-btn" id="btnSettings" type="button" title="设置" aria-label="设置">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h8M16 7h4M4 12h3M11 12h9M4 17h6M14 17h6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/><circle cx="14" cy="7" r="2.1" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="9" cy="12" r="2.1" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12" cy="17" r="2.1" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+  </button>
+  <button class="icon-btn" id="btnMinimise" type="button" title="最小化" aria-label="最小化">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>
+  </button>
+  <button class="icon-btn" id="btnClose" type="button" title="关闭" aria-label="关闭">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>
+  </button>
+</div>
 <div class="shell">
-  <button class="settings" id="settings" type="button" aria-label="Settings">⚙</button>
   <div class="brand">
     <img src="/assets/icon.png" alt="ivec.ai">
     <h1 id="appName">ivec.ai</h1>
@@ -189,6 +221,7 @@
         <span id="consentText"></span>
       </label>
       <div class="error" id="error" role="alert"></div>
+      <div class="foot"><button class="link" id="retryConfig" type="button" hidden></button></div>
       <button class="primary" id="submit" type="submit"></button>
       <div class="foot"><button type="button" class="link" id="forgot"></button></div>
       <div class="foot"><button type="button" class="link" id="switchMode"></button></div>
@@ -196,7 +229,8 @@
   </section>
 
   <section class="card" id="connectedCard" hidden>
-    <h2 id="connectedTitle"></h2>
+    <div class="status"><span class="dot" id="statusDot"></span><h2 id="connectedTitle"></h2></div>
+    <p class="status-hint" id="statusHint"></p>
     <div class="meta name" id="accountName"></div>
     <div class="meta" id="hostInfo"></div>
     <button class="primary" id="retry" type="button"></button>
@@ -207,27 +241,32 @@
 (() => {
   const $ = id => document.getElementById(id)
   const call = (method, params) => window.aicNative.call(method, params)
-  // 主进程把业务错误包成 {ok:false, error:{message, serverCode}}（不丢业务码）；
+  // 主进程把业务错误包成 {ok:false, error:{message, serverCode, code}}（不丢业务码）；
   // 这里还原成异常对象，渲染层不用再认识 IPC 封装。
   const invoke = async (method, params) => {
     const result = await call(method, params)
     if (result && result.ok === false && result.error) {
       const failure = new Error(result.error.message || '')
       failure.serverCode = Number(result.error.serverCode) || 0
+      failure.code = String(result.error.code || '')
       throw failure
     }
     return result
   }
-  // 错误文案：优先用平台业务码（error.<code>，与网页 $err 同一套语义），否则文原文。
+  // 错误文案：优先用平台业务码（error.<code>，与网页 $err 同一套语义），
+  // 再用本机错误码（native.<code>，如 network_error），否则文原文。
   function describe(failure) {
     const code = failure && failure.serverCode
     if (code && texts['error.' + code]) return texts['error.' + code]
+    const local = failure && failure.code
+    if (local && texts['native.' + local]) return texts['native.' + local]
     const raw = String((failure && failure.message) || failure || '')
     return raw
       .replace(/^Error invoking remote method '[^']*':\s*/, '')
       .replace(/^[A-Za-z]*Error:\s*/, '')
   }
   let config = null
+  let configError = null
   let texts = {}
   let state = null
   let registering = false
@@ -241,12 +280,16 @@
 
   function setBusy(value) {
     busy = value
-    for (const id of ['submit', 'retry', 'switchAccount', 'sendCode', 'sendEmailCode', 'sendPhoneCode']) {
+    for (const id of ['submit', 'retry', 'retryConfig', 'switchAccount', 'sendCode', 'sendEmailCode', 'sendPhoneCode']) {
       const element = $(id)
       if (element) element.disabled = value || cooling.has(id)
     }
     // 三方按钮不在上面的固定清单里（数量随配置变），单独同步一次。
     for (const button of $('social').querySelectorAll('button')) button.disabled = value
+    // 按下后要有即时反馈：按钮文字变「正在连接…」，否则用户只会觉得
+    // 「点了没反应」（2026-11-29 实测：断网点登录无任何反馈）。
+    const submit = $('submit')
+    if (submit) submit.textContent = value ? t('login.connecting') : (registering ? t('login.register') : t('login.submit'))
   }
 
   function legalLink(label, url) {
@@ -299,8 +342,9 @@
         try {
           await invoke('third_party', { provider: provider.code })
         } catch (e) {
+          // 失败原因直接显示，不再重新 bootstrap：重载会擦掉这条提示
+          // （无错误时清空错误区），断网时还要再等一轮超时。
           error(describe(e))
-          await bootstrap()
         } finally {
           setBusy(false)
         }
@@ -347,17 +391,40 @@
     $('phoneCodeLabel').textContent = t('login.phone_code_label')
     $('sendCode').textContent = countdown > 0 ? countdown + 's' : t('login.send_code')
     $('forgot').textContent = t('login.forgot')
-    $('submit').textContent = registering ? t('login.register') : t('login.submit')
+    $('submit').textContent = busy ? t('login.connecting') : (registering ? t('login.register') : t('login.submit'))
     $('switchMode').textContent = registering ? t('login.have_account') : t('login.no_account')
     $('retry').textContent = t('login.retry')
     $('switchAccount').textContent = t('login.switch')
-    $('connectedTitle').textContent = t('login.connected_title')
+    $('retryConfig').textContent = t('common.retry')
+    $('retryConfig').hidden = !configError
+    $('titleName').textContent = t('app.name')
+    $('btnSettings').title = t('login.settings')
+    $('btnSettings').setAttribute('aria-label', t('login.settings'))
+    $('btnMinimise').title = t('common.minimise')
+    $('btnMinimise').setAttribute('aria-label', t('common.minimise'))
+    $('btnClose').title = t('common.close')
+    $('btnClose').setAttribute('aria-label', t('common.close'))
 
     $('formCard').hidden = !!state.signedIn
     $('connectedCard').hidden = !state.signedIn
     if (state.signedIn) {
+      // 三个维度分开显示：登录态 / 平台可达 / 本机设备连接。
+      // 任一不通都不能写「已连接」——用户会以为一切正常（2026-11-28 实测）。
+      // reachable / device 为 null = 尚未探测，不据此下「不可达」的结论。
+      const platformOk = state.reachable !== false
+      const device = state.device || null
+      const deviceOk = !device || device.connected !== false
+      const ok = platformOk && deviceOk
       $('accountName').textContent = state.user?.nickname || state.user?.username || state.user?.id || ''
       $('hostInfo').textContent = state.host_id ? t('login.host') + ': ' + state.host_id : t('login.connecting')
+      $('statusDot').className = 'dot ' + (ok ? 'ok' : 'bad')
+      $('connectedTitle').textContent = !platformOk
+        ? t('login.unreachable_title')
+        : (deviceOk ? t('login.connected_title') : t('login.device_disconnected'))
+      $('statusHint').textContent = !platformOk
+        ? t('native.network_error')
+        : (deviceOk ? '' : (device.last_error || t('login.device_disconnected_hint')))
+      $('retry').textContent = ok ? t('login.retry') : t('login.retry_connect')
       return
     }
 
@@ -386,15 +453,35 @@
     try {
       const result = await invoke('bootstrap')
       config = result.config
+      configError = result.configError || null
       state = result.state
       texts = result.texts || {}
       document.documentElement.lang = result.locale || 'zh-CN'
-      if (state.error) error(describe(state.error))
       render()
+      // 配置拉不到（断网/平台不可达）：表单照常渲染，只是登录方式按降级配置
+      // 呈现，并给出可重试入口——不能因为一次网络失败就交出一页空壳。
+      // 错误区必须“写 + 清”：平台恢复后重新 bootstrap 成功，就要把上一次的网络
+      // 错误擦掉（否则界面上挂着「无法连接平台服务器」，实际早已连上——
+      // 2026-11-28 实测：远端配置已拉到、三方按钮都渲染出来了，错误还在）。
+      if (configError) {
+        error(describe({ code: configError.code, message: configError.message }))
+      } else if (state.signedIn && state.error) {
+        error(describe({ code: state.errorCode, message: state.error }))
+      } else {
+        error('')
+      }
     } catch (e) { error(describe(e)) }
   }
 
-  $('settings').onclick = () => call('open_settings')
+  $('retryConfig').onclick = async () => {
+    error('')
+    setBusy(true)
+    try { await bootstrap() } finally { setBusy(false) }
+  }
+
+  $('btnSettings').onclick = () => call('open_settings')
+  $('btnMinimise').onclick = () => window.aicNative.windowAction?.('minimise')
+  $('btnClose').onclick = () => window.aicNative.windowAction?.('close')
   $('passwordTab').onclick = () => { useCode = false; registering = false; error(''); render() }
   $('codeTab').onclick = () => { useCode = true; registering = false; error(''); render() }
   $('switchMode').onclick = () => { registering = !registering; useCode = false; error(''); render() }
@@ -455,8 +542,9 @@
       $('password').value = ''
       $('confirm').value = ''
     } catch (e) {
+      // 失败原因直接显示，不重新 bootstrap：重载会擦掉这条提示，且断网时
+      // 还要再等一轮超时（用户体感就是「点了登录一点反应都没有」）。
       error(describe(e))
-      await bootstrap()
     } finally { setBusy(false) }
   }
   window.aicNative.onSync(() => bootstrap())

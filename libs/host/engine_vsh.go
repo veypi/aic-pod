@@ -261,6 +261,9 @@ func (c *Client) execScript(ctx context.Context, caller protocol.Caller, reqID s
 	logs := execution.NewLogPair(logOut, logErr)
 
 	inherited := os.Environ()
+	// Go 运行时调参只属于 pod 自身：透传给子进程会把用户的 go build 一起限住
+	// （GOMEMLIMIT）并给用户的 Go 程序刷一屏 GC 轨迹（GODEBUG=gctrace）。
+	inherited = dropRuntimeEnv(inherited)
 	if !p.NoSandbox && !c.options().NoSandbox {
 		inherited = vbox.ScrubEnv(inherited)
 	}

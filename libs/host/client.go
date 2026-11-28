@@ -83,6 +83,9 @@ type Client struct {
 	authToken       string // 凭证前 3 段 JWT（NATS CONNECT token / HTTP Bearer 上线形态；第 4 段 secret 不出设备）
 	secret          string // 凭证第 4 段（HKDF 根：K_tool / RTC 票据）
 	replay          *replayCache
+	// auth 跟踪两类互斥事实（见 authTracker）：取 token 失败（平台不可达）与服务端
+	// 拒凭证（凭证失效）。两者都表现为 NATS 鉴权失败，但只有后者该判死。
+	auth authTracker
 	procs           *vbox.Manager                       // exec 子进程统一托管（§5.8/§5.9）
 	perms           *permissionState                    // 唯一运行权限状态（FS/net/SSH/cmd 基表 + 会话临时授权）
 	vsh             vshState                            // vsh 引擎装配态（script 执行，惰性构建）
@@ -217,34 +220,29 @@ func (c *Client) connect() error {
 		nats.TokenHandler(c.natsTokenHandler),
 		nats.ReconnectWait(2 * time.Second),
 		nats.MaxReconnects(-1),
+		// 鉴权失败不因「同样错误两次」直接放弃重连：桌面 Session 的 token 由宿主进程
+		// 动态提供，取不到 token 常是网络/平台不可达（暂时性），判死会让设备永远回不来。
+		// 真失效与否由 authTracker 按「取 token 是否成功」判定（见 handleAuthRejection）。
+		nats.IgnoreAuthErrorAbort(),
+		nats.ErrorHandler(c.onAsyncError),
 		nats.ReconnectHandler(func(nc *nats.Conn) {
 			c.logf("NATS reconnected, republishing caps")
+			c.auth.resetRejects()
 			c.publishCaps(nc)
 			go c.syncClock()
 			writeState(State{Connected: true, HostID: c.hostID, NATSURL: natsURL, Version: c.options().Version})
 		}),
 		nats.DisconnectErrHandler(func(nc *nats.Conn, err error) {
 			c.logf("NATS disconnected: %v", err)
-			if isAuthError(err) {
-				message := "authentication failed — credential expired or revoked (obtain a new credential and restart)"
-				if c.options().Session != nil {
-					message = "session authentication failed — sign in again or ensure the host to refresh its connection profile"
-				}
-				c.logf("FATAL: %s", message)
-				writeState(State{Connected: false, HostID: c.hostID, NATSURL: natsURL, Version: c.options().Version,
-					LastError: message})
-				go func() {
-					c.lifecycleMu.Lock()
-					defer c.lifecycleMu.Unlock()
-					if c.connection() == nc {
-						c.stopRTC()
-						c.closeConnection()
-					}
-				}()
-			} else if err != nil {
-				writeState(State{Connected: false, HostID: c.hostID, NATSURL: natsURL, Version: c.options().Version,
-					LastError: err.Error(), Retrying: true})
+			if err == nil {
+				return
 			}
+			if isAuthError(err) {
+				c.handleAuthRejection(err.Error())
+				return
+			}
+			writeState(State{Connected: false, HostID: c.hostID, NATSURL: natsURL, Version: c.options().Version,
+				LastError: err.Error(), Retrying: true})
 		}),
 	}
 	if strings.HasPrefix(natsURL, "ws") {
@@ -512,6 +510,127 @@ func (c *Client) heartbeatLoop(ctx context.Context, nc *nats.Conn) {
 		data, _ := json.Marshal(presence)
 		nc.Publish(subj, data)
 	}
+}
+
+// authRejectLimit 是「连续拿着有效 token 仍被服务端拒绝」多少次后判定凭证真失效。
+// 一次拒绝可能只是平台侧临时故障（auth callout 落库失败等），几次都拒绝才是吊销。
+const authRejectLimit = 3
+
+// authRejectWindow 是判死前必须跨越的最短时间：平台侧几十秒的临时鉴权故障
+// 不应把一台健康设备打死（网络恢复后它本可自动重连）。
+const authRejectWindow = 15 * time.Second
+
+// authTracker 跟踪 CONNECT token 的获取结果与服务端鉴权拒绝次数。
+//
+// 平台不可达时 provider 取不到 token，服务端会以「鉴权失败」拒绝 CONNECT ——
+// 那是取 token 失败的后果，不是凭证被吊销。两者不区分，一次断网就会把设备打死：
+// nats.go 连续两次同样的鉴权失败即放弃重连，设备再也回不来（2026-11-28 断网实测）。
+type authTracker struct {
+	mu       sync.Mutex
+	tokenOK  bool      // 最近一次取 token 是否成功
+	tokenErr error     // 最近一次取 token 的失败原因
+	rejects  int       // 连续「带了有效 token 仍被拒」次数
+	firstAt  time.Time // 首次被拒的时刻（判死窗口起点）
+}
+
+// noteTokenOK 记录一次成功取 token。
+func (t *authTracker) noteTokenOK() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.tokenOK = true
+	t.tokenErr = nil
+}
+
+// noteTokenError 记录一次取 token 失败（网络/平台不可达/宿主未就绪）。
+func (t *authTracker) noteTokenError(err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.tokenOK = false
+	t.tokenErr = err
+}
+
+// resetRejects 清零拒绝计数（连接成功后）。
+func (t *authTracker) resetRejects() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.rejects = 0
+	t.firstAt = time.Time{}
+}
+
+// classify 判定一次鉴权拒绝的性质。
+//
+// transient=true：根因是我们没取到 token（网络/平台不可达），可自愈 ——
+// 不计入拒绝次数，保持重连，网络恢复后自动接回。
+// transient=false：我们确实提交了有效 token 仍被拒；连续 strikes 次且跨越
+// authRejectWindow 后才判死（fatal=true）。
+func (t *authTracker) classify(now time.Time) (transient bool, reason string, strikes int, fatal bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.tokenOK {
+		t.rejects = 0
+		t.firstAt = time.Time{}
+		cause := "token unavailable"
+		if t.tokenErr != nil {
+			cause = t.tokenErr.Error()
+		}
+		return true, cause, 0, false
+	}
+	t.rejects++
+	if t.firstAt.IsZero() {
+		t.firstAt = now
+	}
+	strikes = t.rejects
+	fatal = strikes >= authRejectLimit && now.Sub(t.firstAt) >= authRejectWindow
+	return false, fmt.Sprintf("credential rejected by platform (%d/%d)", strikes, authRejectLimit), strikes, fatal
+}
+
+// handleAuthRejection 处理服务端对 CONNECT 的鉴权拒绝。
+//
+// 两种根因，两种处置（2026-11-28 断网实测）：
+//   - transient：我们自己没取到 token（网络/平台不可达）——服务端拒的是「没带凭证」，
+//     不是凭证被吊销。不判死：保持重连，网络恢复后自动接回。
+//   - genuine：我们确实提交了有效 token 仍被拒——连续多次且跨过时间窗才判死
+//     （平台侧几十秒的临时故障不该打死一台健康设备）。
+func (c *Client) handleAuthRejection(reason string) {
+	transient, detail, strikes, fatal := c.auth.classify(time.Now())
+	natsURL := ResolveNATSURL(c.options().Host)
+	if transient {
+		c.logf("NATS auth rejected but token unavailable (%s) — transient, keeping reconnect: %s", detail, reason)
+		writeState(State{Connected: false, HostID: c.hostID, NATSURL: natsURL, Version: c.options().Version,
+			LastError: "平台不可达或凭证获取失败，正在重试连接：" + detail, Retrying: true})
+		return
+	}
+	if !fatal {
+		c.logf("NATS auth rejected: %s — retrying (%d/%d)", detail, strikes, authRejectLimit)
+		writeState(State{Connected: false, HostID: c.hostID, NATSURL: natsURL, Version: c.options().Version,
+			LastError: "凭证被平台拒绝，正在重试：" + detail, Retrying: true})
+		return
+	}
+	message := "authentication failed — credential expired or revoked (obtain a new credential and restart)"
+	if c.options().Session != nil {
+		message = "session authentication failed — sign in again or ensure the host to refresh its connection profile"
+	}
+	c.logf("FATAL: %s", message)
+	writeState(State{Connected: false, HostID: c.hostID, NATSURL: natsURL, Version: c.options().Version, LastError: message})
+	go func() {
+		c.lifecycleMu.Lock()
+		defer c.lifecycleMu.Unlock()
+		c.stopRTC()
+		c.closeConnection()
+	}()
+}
+
+// onAsyncError 是 nats.go 的异步错误回调。鉴权失败在这里以 ErrAuthorization 等
+// 形式出现（CONNECT 被拒时先经 processAuthError，再推到本回调）。
+func (c *Client) onAsyncError(nc *nats.Conn, sub *nats.Subscription, err error) {
+	if err == nil {
+		return
+	}
+	if isAuthError(err) {
+		c.handleAuthRejection(err.Error())
+		return
+	}
+	c.logf("NATS async error: %v", err)
 }
 
 func isAuthError(err error) bool {

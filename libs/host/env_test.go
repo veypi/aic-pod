@@ -8,6 +8,15 @@ import (
 	"testing"
 )
 
+func TestDropRuntimeEnv(t *testing.T) {
+	in := []string{"PATH=/usr/bin", "HOME=/root", "GOMEMLIMIT=1GiB", "GODEBUG=gctrace=1", "godebug=lowercase"}
+	out := dropRuntimeEnv(in)
+	want := []string{"PATH=/usr/bin", "HOME=/root"}
+	if !reflect.DeepEqual(out, want) {
+		t.Fatalf("dropRuntimeEnv=%q, want %q", out, want)
+	}
+}
+
 func TestHostEnvironmentPaths(t *testing.T) {
 	path, home := "/usr/bin:/bin", "/home/agent"
 	if runtime.GOOS == "windows" {

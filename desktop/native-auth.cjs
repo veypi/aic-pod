@@ -90,7 +90,8 @@ function createNativeAuth({
   }
 
   async function authenticate(path, body) {
-    const { response, payload } = await request(path, { method: 'POST', body })
+    // 登录是用户主动操作：超时短一些（默认 20s 太长，用户只会觉得「没反应」）。
+    const { response, payload } = await request(path, { method: 'POST', body, timeout: 10000 })
     const next = credentialsFromResponse(response, payload, now())
     const uid = tokenUID(next.accessToken)
     if (next.user.id !== uid) throw new NativeAuthError('登录用户身份不一致', { code: 'account_mismatch' })

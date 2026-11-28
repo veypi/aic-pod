@@ -128,14 +128,18 @@ func (c *Client) natsToken(ctx context.Context) (string, error) {
 
 // natsTokenHandler 是 nats.TokenHandler 的适配器。nats.go 的回调不能返回 error，
 // 因此 provider 失败时显式记录并返回空 token，让服务端拒绝；绝不复用旧 token。
+// 失败事实同时记入 authTracker：断网导致的取 token 失败会被服务端回成「鉴权失败」，
+// 不区分就会把暂时性网络故障当成凭证吊销（见 handleAuthRejection）。
 func (c *Client) natsTokenHandler() string {
 	token, err := c.natsToken(context.Background())
 	if err != nil {
+		c.auth.noteTokenError(err)
 		if c.logf != nil {
 			c.logf("NATS token provider failed: %v", err)
 		}
 		return ""
 	}
+	c.auth.noteTokenOK()
 	return token
 }
 

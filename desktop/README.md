@@ -27,9 +27,16 @@ Electron Main (Node, main.js)
  │    同源共享同一 nc SharedWorker 实例并持端口；登出/切换账户时与桌宠一并销毁
  ├─ 设置：独立 BrowserWindow（app://aic/settings.html + settings-preload）
  │    管理服务器、工作区、授权与 Pod；不再展示或手工绑定设备 key
- ├─ 平台不可达 / 主框架加载失败：按 10s→20s→30s 复查并恢复原生 Session
+ ├─ 本机可用性巡检：平台不可达（探 {host}/root.html，8s 起步、退避到 30s）或本机设备断连
+ │    （读 Go pod 写的 state.json，持续断连 >10s 才算断，避免网络抖动误切）→ 隐藏主窗口、
+ │    切原生连接页；恢复后自动重载平台页并回主窗口。主框架加载失败另按 10s→20s→30s 复查
  └─ 托盘 / 单实例 / 关闭=隐藏 / 桌宠（独立透明小窗）
 ```
+
+连接页（原生登录窗 `app://aic/login.html`）同时是「本机不可用」的统一落点：不带系统标题栏
+（页面内自绘圆形 icon 按钮，标题栏本身是拖动区），状态按三个维度分开显示——登录态、
+平台可达（`state.reachable`）、本机设备连接（`state.device`）——任一不通都不写「已连接」
+（平台不可达 / 设备未连接正在重连，各有独立文案与重试入口）。
 
 窗口控制与 Desktop 自有 Pod 管理走 `window.aicDesktop` 的固定方法；统一 App 能力走
 `window.aicHost.call/on`，当前启用 auth 与 external，未实现能力显式为 false。普通网页
