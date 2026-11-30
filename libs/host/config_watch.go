@@ -26,6 +26,11 @@ const (
 	// 同一份坏配置的日志间隔：坏配置会被反复重试，日志必须限频——
 	// 否则一份坏配置能刷出几万行日志，真正的错误反而被淹没。
 	commandConfigLogInterval = 60 * time.Second
+	// commandConfigMaxRetry 是失败重试的退避上限。坏配置连续失败时
+	// 间隔指数增长（30s → 60s → … → 10min），不让一份坏配置长期占住
+	// CPU（2026-11-29 实测：manifest 字段不兼容导致 pod 每 2 秒重试一次，
+	// 累计 35806 次全量重建命令表，CPU 与内存一起被拖垮）。
+	commandConfigMaxRetry = 10 * time.Minute
 )
 
 // configReloadGate 决定「这份配置要不要再试」与「失败要不要再记日志」。
@@ -34,6 +39,12 @@ type configReloadGate struct {
 	failed  string    // 最近一次失败的配置指纹
 	lastTry time.Time // 最近一次尝试时刻
 	lastLog time.Time // 最近一次记录失败的时刻
+	// retryDelay 是当前失败重试的退避间隔（成功即归零）。
+	retryDelay time.Duration
+	// attempted 标记「最近一次 shouldTry 确实放行了一次尝试」：退避只随
+	// 真实发生的失败重试递增。没有这次尝试的失败（如装配流程在重试前
+	// 就短路）不该把退避推得比实际更快。
+	attempted bool
 }
 
 // shouldTry 判断这份配置现在要不要再装配一次（并记下尝试时刻）。
@@ -41,19 +52,41 @@ func (g *configReloadGate) shouldTry(fingerprint string, now time.Time) bool {
 	if fingerprint == g.last {
 		return false
 	}
-	if fingerprint == g.failed && now.Sub(g.lastTry) < commandConfigRetryInterval {
-		return false
+	if fingerprint == g.failed {
+		// 同一份坏配置：按退避间隔重试（越失败越疏），不占着 CPU 空转。
+		// 退避尚未初始化时用基础间隔（首次失败后由 fail() 设定）。
+		delay := g.retryDelay
+		if delay <= 0 {
+			delay = commandConfigRetryInterval
+		}
+		if now.Sub(g.lastTry) < delay {
+			return false
+		}
 	}
 	g.lastTry = now
+	g.attempted = true
 	return true
 }
 
-// fail 记录一次失败，返回是否该写日志。
+// fail 记录一次失败，返回这次要不要写日志。
 func (g *configReloadGate) fail(fingerprint string, now time.Time) bool {
 	write := fingerprint != g.failed || now.Sub(g.lastLog) >= commandConfigLogInterval
 	g.failed = fingerprint
 	if write {
 		g.lastLog = now
+	}
+	// 退避递增（封顶 commandConfigMaxRetry）：只随真实发生的失败重试递增。
+	if g.attempted {
+		g.attempted = false
+		if g.retryDelay < commandConfigMaxRetry {
+			g.retryDelay *= 2
+			if g.retryDelay < commandConfigRetryInterval {
+				g.retryDelay = commandConfigRetryInterval
+			}
+			if g.retryDelay > commandConfigMaxRetry {
+				g.retryDelay = commandConfigMaxRetry
+			}
+		}
 	}
 	return write
 }
@@ -62,6 +95,8 @@ func (g *configReloadGate) fail(fingerprint string, now time.Time) bool {
 func (g *configReloadGate) applied(fingerprint string) {
 	g.last = fingerprint
 	g.failed = ""
+	g.retryDelay = 0
+	g.attempted = false
 }
 
 // watchCommandConfig 轮询配置文件指纹，变化时重装配统一命令段。
