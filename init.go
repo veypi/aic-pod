@@ -17,6 +17,7 @@
 package pod
 
 import (
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -25,10 +26,26 @@ import (
 	"github.com/veypi/vigo/logv"
 )
 
+// MemoryLimit 是 pod 自身的堆软上限（Go 内存限制，不是硬上限）。
+//
+// pod 是常驻设备端进程，与用户的其他程序同机。2026-11-29 实测：桌面端
+// 内嵌 pod 因常驻索引 + 事件风暴吃到 112GB，把整机 64GB 的内存与
+// 40GB 的 swap 全耗尽，桌面客户端乃至整机卡死。设软上限后，堆逼近
+// 上限时 Go 会更积极地 GC（而不是无限增长把整机拖垮）。
+//
+// 3GB 的构成：全覆盖内容索引的堆约 2.1GB（348.7MB 语料实测，见
+// libs/indexer 的放大说明）+ 约 900MB 给命令表、MCP 连接、执行缓冲与
+// GC 余量。上限是软限：堆逼近时 Go 更积极地 GC，不是硬杀。
+const MemoryLimit = 3 << 30
+
 // Start 启动 host 会话：已绑定（key 非空）自动连接平台，未绑定仅提示。
 func Start() error {
 	cfg.Global.Normalize()
 	logv.WithNoCaller.Info().Msgf("working on: %s", cfg.Global.WorkDir)
+	// 堆软上限：堆逼近上限时 GC 更积极，不让 pod 吃穿整机内存。
+	if old := debug.SetMemoryLimit(MemoryLimit); old > 0 {
+		logv.Info().Msgf("memory limit set to %d MiB (was %d MiB)", MemoryLimit>>20, old>>20)
+	}
 	// 已绑定 → 自动连接 host（失败按指数退避后台重试，不阻断启动）
 	if cfg.Global.Key != "" {
 		if err := host.Start(*cfg.Global); err != nil {

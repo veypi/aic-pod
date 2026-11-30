@@ -8,11 +8,13 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/veypi/aic-pod"
 	"github.com/veypi/aic-pod/cfg"
 	"github.com/veypi/aic-pod/libs/host"
 	"github.com/veypi/vigo/logv"
@@ -158,6 +160,10 @@ type desktopSessionProfile struct {
 // runDesktopSession 取得稳定 Host 档案后启动 Session Host。每次 NATS 连接、
 // 重连及普通 HTTP 请求都通过 access_token RPC 向主进程取最新 Web access token。
 func runDesktopSession() error {
+	// 堆软上限：与 pod.Start 同一口径（desktop-session 不经 pod.Start）。
+	if old := debug.SetMemoryLimit(pod.MemoryLimit); old > 0 {
+		logv.Info().Msgf("memory limit set to %d MiB (was %d MiB)", pod.MemoryLimit>>20, old>>20)
+	}
 	rpc := newDesktopRPC(os.Stdin, os.Stdout)
 	defer rpc.close(nil)
 
