@@ -23,13 +23,15 @@ func TestBrokenPackageDoesNotBreakRegistry(t *testing.T) {
 		[]byte(`{"schema":1,"host":{"good_cmd":{"run":["bin/good"]}}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// 坏包：manifest 是 schema 1 之前的旧结构，严格解析直接拒绝。
+	// 坏包：manifest 是 schema 1 之前的旧结构（顶层 commands），直接拒绝。
+	// 注：未知字段（如平台新增的 ui.launcher）不算坏包——未知字段被忽略，
+	// 版本不对齐不该让整包报废（2026-11-29 事故根因）。
 	bad := filepath.Join(root, "bad")
 	if err := os.MkdirAll(bad, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(bad, "manifest.json"),
-		[]byte(`{"schema":1,"ui":{"launcher":{"main":{"page":"index"}}}}`), 0o644); err != nil {
+		[]byte(`{"schema":1,"commands":{"legacy":{"run":["bin/legacy"]}}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	state := commandPackageState{NextOrder: 4, Packages: map[string]commandPackageRecord{

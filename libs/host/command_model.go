@@ -135,6 +135,10 @@ func (d *hostCommand) mcpConfig() mcpx.Config {
 
 var addressEnvPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+// parseCommandManifest 解析设备侧命令声明。
+//
+// 设备端只消费 manifest 的 host 段（命令定义与流），ui 段由平台消费；
+// 未知字段由权威解析器统一忽略（aic-skills/manifest），平台与设备同口径。
 func parseCommandManifest(data []byte) (*commandManifest, error) {
 	parsed, err := skillmanifest.Parse(data)
 	if err != nil {
