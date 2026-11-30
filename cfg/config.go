@@ -24,7 +24,7 @@ const DefaultHost = "https://ivec-ai.com"
 
 // Version 客户端版本：Makefile -X github.com/veypi/aic-pod/cfg.Version 注入 git
 // 版本，未注入时以此兑底。发版只改本变量；desktop 版本由构建同步。
-var Version = "v0.11.1"
+var Version = "v0.11.2"
 
 // DeviceType 客户端类型（cli/desktop），启动时固定（desktop main 覆盖为 "desktop"）。
 var DeviceType = "cli"
@@ -84,8 +84,28 @@ type Options struct {
 	Host          string                      `json:"host" yaml:"host" default:"https://ivec-ai.com" desc:"platform address (NATS endpoint inferred)"`
 	Key           string                      `json:"key" yaml:"key" desc:"device credential <host_id>.<vbase credential> (from platform device page)"`
 	WorkDir       string                      `json:"work_dir" yaml:"work_dir" desc:"working directory for exec (default: ~/aic)"`
-	IndexRoots    []string                    `json:"index_roots,omitempty" yaml:"index_roots" desc:"resident rg filename/content index roots (default: work_dir)"`
-	ExecTimeout   string                      `json:"exec_timeout" yaml:"exec_timeout" default:"30m" desc:"exec background timeout"`
+	IndexDisabled bool                        `json:"index_disabled" yaml:"index_disabled" desc:"disable the resident rg index (rg always walks live; default false)"`
+	// IndexMaxBytes 是常驻索引摄入的内容语料字节上限（0 = 用内置默认 384MB）。
+	//
+	// 实测（pod 真实坐标系，/Users/veypi/ivec 语料 348.7MB）：
+	//   预算  64MB → 索引堆  407MB，内容查询候选 19887（≈全量，无加速）
+	//   预算 192MB → 索引堆 1068MB，内容查询候选 14198（≈全量，无加速）
+	//   预算 384MB → 索引堆 2118MB，内容查询候选    93（完全加速）
+	// 临界点是「预算覆盖全部语料」：预算不足时三元组只建了一部分，查询仍
+	// 返回几乎全部候选 = 白建还吃内存。默认 384MB 刚好覆盖 348.7MB 语料。
+	//
+	// 注意索引堆约为语料的 6 倍——三元组集合 + 倒排表的放大。
+	IndexMaxBytes int64 `json:"index_max_bytes" yaml:"index_max_bytes" default:"402653184" desc:"resident index content budget in bytes (0 = default 384MB; -1 = index file names only)"`
+	// WalkIgnoreDirs 是目录遍历/索引的「自定义忽略目录」清单（规则 2）。
+	// nil = 用库内缺省（node_modules/vendor/…，刻意不含 dist/build/
+	// target/coverage——那些名字常是用户自己的业务目录）。
+	WalkIgnoreDirs []string `json:"walk_ignore_dirs" yaml:"walk_ignore_dirs" desc:"directory names skipped by fs rg/ls and the resident index (empty = built-in defaults)"`
+	// WalkMaxChildren 是规模限制的广度上限（规则 3）：目录直接子节点数
+	// 超过它就停止递归与索引。0 = 用缺省 500。
+	WalkMaxChildren int `json:"walk_max_children" yaml:"walk_max_children" default:"500" desc:"max direct children per directory (fs rg/ls + index); 0 = default 500"`
+	// WalkMaxDepth 是规模限制的深度上限（规则 3）：0 = 用缺省 10。
+	WalkMaxDepth int    `json:"walk_max_depth" yaml:"walk_max_depth" default:"10" desc:"max recursion depth (fs rg/ls + index); 0 = default 10"`
+	ExecTimeout  string `json:"exec_timeout" yaml:"exec_timeout" default:"30m" desc:"exec background timeout"`
 	// HomePath 默认打开地址（desktop 启动/托盘打开时加载 host+HomePath）：
 	// 必须为 / 开头的路径（如 /、/a、/agents），默认 /。
 	HomePath string `json:"home_path" yaml:"home_path" default:"/" desc:"default page path to open on platform (must start with /)"`
