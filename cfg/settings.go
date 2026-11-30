@@ -14,21 +14,27 @@ import (
 
 // SettingsView 是设置面读视图（含 key——设置窗口需显示当前凭证；仅本机同用户进程可见）。
 type SettingsView struct {
-	Version     string   `json:"version"`
-	Host        string   `json:"host"`
-	Key         string   `json:"key"`
-	WorkDir     string   `json:"work_dir"`
-	IndexRoots  []string `json:"index_roots"`
-	ExecTimeout string   `json:"exec_timeout"`
-	HomePath    string   `json:"home_path"`
-	ExecPolicy  string   `json:"exec_policy"`
-	ExecRules   []string `json:"exec_rules"`
-	FsPolicy    string   `json:"fs_policy"`
-	FsRules     []string `json:"fs_rules"`
-	NetPolicy   string   `json:"net_policy"`
-	NetRules    []string `json:"net_rules"`
-	SshPolicy   string   `json:"ssh_policy"`
-	SshRules    []string `json:"ssh_rules"`
+	Version string `json:"version"`
+	Host    string `json:"host"`
+	Key     string `json:"key"`
+	WorkDir string `json:"work_dir"`
+	// IndexDisabled / IndexMaxBytes 是常驻索引的两个旋钮：总开关与内容预算。
+	IndexDisabled bool  `json:"index_disabled"`
+	IndexMaxBytes int64 `json:"index_max_bytes"`
+	// Walk* 是目录遍历/索引的三条跳过规则的旋钮（见 walkrules）。
+	WalkIgnoreDirs  []string `json:"walk_ignore_dirs"`
+	WalkMaxChildren int      `json:"walk_max_children"`
+	WalkMaxDepth    int      `json:"walk_max_depth"`
+	ExecTimeout     string   `json:"exec_timeout"`
+	HomePath        string   `json:"home_path"`
+	ExecPolicy      string   `json:"exec_policy"`
+	ExecRules       []string `json:"exec_rules"`
+	FsPolicy        string   `json:"fs_policy"`
+	FsRules         []string `json:"fs_rules"`
+	NetPolicy       string   `json:"net_policy"`
+	NetRules        []string `json:"net_rules"`
+	SshPolicy       string   `json:"ssh_policy"`
+	SshRules        []string `json:"ssh_rules"`
 }
 
 // SettingsSnapshot 返回当前有效配置（cfg.Global：启动解析值；caller 需已 cfg.Load）。
@@ -37,9 +43,12 @@ type SettingsView struct {
 func SettingsSnapshot() *SettingsView {
 	o := Global
 	return &SettingsView{Version: Version,
-		Host: o.Host, Key: o.Key, WorkDir: o.WorkDir, IndexRoots: o.IndexRoots, ExecTimeout: o.ExecTimeout,
-		HomePath:   o.NormalizedHomePath(),
-		ExecPolicy: o.ExecPolicy, ExecRules: o.ExecRules,
+		Host: o.Host, Key: o.Key, WorkDir: o.WorkDir,
+		IndexDisabled: o.IndexDisabled, IndexMaxBytes: o.IndexMaxBytes,
+		WalkIgnoreDirs: o.WalkIgnoreDirs, WalkMaxChildren: o.WalkMaxChildren, WalkMaxDepth: o.WalkMaxDepth,
+		ExecTimeout: o.ExecTimeout,
+		HomePath:    o.NormalizedHomePath(),
+		ExecPolicy:  o.ExecPolicy, ExecRules: o.ExecRules,
 		FsPolicy: o.FsPolicy, FsRules: o.FsRules,
 		NetPolicy: o.NetPolicy, NetRules: o.NetRules,
 		SshPolicy: o.SshPolicy, SshRules: o.SshRules}
@@ -55,19 +64,29 @@ func SettingsSnapshot() *SettingsView {
 // 列表 nil = 不改（保持现状），非 nil（含空数组）= 整体替换——空数组即清空，
 // 也是撤销 grant --permanent 条目的出口（删行即撤销）。
 type SettingsUpdate struct {
-	Host        string    `json:"host"`
-	WorkDir     string    `json:"work_dir"`
-	IndexRoots  *[]string `json:"index_roots"`
-	ExecTimeout string    `json:"exec_timeout"`
-	HomePath    string    `json:"home_path"`
-	ExecPolicy  string    `json:"exec_policy"`
-	ExecRules   *[]string `json:"exec_rules"`
-	FsPolicy    string    `json:"fs_policy"`
-	FsRules     *[]string `json:"fs_rules"`
-	NetPolicy   string    `json:"net_policy"`
-	NetRules    *[]string `json:"net_rules"`
-	SshPolicy   string    `json:"ssh_policy"`
-	SshRules    *[]string `json:"ssh_rules"`
+	Host    string `json:"host"`
+	WorkDir string `json:"work_dir"`
+	// IndexDisabled 是常驻索引总开关（true = 不建索引，rg 每次实时走盘）。
+	// nil = 不改。
+	IndexDisabled *bool `json:"index_disabled"`
+	// IndexMaxBytes 是内容索引预算（字节）。nil = 不改；-1 = 只索引文件名；
+	// 0 = 恢复默认（192MB）。
+	IndexMaxBytes *int64 `json:"index_max_bytes"`
+	// WalkIgnoreDirs 是自定义忽略目录清单（整体替换；nil = 不改）。
+	// WalkMaxChildren / WalkMaxDepth 是规模限制（nil = 不改；0 = 恢复缺省）。
+	WalkIgnoreDirs  *[]string `json:"walk_ignore_dirs"`
+	WalkMaxChildren *int      `json:"walk_max_children"`
+	WalkMaxDepth    *int      `json:"walk_max_depth"`
+	ExecTimeout     string    `json:"exec_timeout"`
+	HomePath        string    `json:"home_path"`
+	ExecPolicy      string    `json:"exec_policy"`
+	ExecRules       *[]string `json:"exec_rules"`
+	FsPolicy        string    `json:"fs_policy"`
+	FsRules         *[]string `json:"fs_rules"`
+	NetPolicy       string    `json:"net_policy"`
+	NetRules        *[]string `json:"net_rules"`
+	SshPolicy       string    `json:"ssh_policy"`
+	SshRules        *[]string `json:"ssh_rules"`
 }
 
 // authCfg 把本次提交的授权字段收成校验快照：nil 列表 = 不改（校验时视为空表），
@@ -130,25 +149,38 @@ func (u *SettingsUpdate) Apply() error {
 		wd = abs
 	}
 	fileCfg.WorkDir = wd
-	if u.IndexRoots != nil {
-		roots := make([]string, 0, len(*u.IndexRoots))
-		for _, configured := range *u.IndexRoots {
-			root := strings.TrimSpace(configured)
-			if root == "" {
-				continue
-			}
-			root = ExpandHome(root)
-			abs, err := filepath.Abs(root)
-			if err != nil {
-				return &InvalidArg{Field: "index_roots", Reason: err.Error()}
-			}
-			st, err := os.Stat(abs)
-			if err != nil || !st.IsDir() {
-				return &InvalidArg{Field: "index_roots", Reason: "not a directory: " + abs}
-			}
-			roots = append(roots, abs)
+	if u.IndexDisabled != nil {
+		fileCfg.IndexDisabled = *u.IndexDisabled
+	}
+	if u.IndexMaxBytes != nil {
+		bytes := *u.IndexMaxBytes
+		if bytes < -1 {
+			return &InvalidArg{Field: "index_max_bytes", Reason: "must be -1 (file names only), 0 (default) or a positive byte count"}
 		}
-		fileCfg.IndexRoots = roots
+		fileCfg.IndexMaxBytes = bytes
+	}
+	if u.WalkIgnoreDirs != nil {
+		dirs := make([]string, 0, len(*u.WalkIgnoreDirs))
+		for _, name := range *u.WalkIgnoreDirs {
+			name = strings.TrimSpace(name)
+			if name == "" || strings.ContainsAny(name, "/\\") {
+				return &InvalidArg{Field: "walk_ignore_dirs", Reason: "must be plain directory names (no path separators)"}
+			}
+			dirs = append(dirs, name)
+		}
+		fileCfg.WalkIgnoreDirs = dirs
+	}
+	if u.WalkMaxChildren != nil {
+		if *u.WalkMaxChildren < 0 {
+			return &InvalidArg{Field: "walk_max_children", Reason: "must be 0 (default) or a positive limit"}
+		}
+		fileCfg.WalkMaxChildren = *u.WalkMaxChildren
+	}
+	if u.WalkMaxDepth != nil {
+		if *u.WalkMaxDepth < 0 {
+			return &InvalidArg{Field: "walk_max_depth", Reason: "must be 0 (default) or a positive limit"}
+		}
+		fileCfg.WalkMaxDepth = *u.WalkMaxDepth
 	}
 	fileCfg.ExecTimeout = strings.TrimSpace(u.ExecTimeout)
 	u.applyAuth(fileCfg)

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/veypi/aic-pod/libs/walkrules"
 )
 
 // fsRg 实现 rg（§4.6）：内容搜索与文件列举。JSON 参数：
@@ -231,7 +233,6 @@ func fsRg(ctx context.Context, env *Env, p *fsParams) (*Result, error) {
 		clampNote(res, "limit", p.Limit, limit)
 		return res, err
 	}
-
 	for _, re := range rgUnsupportedPatterns {
 		if re.MatchString(p.Pattern) {
 			return nil, fsErr("rg", "%s", rgUnsupportedHint)
@@ -264,6 +265,7 @@ func fsRg(ctx context.Context, env *Env, p *fsParams) (*Result, error) {
 	// 单文件直搜（显式路径不受 glob 过滤，也不做 minified 跳过）；目录搜索
 	// 边遍历边扫描，达到输出限制立即停止，不再预先收集完整候选文件集。
 	var files rgFileIter
+	var skips []walkrules.Skip
 	includeMinified := p.All
 	if !info.IsDir() {
 		files = func(yield func(string) bool) error {
@@ -271,14 +273,17 @@ func fsRg(ctx context.Context, env *Env, p *fsParams) (*Result, error) {
 			return nil
 		}
 		includeMinified = true
-	} else if indexed, ok := rgIndexedContent(ctx, env, abs, p.Pattern, p.Glob, p.All, nil); ok {
+	} else if indexed, ok := rgIndexedContent(ctx, env, abs, p.Pattern, p.Glob, p.All, nil, &skips); ok {
 		files = indexed
+		// 索引侧的跳过记录（若索引暴露）：同一套规则在索引构建时也生效，
+		// 被跳过的目录对索引不可见 → 搜索结果同样不覆盖那里，必须留痕。
+		skips = append(skips, indexSkippedDirs(env, abs)...)
 	} else {
 		files = func(yield func(string) bool) error {
-			return rgWalkDepth(ctx, env, abs, p.Glob, p.All, yield, 0)
+			return rgWalkDepthRules(ctx, env, abs, p.Glob, p.All, yield, 0, 0, env.walkRules(), &skips)
 		}
 	}
-	res, err := rgSearch(env, abs, files, re, limit, rgCtx, includeMinified)
+	res, err := rgSearch(env, abs, files, re, limit, rgCtx, includeMinified, &skips)
 	clampNote(res, "limit", p.Limit, limit)
 	clampNote(res, "context", p.Context, rgCtx)
 	return res, err
@@ -301,7 +306,23 @@ var errRgStop = errors.New("rg iteration stopped")
 
 // rgWalkDepth 递归遍历目录下的文件（对齐真实 rg：默认跳过隐藏文件与隐藏目录，
 // --hidden 收录；skipDirs 恒跳过；glob 按文件名过滤）。depth 为递归深度（入口传 0）。
+//
+// 三条跳过规则（libs/walkrules，与设备端常驻索引同口径）：
+//  1. 隐藏目录（名字以 "." 开头，--hidden 除外）
+//  2. 自定义忽略目录（node_modules/vendor/…，可配）
+//  3. 规模限制（子节点数 / 递归深度超上限）
+//
+// 被跳过的目录记入 skips（返回值），由调用方写进结果 note —— 用户得知道
+// 「这里没搜」，否则搜索结果看起来像「没有匹配」。
 func rgWalkDepth(ctx context.Context, env *Env, dir string, globs []string, hidden bool, fn func(path string) bool, depth int) error {
+	return rgWalkDepthRules(ctx, env, dir, globs, hidden, fn, depth, 0, env.walkRules(), nil)
+}
+
+// rgWalkDepthRules 是带规则与跳过记录收集的遍历实现。
+//
+// depth 是**剩余深度预算**（fs rg 的 depth 参数，递减）；level 是**距根层数**
+// （根为 0，向下递增）——两者含义不同，不能混用。
+func rgWalkDepthRules(ctx context.Context, env *Env, dir string, globs []string, hidden bool, fn func(path string) bool, depth, level int, rules walkrules.Config, skips *[]walkrules.Skip) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -315,11 +336,34 @@ func rgWalkDepth(ctx context.Context, env *Env, dir string, globs []string, hidd
 		}
 		return err
 	}
+	// 规则 3 的规模限制：目录自己的条目数超上限、或所在层数超上限 → 整个
+	// 目录不进入。判定放在这里（条目已读出），而不是在父目录里猜子目录的
+	// 大小。根目录（level 0）不受限——它就是用户显式指定的搜索范围。
+	if level > 0 {
+		if decision := rules.Scale(level, len(entries)); decision.Skip {
+			if skips != nil {
+				*skips = append(*skips, walkrules.Skip{
+					Path:   dir,
+					Reason: decision.Reason,
+					Detail: decision.Detail,
+				})
+			}
+			return nil
+		}
+	}
 	for _, e := range entries {
 		name := e.Name()
 		hiddenName := strings.HasPrefix(name, ".")
 		if e.IsDir() {
-			if skipDirs[name] || (!hidden && hiddenName) {
+			decision := rules.Dir(name, level+1, 0, hidden)
+			if decision.Skip {
+				if skips != nil {
+					*skips = append(*skips, walkrules.Skip{
+						Path:   joinSub(dir, name),
+						Reason: decision.Reason,
+						Detail: decision.Detail,
+					})
+				}
 				continue
 			}
 			if depth == 1 {
@@ -329,7 +373,7 @@ func rgWalkDepth(ctx context.Context, env *Env, dir string, globs []string, hidd
 			if next > 0 {
 				next--
 			}
-			if err := rgWalkDepth(ctx, env, joinSub(dir, name), globs, hidden, fn, next); err != nil {
+			if err := rgWalkDepthRules(ctx, env, joinSub(dir, name), globs, hidden, fn, next, level+1, rules, skips); err != nil {
 				return err
 			}
 			continue
@@ -420,10 +464,11 @@ func rgFiles(ctx context.Context, env *Env, target string, globs []string, hidde
 		return nil, fsOpErr("rg", err)
 	}
 	r := newResult()
-	jb := newRGJSONBuf(`]}`) // 预留数组+顶层闭合（2 字节）
+	jb := newRGJSONBuf(rgNoteMax) // 预留尾部闭合 + 可选 note（见 rgNoteMax）
 	jb.write(`{"files":[`)
 	rows := 0
 	truncated := false
+	var skips []walkrules.Skip
 	yield := func(f string) bool {
 		fj, err := json.Marshal(f)
 		if err != nil {
@@ -448,10 +493,11 @@ func rgFiles(ctx context.Context, env *Env, target string, globs []string, hidde
 		yield(abs)
 	} else {
 		files := rgFileIter(func(yield func(string) bool) error {
-			return rgWalkDepth(ctx, env, abs, globs, hidden, yield, depth)
+			return rgWalkDepthRules(ctx, env, abs, globs, hidden, yield, depth, 0, env.walkRules(), &skips)
 		})
-		if indexed, ok := rgIndexedFiles(ctx, env, abs, globs, hidden, depth); ok {
+		if indexed, ok := rgIndexedFiles(ctx, env, abs, globs, hidden, depth, &skips); ok {
 			files = indexed
+			skips = append(skips, indexSkippedDirs(env, abs)...)
 		}
 		if err := files(yield); err != nil {
 			if !errors.Is(err, errRgStop) {
@@ -460,7 +506,12 @@ func rgFiles(ctx context.Context, env *Env, target string, globs []string, hidde
 			truncated = true
 		}
 	}
-	jb.close(`]}`)
+	if len(skips) > 0 {
+		// 列举模式也要留痕：被跳过的目录里的文件没被列出。
+		jb.close(fmt.Sprintf(rgNoteFmt, walkrules.Note(skips)))
+	} else {
+		jb.close(`]}`)
+	}
 	r.Content = jb.done()
 	if truncated {
 		r.set("truncated", true)
@@ -468,12 +519,12 @@ func rgFiles(ctx context.Context, env *Env, target string, globs []string, hidde
 	return r, nil
 }
 
-// rgNoteMax 是 note 尾部的最坏情况长度（skipped 为 int64 最大值），用于
-// rgSearch 的 rgJSONBuf 预留收尾空间。
-const rgNoteMax = `],"note":"9223372036854775807 minified files skipped, use all=true to include"}`
+// rgNoteMax 是 note 尾部的最坏情况长度（两个计数都是 int64 最大值 + 目录
+// 原因分布），用于 rgSearch 的 rgJSONBuf 预留收尾空间。
+const rgNoteMax = `],"note":"9223372036854775807 directories skipped (hidden:9223372036854775807, ignore-dir:9223372036854775807, breadth:9223372036854775807, depth:9223372036854775807); 9223372036854775807 minified files skipped, use all=true to include"}`
 
-// rgNoteFmt 是实际 note 尾部模板（skipped>0 时替换 %d）。
-const rgNoteFmt = `],"note":"%d minified files skipped, use all=true to include"}`
+// rgNoteFmt 是实际 note 尾部模板（目录原因分布已由 walkrules.Note 拼好）。
+const rgNoteFmt = `],"note":"%s"}`
 
 // rgJSONBuf 是 rg JSON 输出的预算感知增量构建器：构建时预留尾部闭合
 // （含可选 note）空间，内容写满即截断（write 返回 false）但 close 恒成功——
@@ -588,7 +639,7 @@ func rgEmit(next func() (int, string, bool), re *regexp.Regexp, rgCtx, maxRows i
 // rgSearch 实现内容搜索：文件按需到达，逐文件扫描+上下文展开，全局 limit 截断。
 // includeMinified=false 时 minified 文件（isMinified）跳过并写入正文 note
 // （all=true 收录；显式单文件路径恒 includeMinified=true）。
-func rgSearch(env *Env, abs string, files rgFileIter, re *regexp.Regexp, limit, rgCtx int, includeMinified bool) (*Result, error) {
+func rgSearch(env *Env, abs string, files rgFileIter, re *regexp.Regexp, limit, rgCtx int, includeMinified bool, skips *[]walkrules.Skip) (*Result, error) {
 	r := newResult()
 	// 预留最大 note 空间：内容写满即截断，收尾（数组闭合+可选 note）恒可写
 	jb := newRGJSONBuf(rgNoteMax)
@@ -677,7 +728,14 @@ func rgSearch(env *Env, abs string, files rgFileIter, re *regexp.Regexp, limit, 
 		truncated = true
 	}
 	if skipped > 0 {
-		jb.close(fmt.Sprintf(rgNoteFmt, skipped))
+		minifiedNote := fmt.Sprintf("%d minified files skipped, use all=true to include", skipped)
+		if skips != nil && len(*skips) > 0 {
+			jb.close(fmt.Sprintf(rgNoteFmt, walkrules.Note(*skips)+"; "+minifiedNote))
+		} else {
+			jb.close(fmt.Sprintf(rgNoteFmt, minifiedNote))
+		}
+	} else if skips != nil && len(*skips) > 0 {
+		jb.close(fmt.Sprintf(rgNoteFmt, walkrules.Note(*skips)))
 	} else {
 		jb.close(`]}`)
 	}

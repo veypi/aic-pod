@@ -2,6 +2,7 @@ package host
 
 import (
 	"fmt"
+	"github.com/veypi/aic-pod/libs/walkrules"
 	"strings"
 	"time"
 
@@ -30,12 +31,18 @@ func optionsOf(o cfg.Options, deviceType, version string, onLog func(string, ...
 		Host:          o.Host,
 		Key:           o.Key,
 		WorkDir:       o.WorkDir,
-		IndexRoots:    o.IndexRoots,
-		DeviceType:    deviceType,
-		Version:       version,
-		ExecTimeout:   timeout,
-		NoSandbox:     o.NoSandbox,
-		RTC:           o.RTC,
-		OnLog:         onLog,
+		IndexDisabled: o.IndexDisabled,
+		IndexMaxBytes: o.IndexMaxBytes,
+		WalkRules: walkrules.Config{
+			IgnoreDirs:  o.WalkIgnoreDirs,
+			MaxChildren: o.WalkMaxChildren,
+			MaxDepth:    o.WalkMaxDepth,
+		},
+		DeviceType:  deviceType,
+		Version:     version,
+		ExecTimeout: timeout,
+		NoSandbox:   o.NoSandbox,
+		RTC:         o.RTC,
+		OnLog:       onLog,
 	}, nil
 }

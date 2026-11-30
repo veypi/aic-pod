@@ -28,6 +28,7 @@ import (
 	"github.com/veypi/aic-pod/libs/hostfs"
 	"github.com/veypi/aic-pod/libs/indexer"
 	"github.com/veypi/aic-pod/libs/sshx"
+	"github.com/veypi/aic-pod/libs/walkrules"
 
 	"github.com/veypi/aic-pod/libs/rtc"
 	"github.com/veypi/vbox"
@@ -42,14 +43,21 @@ type Options struct {
 	Key           string         // 静态设备凭证复合串；CLI/Docker 使用，与 Session 互斥
 	Session       *SessionConfig // 原生客户端 Session Host 连接档案与动态 access token provider
 	WorkDir       string         // exec/fs 缺省工作区（§2.1.1 workdir 缺省值），默认 /tmp
-	IndexRoots    []string       // rg 常驻文件名/内容索引根；空 = WorkDir
-	DeviceName    string         // 展示名称，默认 hostname
-	DeviceType    string         // 客户端类型（cli/desktop/...），默认 cli
-	Version       string         // 客户端版本号（va.b.c，§6.3 版本门禁）
-	ExecTimeout   time.Duration  // 程序后台自有超时，默认 30m（§5.9）
-	NoSandbox     bool           // 全局免沙箱（§5.10）：cfg.Options.NoSandbox 透传
-	RTC           bool           // RTC 直连应答开关（cfg.Options.RTC）：关闭仍保留文件 proxy
-	OnLog         func(format string, args ...any)
+	IndexDisabled bool           // 关闭常驻索引（rg 每次实时走盘）；零值 = 启用
+	IndexMaxBytes int64          // 内容索引预算（字节）；0 = 用内置默认，-1 = 只索引文件名
+	// WalkRules 是目录遍历/索引的三条跳过规则（libs/walkrules）：隐藏目录、
+	// 自定义忽略目录、规模限制。零值 = 用库内缺省。
+	//
+	// 同一份规则同时作用于 fsx 走查与常驻索引——两侧口径必须一致，否则
+	// 索引候选集会漏掉走查会搜到的文件。
+	WalkRules   walkrules.Config
+	DeviceName  string        // 展示名称，默认 hostname
+	DeviceType  string        // 客户端类型（cli/desktop/...），默认 cli
+	Version     string        // 客户端版本号（va.b.c，§6.3 版本门禁）
+	ExecTimeout time.Duration // 程序后台自有超时，默认 30m（§5.9）
+	NoSandbox   bool          // 全局免沙箱（§5.10）：cfg.Options.NoSandbox 透传
+	RTC         bool          // RTC 直连应答开关（cfg.Options.RTC）：关闭仍保留文件 proxy
+	OnLog       func(format string, args ...any)
 }
 
 // configWatchState 持有统一 commands 配置热加载的停止句柄。
@@ -85,22 +93,22 @@ type Client struct {
 	replay          *replayCache
 	// auth 跟踪两类互斥事实（见 authTracker）：取 token 失败（平台不可达）与服务端
 	// 拒凭证（凭证失效）。两者都表现为 NATS 鉴权失败，但只有后者该判死。
-	auth authTracker
-	procs           *vbox.Manager                       // exec 子进程统一托管（§5.8/§5.9）
-	perms           *permissionState                    // 唯一运行权限状态（FS/net/SSH/cmd 基表 + 会话临时授权）
-	vsh             vshState                            // vsh 引擎装配态（script 执行，惰性构建）
-	ssh             *sshx.Runner                        // 托管 ssh/scp/sftp
-	git             *gitx.Runner                        // 托管 git 的 ssh 传输
-	sshRun          sshProcessRunner                    // nil uses the managed native process runner
-	gitRun          sshProcessRunner                    // nil uses the managed native process runner（managed git 传输）
-	openRun         func(context.Context, string) error // nil uses the OS native opener
-	rtcMu           sync.RWMutex
-	files           *hostfs.FS
-	bytes           *hostfs.Bytes
-	initErr         error
-	index           *indexer.Service
-	rtcSvc          *rtc.Service // hosts_rtc/3 直连服务
-	logf            func(string, ...any)
+	auth    authTracker
+	procs   *vbox.Manager                       // exec 子进程统一托管（§5.8/§5.9）
+	perms   *permissionState                    // 唯一运行权限状态（FS/net/SSH/cmd 基表 + 会话临时授权）
+	vsh     vshState                            // vsh 引擎装配态（script 执行，惰性构建）
+	ssh     *sshx.Runner                        // 托管 ssh/scp/sftp
+	git     *gitx.Runner                        // 托管 git 的 ssh 传输
+	sshRun  sshProcessRunner                    // nil uses the managed native process runner
+	gitRun  sshProcessRunner                    // nil uses the managed native process runner（managed git 传输）
+	openRun func(context.Context, string) error // nil uses the OS native opener
+	rtcMu   sync.RWMutex
+	files   *hostfs.FS
+	bytes   *hostfs.Bytes
+	initErr error
+	index   *indexer.Service
+	rtcSvc  *rtc.Service // hosts_rtc/3 直连服务
+	logf    func(string, ...any)
 }
 
 // defaultWorkDir 缺省工作区 = ~/aic（2026-09-28 拍板；历史缺省为系统临时
@@ -152,14 +160,19 @@ func New(opts Options) *Client {
 		perms:  perms,
 		logf:   logf,
 	}
-	indexRoots := opts.IndexRoots
-	if len(indexRoots) == 0 {
-		indexRoots = []string{opts.WorkDir}
-	}
-	if idx, err := indexer.New(indexer.Config{Roots: indexRoots, Logf: logf}); err != nil {
-		c.logf("index: initialization failed; rg remains real-time: %v", err)
-	} else {
-		c.index = idx
+	// 常驻索引的根就是 work_dir（设备工作区）：用户不该为索引配路径——
+	// 搜什么就在工作区里搜。索引只是 rg 的候选加速器，不影响结果。
+	if !opts.IndexDisabled {
+		if idx, err := indexer.New(indexer.Config{
+			Roots:           []string{opts.WorkDir},
+			MaxIndexedBytes: opts.IndexMaxBytes,
+			Rules:           opts.WalkRules,
+			Logf:            logf,
+		}); err != nil {
+			c.logf("index: initialization failed; rg remains real-time: %v", err)
+		} else {
+			c.index = idx
+		}
 	}
 
 	if identity, err := identityFromOptions(opts); err == nil {

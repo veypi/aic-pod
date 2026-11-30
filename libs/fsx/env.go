@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/veypi/aic-pod/libs/walkrules"
 	"github.com/veypi/aic-pod/protocol"
 	"github.com/veypi/vigo/contrib/ufs"
 	"github.com/veypi/vsh/commands"
@@ -37,6 +38,17 @@ type Env struct {
 	// Resolve 把调用路径归一为 FS 内绝对路径（jail 由调用方实现：
 	// 越界返回错误）；nil = 词法绝对化（相对 → Workdir 下）。
 	ResolveFunc func(p string) (string, error)
+	// Rules 是目录遍历/索引的跳过规则（libs/walkrules 的三条：隐藏目录、
+	// 自定义忽略目录、规模限制）。零值 = 用库内缺省。
+	//
+	// 它同时约束 fsx 的走查与设备端常驻索引（后者由 indexer 读同一份配置），
+	// 两侧口径必须一致：否则索引候选集会漏掉走查会搜到的文件。
+	Rules walkrules.Config
+}
+
+// walkRules 返回归一化后的遍历规则（零值 → 库内缺省）。
+func (e *Env) walkRules() walkrules.Config {
+	return e.Rules.Normalize()
 }
 
 // Resolve 归一路径（相对 → Workdir 下；词法 clean；委托 ResolveFunc）。
