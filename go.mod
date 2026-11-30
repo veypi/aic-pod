@@ -11,9 +11,9 @@ require (
 	github.com/pion/webrtc/v4 v4.2.20
 	github.com/pkg/sftp v1.13.11
 	github.com/rs/zerolog v1.34.0
-	github.com/veypi/aic-skills v0.4.9
+	github.com/veypi/aic-skills v0.4.10
 	github.com/veypi/vbox v0.4.0
-	github.com/veypi/vigo v0.8.3
+	github.com/veypi/vigo v0.8.4
 	github.com/veypi/vsh v0.3.6
 	github.com/veypi/vsh/contrib/awk v0.1.0
 	github.com/veypi/vsh/contrib/htmltomarkdown v0.1.0

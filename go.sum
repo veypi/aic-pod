@@ -146,10 +146,14 @@ github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWD
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
 github.com/veypi/aic-skills v0.4.9 h1:189Iot0m/UTXDpAI8MTozXESG5fEGDucHIKi+D/3aSo=
 github.com/veypi/aic-skills v0.4.9/go.mod h1:Ne8H9SXEE1C6x07l+x94d01GvP2KYwB4as8y+7Kn9iw=
+github.com/veypi/aic-skills v0.4.10 h1:y0+0sAiNetvLcvmDuAuSKyIGsEaVXh96673aVnf3CSA=
+github.com/veypi/aic-skills v0.4.10/go.mod h1:Ne8H9SXEE1C6x07l+x94d01GvP2KYwB4as8y+7Kn9iw=
 github.com/veypi/vbox v0.4.0 h1:HJSuEIM/Y/uwjY5U4yQTB2ZXvHzvD7WfFyICXjXHdsY=
 github.com/veypi/vbox v0.4.0/go.mod h1:uuXB3IBu0NAXt+h34qYHqvPYQqNtSvQJskTY7uhDSZk=
 github.com/veypi/vigo v0.8.3 h1:WGlfWKJBQkPdacrHt8YqA7H+vCqN4aRNlZSTvmEL/jM=
 github.com/veypi/vigo v0.8.3/go.mod h1:PZH8oc0rTLWCkjTaOGQEDw93ZvcKKGGhgrtDWUbsO2U=
+github.com/veypi/vigo v0.8.4 h1:B7+ykmeMs69C1KWUdqxj6Mwgj+DIU1GPIFHejPvfEF8=
+github.com/veypi/vigo v0.8.4/go.mod h1:PZH8oc0rTLWCkjTaOGQEDw93ZvcKKGGhgrtDWUbsO2U=
 github.com/veypi/vsh v0.3.6 h1:cUA2BC+W5c9lSAfMiP1MSqntni2iHyQSeFwdQJJs8f0=
 github.com/veypi/vsh v0.3.6/go.mod h1:I/lhg316dSlhsY1ovIvIc0XlI5T94s7bGGefWOx5byk=
 github.com/veypi/vsh/contrib/awk v0.1.0 h1:wMBMdCP95llsOftOgl82L9R6U+eJxy6r4netFtIqKvk=
