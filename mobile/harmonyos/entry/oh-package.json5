@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "ivec.ai application entry module.",
+  "main": "",
+  "author": "ivec.ai",
+  "license": "MIT",
+  "dependencies": {}
+}

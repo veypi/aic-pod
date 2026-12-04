@@ -54,6 +54,14 @@ mobile/android/*.keystore
 mobile/harmonyos/*.p12
 mobile/harmonyos/*.cer
 mobile/harmonyos/*.p7b
+mobile/harmonyos/.hvigor/
+mobile/harmonyos/.idea/
+mobile/harmonyos/oh_modules/
+mobile/harmonyos/node_modules/
+mobile/harmonyos/local.properties
+mobile/harmonyos/entry/build/
+mobile/harmonyos/entry/.preview/
+mobile/harmonyos/entry/oh_modules/
 mobile/ios/*.p12
 mobile/ios/*.cer
 mobile/ios/*.mobileprovision

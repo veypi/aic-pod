@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "entry_app_name",
+      "value": "ivec ai"
+    },
+    {
+      "name": "module_desc",
+      "value": "ivec.ai 工作区"
+    },
+    {
+      "name": "entry_desc",
+      "value": "进入 ivec.ai 工作区"
+    }
+  ]
+}

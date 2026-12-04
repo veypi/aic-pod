@@ -1,0 +1,5 @@
+# Keep stack traces readable while the mobile clients are in beta.
+-keep-global-name
+-keep-property-name
+-keep-file-name
+-keep-comments

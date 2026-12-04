@@ -1,0 +1,11 @@
+{
+  "modelVersion": "6.0.0",
+  "name": "ivec-ai",
+  "version": "0.1.0",
+  "description": "The native HarmonyOS shell for ivec.ai.",
+  "main": "",
+  "author": "ivec.ai",
+  "license": "MIT",
+  "dependencies": {},
+  "devDependencies": {}
+}
