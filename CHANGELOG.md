@@ -5,6 +5,13 @@
 `desktop/package.json` 由 `make desktop-version` 从 `git describe` 自动同步。
 更早版本见 GitHub Releases。
 
+## 未发布
+
+- **Desktop / iOS 原生 page storage（2026-12-05）**：`window.aicHost` 新增独立 `pageStorage` 能力与 `fs` 原语对象，网页 `/fs/page` 逻辑路径不变。Desktop 使用单一设备根 `~/.aic/page_storage/`，iOS 使用 App 沙盒 `Library/Application Support/page_storage/`；均不按服务器或 uid 分目录，切服/切账号不迁移或删除。实现 stat/list/mkdir/create/remove、256KiB 分块读和临时文件事务写；路径限制在专用根内，原生失败不回退 OPFS。Desktop 72 项 node 测试通过；iOS PageStorage 8 项、ServerOrigin 17 项、全量 Swift 类型检查与完整 Debug 构建通过。协议详见 `docs/development/client-bridge.md`。**Desktop 需重新构建并重启，iOS 需安装新构建。**
+
+- **iOS P0 构建与安全闭环（2026-12-05）**：服务器身份统一按完整 origin（scheme + host + effective port）判定；Keychain 登录档案改用完整 origin 键，避免同主机不同端口串号；WKWebView 站内导航与 `aicHost` 共用 origin 规则，桥只接受受信任主框架调用，iframe 不能绕过页面脚本直调原生方法。修复首启协议原先只在登录后展示的问题，现为「同意 → 登录 → 工作区」。新增 `scripts/test-security.sh`，17 项 origin / 档案隔离回归通过；全量 Swift 类型检查、完整 Xcode Debug 模拟器构建、安装启动及干净模拟器首启冒烟通过。登录 / 刷新 / 账户切换全流程和真机验收仍待做。受沙箱限制的 exec 环境会使 Xcode Build Service 在编译前崩溃，完整构建需在非沙箱终端运行。
+- **HarmonyOS P0 客户端（2026-12-04）**：新增 `mobile/harmonyos/` API 26 Stage 工程，使用 ArkUI / ArkWeb 承载平台工作区；实现首启协议、密码 / 验证码 / redirect 第三方登录、Asset Store 安全档案、Cookie 镜像、singleflight 刷新、设置、账户操作和统一 `window.aicHost`。桥按平台 origin 白名单与实际调用 frame 双重校验，认证代次守卫防止切服 / 登出后的旧响应写回。共享三端文案与品牌资产。DevEco 26.0.0 + SDK 26.0.0.105 的 Debug / Release 未签名 HAP 均构建成功；未做模拟器 / 真机验收，未生成 signed.app，阶段 6 能力仍为 false。
+
 ## v0.11.2（2026-11-30）
 
 - **新增 `libs/walkrules`：目录遍历/索引的统一跳过规则（2026-11-30）**：一处定义、两侧共用——

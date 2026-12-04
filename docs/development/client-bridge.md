@@ -1,7 +1,8 @@
 # 客户端桥与设备自动接入统一设计
 
 > 2026-11-17 整篇重写。阶段 1（服务端）、阶段 2（Go Pod）、阶段 3（aic 客户端适配）、阶段 4（Desktop）与阶段 5 第一版（iOS / Android）已实施；阶段 6（其余原生能力）仍为待实施设计。
-> 覆盖 Desktop / iOS / Android 的统一宿主桥、原生登录、Web 会话接入 `/api/nc`，以及 CLI / Docker 继续使用的静态设备凭证。
+> 2026-12-04 状态校正：iOS 阶段 5 基本落地，完整构建与设备验收待闭环；Android 第一版尚未构建验证；HarmonyOS P0 已落地并通过 Debug / Release 未签名 HAP 构建，设备验收与 signed.app 待做。三端统一产品设计与验收见 [mobile.md](mobile.md)。
+> 覆盖 Desktop / iOS / Android / HarmonyOS 的统一宿主桥与原生认证，以及 Web 会话接入 `/api/nc`、CLI / Docker 继续使用的静态设备凭证；HarmonyOS 的平台映射见移动端设计。
 
 ## 一、目标与最终原则
 
@@ -494,12 +495,14 @@ vbase 核心包不直接引用 `window.aicHost`。vbase 只提供通用登出完
 ```js
 window.aicHost = {
   version: 1,
-  platform: 'desktop' | 'ios' | 'android',
+  platform: 'desktop' | 'ios' | 'android' | 'harmonyos',
   capabilities: {
     auth: true,
+    settings: true,
     share: true,
     clipboard: true,
     files: true,
+    pageStorage: true,
     notify: true,
     external: true,
     deeplink: true,
@@ -508,6 +511,7 @@ window.aicHost = {
     accountDelete: true
   },
   call(method, params) {},       // Promise
+  fs: {},                       // pageStorage=true 时提供 PageFS 原语
   on(event, handler) {},         // 返回 unsubscribe
   off(event, handler) {}
 }
@@ -528,7 +532,8 @@ window.aicHost = {
 | `auth_refresh` | — | `{signedIn, user, expiresAt}` | 请求宿主统一刷新并同步 Cookie |
 | `auth_sign_out` | — | `{ok}` | 登出、停止 Pod、清凭据并回原生登录页 |
 | `auth_open_login` | — | `{ok}` | 网页发现未登录时请求切回原生登录页 |
-| `account_delete` | — | `{ok}` | 原生确认后执行账户注销 |
+| `account_delete` | `{code_type?, code?}` | `{ok}` | 账户注销；邮件或短信服务启用时必须提供 `delete_account` 验证码 |
+| `settings_open` | — | `{ok}` | 打开原生客户端设置页 |
 | `share` | `{text?, url?, title?}` | `{ok}` | 系统分享 |
 | `clipboard_write` | `{text}` | `{ok}` | 写剪贴板 |
 | `clipboard_read` | — | `{text}` | 读剪贴板，按系统权限执行 |
@@ -544,6 +549,27 @@ window.aicHost = {
 删除原草案中的 `auth_set_token`：网页不向宿主上传长期 token，宿主也不通过桥把 token 暴露给网页。
 
 文件接口不规定所有文件都转成 base64。小文件可直接返回内容；大文件使用原生文件引用、流式句柄或 `/fs/{host_id}` 引用，避免阻塞桥通道。真实路由与 AI 文件引用都使用 36 位完整 ID，不做短引用投影。
+
+#### 原生 page 存储（`pageStorage`）
+
+`pageStorage` 与 `files` 是独立能力：前者替换 `/fs/page` 的存储后端，后者负责系统文件选择与导出。网页路径和引用保持 `/page/...`、`/fs/page/...` 不变；`ui/assets/libs/page_fs_factory.js` 统一选择 provider，`native_page_fs.js` 把 OPFS 句柄操作翻译成 `aicHost.fs`，现有 `PageFS` 的 read/write/edit/rg、hash 冲突与目录语义不变。`$fs`、AI `_host=page`、page exec、附件、预览和 transfer 全部使用同一工厂；原生调用失败显式报错，不回退 OPFS。
+
+| `aicHost.fs` 方法 | 参数 | 结果 | 用途 |
+|---|---|---|---|
+| `stat` | `path` | `{kind:file|directory|none,size?,mtime?}` | 状态；目录 mtime 为 0 |
+| `list` | `path` | `{items:[{name,kind,size?,mtime?}]}` | 一层目录枚举 |
+| `mkdir` | `path` | `{ok}` | 递归创建目录 |
+| `create_file` | `path` | `{ok}` | 不存在时建空文件，不截断已有文件 |
+| `remove` | `path` | `{ok}` | 删除文件或空目录；PageFS 负责递归清空 |
+| `read_chunk` | `path, offset, length` | `{data,size,mtime}` | base64 分块读，单块最多 256KiB |
+| `begin_write` | `path` | `{id}` | 在同目录临时文件开始一次写入 |
+| `write_chunk` | `id, data` | `{ok}` | 追加 base64 块，单块最多 256KiB |
+| `commit_write` | `id` | `{ok}` | 关闭并替换目标文件 |
+| `abort_write` | `id` | `{ok}` | 中止并删除临时文件，保留旧文件 |
+
+page 是**设备级本地空间**，不按服务器或 uid 隔离，切服/切账号不迁移、不删除。物理根：Desktop = `~/.aic/page_storage/`；iOS = App 沙盒 `Library/Application Support/page_storage/`；纯浏览器 = 当前 origin 的 OPFS。Android / HarmonyOS 未声明 `pageStorage` 前继续 Web 路径。宿主只接受 `/` 开头的 page 逻辑路径，拒绝 `.` / `..` / NUL 与符号链接逃逸，不向网页暴露原生绝对路径或 `file://`。
+
+2026-12-05 已落地 Desktop、iOS 与 aic 前端适配。Desktop 72 项 node 测试、iOS PageStorage 8 项与 origin 17 项、全量 Swift 类型检查和 Debug 构建通过；前端相关测试及 Desktop 真实磁盘 + `aicHost.fs` + `$fs` 跨仓串联通过。
 
 ### 7.3 宿主 → 页面事件
 
@@ -566,6 +592,7 @@ window.aicHost = {
 | token 保管 | 主进程安全存储 | Keychain | Keystore |
 | Pod | 本地 Go backend | 不作为常驻后台设备 | 按平台能力另行评估 |
 | 文件 | Electron dialog / 原生路径 | UIDocumentPicker | Storage Access Framework |
+| page 存储 | `~/.aic/page_storage/` | App 沙盒 `Application Support/page_storage/` | 未启用时 OPFS |
 | 分享 | 系统分享或剪贴板 | UIActivityViewController | Intent |
 | 通知 | Notification | UNUserNotificationCenter | 系统通知 |
 
@@ -610,7 +637,7 @@ Desktop 的 Pod 自管能力与 App 能力分层：
 | 外观 | 主题 | 跟随系统 / 浅色 / 深色 | 同 |
 | 外观 | 界面语言 | 跟随系统 / 中文 / English | 同 |
 | 账户 | 当前账户 | 显示 | 显示 |
-| 账户 | 注销账户 | 原生确认后调用服务端 | 同 |
+| 账户 | 注销账户 | 由平台账户页承接 | 同；本地设置不重复提供入口 |
 | 隐私 | 用户协议 / 隐私政策 | 链接 | 链接 |
 | 关于 | 版本 / 开源地址 / 许可证 | 同 | 同 |
 
@@ -638,7 +665,7 @@ aic-pod/client-bridge/l10n.json
 |---|---|---|
 | 原生登录与刷新 | `auth_state` / `auth_refresh` / `auth.changed` | aic 认证适配层 |
 | 登出回原生登录页 | `auth_sign_out` | aic 登出完成钩子 |
-| 自助注销账号 | `account_delete` | 设置页 |
+| 自助注销账号 | 平台账户页调用 `DELETE /vb/api/auth/account`；原生入口可用 `account_delete` 带验证码 | 平台账户页 |
 | 文件上传 / 导出 | `files_pick` / `files_save` | 会话输入、成果导出 |
 | 分享会话成果 | `share` | 会话头部、成果卡片 |
 | 复制代码或链接 | `clipboard_write` | 代码块、链接 |
@@ -707,7 +734,7 @@ aic-pod/client-bridge/l10n.json
 - vbase 只增加通用刷新与登出钩子，不 import 或硬编码 aic 产品桥。
 - 文件、分享、通知等能力按 `capabilities` 逐项接入。
 
-实施落点：`BuildHostListMD` 输出完整 `id` 与短 `ref`；`ResolveToolTarget` 只解析 fs/exec 新调用的 `_host`，`RevalidateStoredToolTarget` 复核审批恢复所用的完整目标；`BuildRuntimeMessages` 与 `sessionctx.finishAssistant` 不改写 Host 引用。`ui/shared/client-host.js` 提供能力/方法白名单与事件清理；vbase 的通用 refresh/logout/login-redirect 钩子由 aic 适配，纯 Web 不变。会话附件接 `files_pick`，cloud/host 下载接 `files_save`（page OPFS 保留 Blob），消息成果接 `share`，复制按能力走原生或 Web。前端所有真实 `/fs` 入口只接受完整 36 位 Host ID。任务完成通知等待可靠终态事件与去重键，主题、语言、深链等仍属后续阶段。
+实施落点：`BuildHostListMD` 输出完整 `id` 与短 `ref`；`ResolveToolTarget` 只解析 fs/exec 新调用的 `_host`，`RevalidateStoredToolTarget` 复核审批恢复所用的完整目标；`BuildRuntimeMessages` 与 `sessionctx.finishAssistant` 不改写 Host 引用。`ui/shared/client-host.js` 提供能力/方法白名单与事件清理；vbase 的通用 refresh/logout/login-redirect 钩子由 aic 适配，纯 Web 不变。会话附件接 `files_pick`，cloud/host 下载接 `files_save`（page 仍由网页读成 Blob 导出），page 存储按 `pageStorage` 能力选择原生单根或 OPFS，消息成果接 `share`，复制按能力走原生或 Web。前端所有真实 `/fs` 入口只接受完整 36 位 Host ID。任务完成通知等待可靠终态事件与去重键，主题、语言、深链等仍属后续阶段。
 
 ### 阶段 4：Desktop
 
@@ -720,7 +747,7 @@ aic-pod/client-bridge/l10n.json
 
 实施落点：`desktop/settings-ui/login.html` + `login-preload.js` 提供独立原生登录；`native-auth.cjs` / `native-app.cjs` 统一认证、ensure 与生命周期，`auth-store.cjs` 用 Electron `safeStorage` 按“服务器 + 账户”加密保存 token 和 Host 档案。Cookie 由主进程镜像到 `defaultSession` 并落盘，刷新 singleflight；公开 `auth_state` 不含 token。`aic-backend desktop-session` 使用 stdin/stdout 私有 JSON RPC：`session_bootstrap` 只下发稳定 Host 档案，`access_token` 在每次 NATS 连接/重连与 HTTP 请求时动态取回原始 Web access token。stdout 仅限协议帧，日志只走 stderr/文件，不监听本地端口，秘密不进 argv/env/config.yaml。
 
-`remote-preload.js` 同时暴露统一 `aicHost`（当前 auth/external，其余能力 false）与 Desktop 固定管理方法；普通网页不再获得任意 `local:api` 转发或 bind/unbind。Hosts 页在原生 Session 下隐藏手工绑定面板。登出、切换账户和切换服务器完整停止 Pod，并销毁平台 SharedWorker 与桌宠；切回账户复用其 Host 档案。共享文案源已落到 `client-bridge/l10n.json` 并纳入打包检查。
+`remote-preload.js` 同时暴露统一 `aicHost`（当前 auth/settings/external/pageStorage，其余能力 false）与 Desktop 固定管理方法；普通网页不再获得任意 `local:api` 转发或 bind/unbind。Hosts 页在原生 Session 下隐藏手工绑定面板。登出、切换账户和切换服务器完整停止 Pod，并销毁平台 SharedWorker 与桌宠；切回账户复用其 Host 档案。共享文案源已落到 `client-bridge/l10n.json` 并纳入打包检查。
 
 验证：Desktop node 测试覆盖 Cookie-only token、刷新去重、账户变化 fail-closed、秘密落盘、stdio RPC、A→B→A 档案复用与失败不进入工作区；Go CLI 测试、`go build ./...`、aic 前端 938 项和 Hosts 页 vhtml check 通过。未做实机 Desktop/浏览器验收，实际应用需重新构建 backend 并重启 Electron。
 
@@ -732,12 +759,12 @@ aic-pod/client-bridge/l10n.json
 - Android 按同一协议实现。
 - 移动端后台任务以服务端调度为准。
 
-实施落点（2026-11-17 第一版）：iOS 删除旧 `ShellBridge` 与壳内第二份文案表（`L10n.swift` 删除，文案改读 `client-bridge/l10n.json`，构建时打进 App 包）；新增 `IvecAI/Shared/AuthManager.swift`（access/refresh token 存 Keychain、刷新 singleflight、刷新后向 WebView 重新下发 cookie）、`AuthModels.swift`（凭据模型 + JWT / Set-Cookie 解析）、`AuthStore.swift`（按服务器隔离的登录档案）、`AicHostBridge.swift`（`window.aicHost`：能力探测、`call` Promise 回执、`on/off` 事件）、`AppCoordinator.swift`（桥方法接线）；工作区只留平台 origin，站外链接交给系统（原生桥只注入受信任 origin）。Android 新建 `mobile/android/`：同一套 `window.aicHost` 协议（`@JavascriptInterface` + `WebViewCompat.addDocumentStartJavaScript`）、Keystore(AES/GCM) 加密的登录档案、原生登录页与工作区 WebView 容器。能力面：当前只有 `auth` 与 `accountDelete` 为真，文件 / 分享 / 剪贴板 / 通知 / 外部链接 / 深链 / 主题 / 语言仍属阶段 6。
-未做：iOS 与 Android 的协议同意页与完整设置页（iOS 已有同意页，设置页只有账户分组）；Android 未构建验证（本机无 SDK）；移动端后台任务按服务端调度为兜底，App 被杀不承诺常驻连接。
+实施落点（2026-11-17 第一版）：iOS 删除旧 `ShellBridge` 与壳内第二份文案表（`L10n.swift` 删除，文案改读 `client-bridge/l10n.json`，构建时打进 App 包）；新增 `IvecAI/Shared/AuthManager.swift`（access/refresh token 存 Keychain、刷新 singleflight、刷新后向 WebView 重新下发 cookie）、`AuthModels.swift`（凭据模型 + JWT / Set-Cookie 解析）、`AuthStore.swift`（按服务器隔离的登录档案）、`AicHostBridge.swift`（`window.aicHost`：能力探测、`call` Promise 回执、`on/off` 事件）、`AppCoordinator.swift`（桥方法接线）；工作区只留平台 origin，站外链接交给系统（原生桥只注入受信任 origin）。Android 新建 `mobile/android/`：同一套 `window.aicHost` 协议（`@JavascriptInterface` + `WebViewCompat.addDocumentStartJavaScript`）、Keystore(AES/GCM) 加密的登录档案、原生登录页与工作区 WebView 容器。能力面：`auth`、`accountDelete` 与 `settings` 按各端实现声明；文件 / 分享 / 剪贴板 / 通知 / 外部链接 / 深链 / 主题 / 语言仍属阶段 6。
+2026-12-04 状态校正：iOS 已有首启协议同意页、完整设置页、验证码与第三方登录，阶段 5 基本落地，完整 Xcode 构建与设备验收仍待闭环；Android 仍缺协议同意页、完整设置页、验证码与第三方登录，且尚未经过 Gradle 构建验证。HarmonyOS `mobile/harmonyos/` 已建立 API 26 Stage 工程，实现首启协议、密码 / 验证码 / redirect 第三方登录、Asset Store 分账户档案、ArkWeb Cookie 镜像、singleflight 刷新、设置与统一桥；登录 / 刷新代次守卫阻止切服或登出后的旧响应写回。Debug / Release 未签名 HAP 均构建通过，未做设备验收或 signed.app。移动端后台任务按服务端调度为兜底，App 被杀不承诺常驻连接。
 
 ### 阶段 6：其余原生能力
 
-按优先级接入文件、分享、剪贴板、通知、外部链接、深链、主题和语言；每项都必须有能力探测和纯 Web 降级行为。
+按优先级接入文件、分享、剪贴板、通知、外部链接、深链、主题和语言；每项都必须有能力探测和纯 Web 降级行为。三端纵向实施顺序与统一验收矩阵见 [mobile.md](mobile.md)。
 
 ## 十二、验收与回归用例
 

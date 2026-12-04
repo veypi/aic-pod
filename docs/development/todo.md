@@ -5,6 +5,15 @@
 
 ## 待做
 
+### 统一移动端（2026-12-03）
+
+统一设计见 [mobile.md](mobile.md)。软著已下证，应用名 `ivec ai` 与包名 `com.ivec.ai` 继续冻结。
+
+- **iOS**：完整 Xcode Debug 构建、模拟器安装启动与首启协议顺序已通过（2026-12-05）；待模拟器登录 / 刷新 / 账户切换全流程与真机验收；文件 / 分享 / 剪贴板 / 外部链接等阶段 6 能力；TestFlight / App Store 发布收尾。
+- **Android**：先配置 SDK 并跑通 `assembleDebug`，再补协议同意、完整设置、验证码 / 第三方登录；随后与 iOS 同步完成阶段 6。
+- **HarmonyOS**：P0 工程与未签名 HAP 构建已完成并于 2026-12-05 复验；待模拟器 / 真机全流程、阶段 6 能力、签名 signed.app 与 AGC 发布验收。
+- **三端共同**：按 [mobile.md](mobile.md) 的验收矩阵验证登录持久化、单一刷新、登出 / 注销 / 账户切换、受信任 origin、生命周期与无网络降级。
+
 ### macOS 分发签名与公证（2026-11-05）
 
 Desktop 的 mac 产物改为 Developer ID 签名 + Apple 公证（代码已落地）：afterPack 钩子按可用
