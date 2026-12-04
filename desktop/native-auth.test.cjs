@@ -69,6 +69,21 @@ async function setup(fetchImpl, now = () => Date.now()) {
   return { auth, store, dir, synced, cleared }
 }
 
+test('认证配置按 web 客户端类型获取三方登录列表', async () => {
+  const { auth } = await setup(async url => {
+    if (url.endsWith('/vb/api/config')) {
+      return response({ body: { values: { vb: {} } }, cookies: false })
+    }
+    if (url.endsWith('/vb/api/oauth/providers/public?client_type=web')) {
+      return response({ body: { items: [{ code: 'google', client_type: 'web', name: 'Google', icon: 'google', flow: 'redirect' }] }, cookies: false })
+    }
+    throw new Error('unexpected request ' + url)
+  })
+  const config = await auth.fetchAuthConfig()
+  assert.equal(config.providers.length, 1)
+  assert.equal(config.providers[0].code, 'google')
+})
+
 test('三方授权地址由服务端签发，adopt 接管会话并广播登录态', async () => {
   const exp = Math.floor(Date.now() / 1000) + 900
   const calls = []
@@ -83,6 +98,7 @@ test('三方授权地址由服务端签发，adopt 接管会话并广播登录�
   assert.match(authUrl, /^https:\/\/accounts\.google\.com\//)
   const authorize = calls.find(call => call.url.includes('/authorize/thirdparty'))
   assert.match(authorize.url, /provider=google/)
+  assert.match(authorize.url, /client_type=web/)
   assert.match(authorize.url, /redirect=http%3A%2F%2Flocalhost%3A4000%2Fu/)
   await assert.rejects(() => auth.authorizeThirdParty(''), /未指定第三方登录提供商/)
 

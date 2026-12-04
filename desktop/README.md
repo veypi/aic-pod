@@ -39,9 +39,13 @@ Electron Main (Node, main.js)
 （平台不可达 / 设备未连接正在重连，各有独立文案与重试入口）。
 
 窗口控制与 Desktop 自有 Pod 管理走 `window.aicDesktop` 的固定方法；统一 App 能力走
-`window.aicHost.call/on`，当前启用 auth 与 external，未实现能力显式为 false。普通网页
+`window.aicHost.call/on/fs`，当前启用 auth、external 与 pageStorage，未实现能力显式为 false。普通网页
 不再获得任意 `local:api` 转发，也看不到 Web token、refresh token 或 Host protocol secret。
 外链经系统浏览器打开；普通浏览器无这些原生能力。
+
+`/fs/page` 在 Desktop 中直接映射到 `~/.aic/page_storage/`，不按服务器或账号分目录；
+切服、登出和切换账号不会迁移或删除这些本地文件。`page-storage.cjs` 只开放 PageFS 原语，
+256KiB 分块读写、临时文件提交，路径与符号链接均限制在专用根内。纯浏览器仍使用 OPFS。
 
 Windows 热键：Alt+Space 由主进程在窗口聚焦期间 RegisterHotKey 抢占（否则走系统
 DefWindowProc 弹窗口菜单、页面收不到 keydown），命中后 `sendInputEvent` 回注 Space

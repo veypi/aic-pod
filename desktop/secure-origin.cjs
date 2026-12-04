@@ -2,12 +2,8 @@
 
 // secure-origin.cjs — 平台 origin 的「安全上下文」判定（纯函数，单测直引）。
 //
-// 背景：page 端文件能力整体依赖 OPFS（fs 工具 _host=page、page exec 的
-// ls/rg/cp/mv/rm、二进制文件上传引用、ppt_studio/drawio/office_studio 等技能），
-// 而 OPFS 只在安全上下文可用——明文 http + 非 loopback 主机不是可信来源，
-// 浏览器直接不暴露 navigator.storage（isSecureContext=false），
-// page_fs.js 的 defaultRootProvider() 因此直接抛
-// 「fs {action}: OPFS not available in this browser」。
+// 背景：纯 Web page 存储与其他部分浏览器 API 依赖安全上下文；原生 pageStorage
+// 已不依赖 OPFS，但浏览器回退仍需要 navigator.storage.getDirectory。
 //
 // 桌面壳的处置：进程启动期把这类 origin 提升为安全上下文
 // （Chromium: --unsafely-treat-insecure-origin-as-secure）。本模块只回答

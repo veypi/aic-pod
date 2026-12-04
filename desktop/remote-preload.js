@@ -17,14 +17,18 @@ if (allowedHosts.includes(location.host)) {
   }
   ipcRenderer.on('aic-host:event', onBridgeEvent)
 
+  const pageFSCall = (method, args) => ipcRenderer.invoke('aic-host:fs', method, args)
+
   contextBridge.exposeInMainWorld('aicHost', {
     version: 1,
     platform: 'desktop',
     capabilities: {
       auth: true,
+      settings: true,
       share: false,
       clipboard: false,
       files: false,
+      pageStorage: true,
       notify: false,
       external: true,
       deeplink: false,
@@ -33,6 +37,18 @@ if (allowedHosts.includes(location.host)) {
       accountDelete: false,
     },
     call: (method, params) => ipcRenderer.invoke('aic-host:call', method, params === undefined ? null : params),
+    fs: {
+      stat: path => pageFSCall('stat', [path]),
+      list: path => pageFSCall('list', [path]),
+      mkdir: path => pageFSCall('mkdir', [path]),
+      create_file: path => pageFSCall('create_file', [path]),
+      remove: path => pageFSCall('remove', [path]),
+      read_chunk: (path, offset, length) => pageFSCall('read_chunk', [path, offset, length]),
+      begin_write: path => pageFSCall('begin_write', [path]),
+      write_chunk: (id, data) => pageFSCall('write_chunk', [id, data]),
+      commit_write: id => pageFSCall('commit_write', [id]),
+      abort_write: id => pageFSCall('abort_write', [id]),
+    },
     on: (event, handler) => {
       if (typeof handler !== 'function') throw new TypeError('handler must be a function')
       let handlers = listeners.get(event)

@@ -48,6 +48,7 @@ const {
 const { createNativeApp } = require("./native-app.cjs");
 const { attachSessionRPC } = require("./session-rpc.cjs");
 const { normalizeServer } = require("./auth-cookies.cjs");
+const { createPageStorage } = require("./page-storage.cjs");
 const fs = require("fs");
 const net = require("net");
 const os = require("os");
@@ -87,15 +88,15 @@ const hostPolicy = createHostPolicy({
   defaultHost: DEFAULT_HOST,
   legacyHosts: LEGACY_HOSTS,
 });
+// page 是设备级本地空间：不按服务器或账号分目录。
+const pageStorage = createPageStorage();
 
-// ---- 平台 origin 的安全上下文（page 端文件能力依赖 OPFS）----
-// 明文 http + 非 loopback 的平台地址不是「安全上下文」：浏览器不暴露 navigator.storage，
-// page 端文件能力整体失效（fs 工具 _host=page、二进制文件上传引用、OPFS 类技能），
-// 页面报「fs write: OPFS not available in this browser」。
+// ---- 平台 origin 的安全上下文（纯 Web OPFS 与其他浏览器能力仍需）----
+// 原生 pageStorage 不依赖 OPFS；但纯 Web 回退与部分浏览器 API 在非安全上下文不可用。
 // 桌面壳在 app ready 之前把这类 origin 提升为安全上下文
 // （Chromium: --unsafely-treat-insecure-origin-as-secure）——开关只在进程启动期可追加，
 // 故此处同步取一次平台地址（后端 config get 子命令：配置真相只有一份，不在本壳重复解析 YAML）。
-// AIC_TRUST_INSECURE_ORIGIN=0 可关闭（回到「非安全上下文 = page 端能力缺失」）。
+// AIC_TRUST_INSECURE_ORIGIN=0 可关闭（原生 page storage 仍可用，纯 Web OPFS 回退受限）。
 let trustedInsecureOrigin = "";
 let originNoticeShown = false;
 
@@ -132,8 +133,8 @@ function ensureOriginTrusted(origin) {
   if (!need || need === trustedInsecureOrigin || originNoticeShown) return;
   originNoticeShown = true;
   const detail =
-    `平台地址 ${origin} 是明文 HTTP，不是安全上下文：page 端文件能力不可用\n` +
-    "（fs 工具 _host=page、二进制文件上传引用、OPFS 类技能）。\n" +
+    `平台地址 ${origin} 是明文 HTTP，不是安全上下文：部分 Web 能力可能不可用\n` +
+    "（原生 page storage 不受影响；纯 OPFS 回退与部分浏览器 API 受限）。\n" +
     "重启客户端后生效——桌面壳启动时会把该地址提升为安全上下文。";
   dialog
     .showMessageBox({
@@ -1266,7 +1267,28 @@ function registerIpc() {
     return { ok: true };
   });
 
-  // 三端统一 App 桥。当前仅启用认证与外链；其他能力由 preload 明确声明为 false。
+  // page 存储桥只接受 PageFS 原语；所有路径由 page-storage 限制在 ~/.aic/page_storage。
+  ipcMain.handle("aic-host:fs", async (event, method, args) => {
+    if (!hostPolicy.isPlatformFrame(event) || !samePlatform(event.senderFrame.url)) {
+      throw new Error("forbidden");
+    }
+    if (!pageStorage.methods.includes(method) || !Array.isArray(args)) {
+      throw new Error("invalid page storage request");
+    }
+    let params;
+    if (method === "read_chunk") {
+      params = { path: args[0], offset: args[1], length: args[2] };
+    } else if (method === "write_chunk") {
+      params = { id: args[0], data: args[1] };
+    } else if (method === "commit_write" || method === "abort_write") {
+      params = { id: args[0] };
+    } else {
+      params = { path: args[0] };
+    }
+    return await pageStorage.call(method, params);
+  });
+
+  // 三端统一 App 桥。当前启用认证、客户端设置与外链；其他能力由 preload 明确声明为 false。
   ipcMain.handle("aic-host:call", async (event, method, args) => {
     if (
       !hostPolicy.isPlatformFrame(event) ||
@@ -1306,6 +1328,9 @@ function registerIpc() {
         return await nativeApp.signOut();
       case "auth_open_login":
         return await nativeApp.openLogin();
+      case "settings_open":
+        openSettings();
+        return { ok: true };
       case "external_open": {
         const url = String(a.url || "");
         if (!/^https?:\/\//.test(url)) throw new Error("invalid external url");

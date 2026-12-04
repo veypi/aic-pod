@@ -36,7 +36,9 @@ test('平台桥分流 aicHost 与固定 Desktop 管理方法，不暴露任意 l
   assert.ok(!source.includes('api: (method'))
   assert.ok(!source.includes('auth_set_token'))
   assert.match(source, /auth: true/)
+  assert.match(source, /settings: true/)
   assert.match(source, /files: false/)
+  assert.match(read('main.js'), /case "settings_open":\s*\n\s*openSettings\(\)/)
 })
 
 test('Desktop 设置不再提供手工设备 key 绑定', () => {

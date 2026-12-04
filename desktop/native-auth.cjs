@@ -199,7 +199,7 @@ function createNativeAuth({
   // 已启用的三方登录提供商（登录页只展示这些）。
   async function fetchProviders() {
     try {
-      const { payload } = await request('/vb/api/oauth/providers/public')
+      const { payload } = await request('/vb/api/oauth/providers/public?client_type=web')
       const items = Array.isArray(payload?.items) ? payload.items : []
       return items
         .map(item => ({ code: String(item.code || ''), name: String(item.name || item.code || ''), icon: String(item.icon || '') }))
@@ -214,7 +214,7 @@ function createNativeAuth({
     const code = String(provider || '').trim()
     if (!code) throw new NativeAuthError('未指定第三方登录提供商', { code: 'invalid_provider' })
     const target = String(redirect || '')
-    const query = `/vb/api/auth/authorize/thirdparty?provider=${encodeURIComponent(code)}` +
+    const query = `/vb/api/auth/authorize/thirdparty?provider=${encodeURIComponent(code)}&client_type=web` +
       (target ? `&redirect=${encodeURIComponent(target)}` : '')
     const { payload } = await request(query)
     const url = payload?.auth_url
