@@ -14,7 +14,6 @@ struct RootView: View {
     @ObservedObject private var auth: AuthManager
     @StateObject private var workspace: WorkspaceViewModel
     @State private var consented = false
-    @State private var showSettings = false
 
     init(config: ServerConfig, coordinator: AppCoordinator) {
         self.config = config
@@ -34,14 +33,16 @@ struct RootView: View {
                 LoginView(
                     config: config,
                     auth: auth,
-                    onOpenSettings: { showSettings = true }
+                    onOpenSettings: { coordinator.showsSettings = true }
                 )
+                .disabled(!consented)
             } else {
-                WorkspaceView(model: workspace, config: config, coordinator: coordinator)
+                WorkspaceView(model: workspace, config: config)
                     .disabled(!consented)
             }
 
-            if !showsLogin && !consented {
+            // 首启协议先于登录与工作区；未同意时两层原生界面都不可操作。
+            if !consented {
                 ConsentView(config: config) {
                     consented = true
                 }
@@ -49,7 +50,7 @@ struct RootView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: consented)
-        .sheet(isPresented: $showSettings) {
+        .sheet(isPresented: $coordinator.showsSettings) {
             SettingsView(model: SettingsViewModel(config: config, auth: auth)) {
                 workspace.reload()
             }
@@ -57,6 +58,9 @@ struct RootView: View {
         }
         .onAppear {
             consented = config.consent != nil
+        }
+        .onChange(of: config.consent) { _, record in
+            consented = record != nil
         }
         .onChange(of: auth.isSignedIn) { _, signedIn in
             AicLog.debug("rootview isSignedIn -> \(signedIn) (requiresNativeLogin=\(coordinator.requiresNativeLogin))")

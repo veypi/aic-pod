@@ -81,7 +81,7 @@ struct ConsentView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 13)
                     .background(Brand.ink)
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(Brand.onInk)
             }
             .buttonStyle(.plain)
             .disabled(model.isLoading)

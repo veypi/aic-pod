@@ -13,9 +13,7 @@ final class SettingsViewModel: ObservableObject {
     @Published var serverText: String
     @Published var theme: AppTheme
     @Published var language: AppLanguage
-    @Published var isDeleting = false
     @Published var errorMessage: String?
-    @Published var accountDeleted = false
     /// 协议地址（后台配置；未配置则不显示对应入口）。
     @Published var termsURL: String?
     @Published var privacyURL: String?
@@ -94,18 +92,4 @@ final class SettingsViewModel: ObservableObject {
         await auth.signOut()
     }
 
-    /// 注销账号：先调服务端，成功后清本机凭据。
-    func deleteAccount() async {
-        guard !isDeleting else { return }
-        isDeleting = true
-        errorMessage = nil
-        defer { isDeleting = false }
-
-        do {
-            try await auth.deleteAccount()
-            accountDeleted = true
-        } catch {
-            errorMessage = config.errorText(error)
-        }
-    }
 }

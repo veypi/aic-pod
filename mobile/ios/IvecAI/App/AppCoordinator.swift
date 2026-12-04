@@ -24,15 +24,19 @@ enum BridgeError: LocalizedError {
 final class AppCoordinator: ObservableObject {
     /// 网页要求回到原生登录页（登出后、或网页发现未登录）。
     @Published var requiresNativeLogin = false
+    /// 原生设置弹层：登录页与平台用户菜单共用同一个入口。
+    @Published var showsSettings = false
     /// 网页上报的错误（工作区展示）。
     @Published var pageError: String?
 
     let auth: AuthManager
     let bridge = AicHostBridge()
+    private let pageStorage = PageStorage()
 
     init(server: URL) {
         let auth = AuthManager(server: server)
         self.auth = auth
+        bridge.trustedServer = server
         bridge.handler = { [weak self] method, params in
             guard let self else { return [:] }
             AicLog.debug("bridge call \(method)")
@@ -46,6 +50,7 @@ final class AppCoordinator: ObservableObject {
 
     /// 平台地址变化：换服务器即换登录档案。
     func switchServer(_ url: URL) {
+        bridge.trustedServer = url
         auth.switchServer(url)
         requiresNativeLogin = false
     }
@@ -84,12 +89,45 @@ final class AppCoordinator: ObservableObject {
             requiresNativeLogin = true
             return ["ok": true]
         case "account_delete":
-            try await auth.deleteAccount()
+            try await auth.deleteAccount(
+                codeType: params["code_type"] as? String,
+                code: params["code"] as? String
+            )
             requiresNativeLogin = true
+            return ["ok": true]
+        case "settings_open":
+            showsSettings = true
             return ["ok": true]
         case "page_error":
             pageError = params["message"] as? String
             return ["ok": true]
+        case "fs_stat":
+            return try pageStorage.stat(path: params["path"] as? String ?? "")
+        case "fs_list":
+            return try pageStorage.list(path: params["path"] as? String ?? "")
+        case "fs_mkdir":
+            return try pageStorage.mkdir(path: params["path"] as? String ?? "")
+        case "fs_create_file":
+            return try pageStorage.createFile(path: params["path"] as? String ?? "")
+        case "fs_remove":
+            return try pageStorage.remove(path: params["path"] as? String ?? "")
+        case "fs_read_chunk":
+            return try pageStorage.readChunk(
+                path: params["path"] as? String ?? "",
+                offset: params["offset"] as? Int ?? 0,
+                length: params["length"] as? Int ?? PageStorage.chunkSize
+            )
+        case "fs_begin_write":
+            return try pageStorage.beginWrite(path: params["path"] as? String ?? "")
+        case "fs_write_chunk":
+            return try pageStorage.writeChunk(
+                id: params["id"] as? String ?? "",
+                data: params["data"] as? String ?? ""
+            )
+        case "fs_commit_write":
+            return try pageStorage.commitWrite(id: params["id"] as? String ?? "")
+        case "fs_abort_write":
+            return try pageStorage.abortWrite(id: params["id"] as? String ?? "")
         default:
             AicLog.debug("bridge unsupported method \(method)")
             throw BridgeError.unsupported(method)

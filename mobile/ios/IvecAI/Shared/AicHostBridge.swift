@@ -14,6 +14,10 @@ final class AicHostBridge: NSObject, WKScriptMessageHandler {
     /// 消息通道名（页面侧 window.webkit.messageHandlers.aicHost）。
     static let messageName = "aicHost"
 
+    /// 当前受信任的平台 origin。服务器切换时由 AppCoordinator 同步更新。
+    /// 未配置时 fail closed，不处理任何网页调用。
+    var trustedServer: URL?
+
     /// 页面方法 → 宿主实现；返回字典即成功，抛错即失败（不静默回退 Web）。
     var handler: ((String, [String: Any]) async throws -> [String: Any])?
     /// 宿主 → 页面事件。
@@ -71,9 +75,11 @@ final class AicHostBridge: NSObject, WKScriptMessageHandler {
         capabilities: {
           auth: true,
           accountDelete: true,
+          settings: true,
           share: false,
           clipboard: false,
           files: false,
+          pageStorage: true,
           notify: false,
           external: false,
           deeplink: false,
@@ -81,6 +87,20 @@ final class AicHostBridge: NSObject, WKScriptMessageHandler {
           locale: false
         },
         call: function (method, params) { return post(method, params); },
+        fs: {
+          stat: function (path) { return post('fs_stat', {path: path}); },
+          list: function (path) { return post('fs_list', {path: path}); },
+          mkdir: function (path) { return post('fs_mkdir', {path: path}); },
+          create_file: function (path) { return post('fs_create_file', {path: path}); },
+          remove: function (path) { return post('fs_remove', {path: path}); },
+          read_chunk: function (path, offset, length) {
+            return post('fs_read_chunk', {path: path, offset: offset, length: length});
+          },
+          begin_write: function (path) { return post('fs_begin_write', {path: path}); },
+          write_chunk: function (id, data) { return post('fs_write_chunk', {id: id, data: data}); },
+          commit_write: function (id) { return post('fs_commit_write', {id: id}); },
+          abort_write: function (id) { return post('fs_abort_write', {id: id}); }
+        },
         on: function (event, handler) {
           if (typeof handler !== 'function') throw new TypeError('aicHost event handler must be a function');
           var list = listeners[event] || (listeners[event] = []);
@@ -103,6 +123,20 @@ final class AicHostBridge: NSObject, WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController,
                                didReceive message: WKScriptMessage) {
         guard message.name == AicHostBridge.messageName else { return }
+        // aicHost 只注入主框架；消息处理再次检查框架和真实调用 origin，
+        // 防止 iframe 绕过页面脚本直接调用 WKScriptMessageHandler。
+        guard message.frameInfo.isMainFrame,
+              let server = trustedServer else { return }
+        let origin = message.frameInfo.securityOrigin
+        guard ServerOrigin.matches(
+            scheme: origin.protocol,
+            host: origin.host,
+            port: origin.port,
+            server: server
+        ) else {
+            AicLog.debug("aicHost rejected untrusted frame origin")
+            return
+        }
         guard let body = message.body as? [String: Any],
               let id = body["id"] as? String,
               let method = body["method"] as? String else { return }

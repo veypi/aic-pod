@@ -40,6 +40,8 @@ struct LoginView: View {
     @State private var providers: [AuthProvider] = []
     /// 待打开的三方授权页。
     @State private var oauthTarget: OAuthTarget?
+    /// Apple 已验证但尚未绑定平台账号时，提示用户完成登录或注册。
+    @State private var bindingProvider: String?
 
     var body: some View {
         ZStack {
@@ -47,10 +49,17 @@ struct LoginView: View {
 
             ScrollView {
                 VStack(spacing: 22) {
-                    topBar
-                    brand
-                    if !providers.isEmpty {
-                        social
+                    if bindingProvider == nil {
+                        topBar
+                        Spacer(minLength: 0)
+                        brand
+                        if !providers.isEmpty {
+                            social
+                        }
+                    } else {
+                        bindingTopBar
+                        Spacer(minLength: 0)
+                        bindingHeader
                     }
                     if authConfig.codeLoginEnabled && !isRegister {
                         loginTypeSwitch
@@ -70,14 +79,20 @@ struct LoginView: View {
                     }
                     primaryButton
                     switchLink
+                    if bindingProvider != nil {
+                        cancelBindingButton
+                    }
+                    Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 28)
                 .padding(.bottom, 40)
+                .containerRelativeFrame(.vertical)
             }
         }
-        .task {
+        .task(id: config.server) {
             serverText = config.server.absoluteString
             legalDocs = (try? await LegalDocuments.fetch(server: config.server)) ?? []
+            legalAgreed = config.consent != nil
             authConfig = (try? await APIClient(server: config.server).fetchAuthConfig()) ?? AuthConfig()
             providers = (try? await APIClient(server: config.server).fetchProviders()) ?? []
             if useCode && codeTarget.isEmpty { codeTarget = username }
@@ -127,7 +142,7 @@ struct LoginView: View {
         let glyph = keys.compactMap { Self.brandGlyphs[$0] }.first
         return ZStack {
             Circle()
-                .stroke(Color.black.opacity(0.12), lineWidth: 1)
+                .stroke(Color.brandBorder, lineWidth: 1)
             if let asset {
                 Image(asset)
                     .resizable()
@@ -150,8 +165,20 @@ struct LoginView: View {
     private func startOAuth(_ provider: AuthProvider) {
         guard !isBusy else { return }
         errorMessage = nil
+        bindingProvider = nil
         Task { @MainActor in
             do {
+                if provider.flow == "exchange" {
+                    guard provider.code == "apple" else { throw AuthError.invalidProvider }
+                    isBusy = true
+                    defer { isBusy = false }
+                    if try await auth.signInWithApple() {
+                        isRegister = false
+                        useCode = false
+                        bindingProvider = provider.name
+                    }
+                    return
+                }
                 let url = try await auth.authorizeThirdParty(provider: provider.code)
                 oauthTarget = OAuthTarget(url: url)
             } catch {
@@ -186,7 +213,7 @@ struct LoginView: View {
             } label: {
                 Image(systemName: "gearshape")
                     .font(.system(size: 15, weight: .regular))
-                    .foregroundStyle(Color.black.opacity(0.35))
+                    .foregroundStyle(Color.brandSecondary)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(config.t("settings.title"))
@@ -210,13 +237,67 @@ struct LoginView: View {
         .padding(.top, 4)
     }
 
+    /// Apple 已验证但尚未绑定时，整页进入绑定流程，不再混同普通登录页。
+    private var bindingTopBar: some View {
+        HStack {
+            Button(action: cancelBinding) {
+                Label(config.t("login.binding_back"), systemImage: "chevron.left")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Color.brandSecondary)
+            }
+            .buttonStyle(.plain)
+            Spacer()
+        }
+        .padding(.top, 6)
+    }
+
+    private var bindingHeader: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 48))
+                .foregroundStyle(Color.brandPrimary)
+            Text(config.t("login.binding_title"))
+                .font(.system(size: 24, weight: .semibold))
+                .foregroundStyle(Color.brandPrimary)
+            if let bindingProvider {
+                Text(config.t("login.binding_subtitle", bindingProvider))
+                    .font(.system(size: 14))
+                    .foregroundStyle(Color.brandSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.top, 4)
+    }
+
+    private var cancelBindingButton: some View {
+        Button(action: cancelBinding) {
+            Text(config.t("login.binding_cancel"))
+                .font(.system(size: 13))
+                .foregroundStyle(Color.brandSecondary)
+        }
+        .buttonStyle(.plain)
+        .disabled(isBusy)
+    }
+
+    private func cancelBinding() {
+        guard !isBusy else { return }
+        auth.cancelThirdPartyBinding()
+        bindingProvider = nil
+        isRegister = false
+        useCode = false
+        errorMessage = nil
+        password = ""
+        confirmPassword = ""
+    }
+
     private var loginTypeSwitch: some View {
         HStack(spacing: 0) {
             segment(config.t("login.password"), active: !useCode) { useCode = false }
             segment(config.t("login.code"), active: useCode) { useCode = true }
         }
         .padding(3)
-        .background(Color.black.opacity(0.05))
+        .background(Color.brandSecondary.opacity(0.12))
         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
@@ -229,7 +310,7 @@ struct LoginView: View {
                 .foregroundStyle(active ? Color.brandPrimary : Color.brandSecondary)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 7)
-                .background(active ? Color.white : Color.clear)
+                .background(active ? Color.brandSurface : Color.clear)
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -274,8 +355,8 @@ struct LoginView: View {
                         .font(.system(size: 13))
                         .foregroundStyle(countdown > 0 ? Color.brandSecondary : Color.brandPrimary)
                         .frame(width: 92, height: 46)
-                        .background(Color.white)
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.black.opacity(0.10)))
+                        .background(Color.brandSurface)
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.brandBorder))
                 }
                 .buttonStyle(.plain)
                 .disabled(countdown > 0)
@@ -288,18 +369,24 @@ struct LoginView: View {
                        keyboard: UIKeyboardType = .default) -> some View {
         Group {
             if secure {
-                SecureField(placeholder, text: text)
+                PasswordField(
+                    placeholder: placeholder,
+                    text: text,
+                    showLabel: config.t("login.show_password"),
+                    hideLabel: config.t("login.hide_password")
+                )
             } else {
-                TextField(placeholder, text: text)
+                TextField("", text: text, prompt: Text(placeholder).foregroundStyle(Color.brandSecondary))
             }
         }
         .textFieldStyle(.plain)
         .font(.system(size: 15))
+        .foregroundStyle(Color.brandPrimary)
         .padding(.horizontal, 13)
         .frame(height: 46)
-        .background(Color.white)
+        .background(Color.brandSurface)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.black.opacity(0.10)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.brandBorder))
         .autocorrectionDisabled()
         .textInputAutocapitalization(.never)
         .keyboardType(keyboard)
@@ -323,8 +410,8 @@ struct LoginView: View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: legalAgreed ? "checkmark.square.fill" : "square")
                 .font(.system(size: 15))
-                .foregroundStyle(legalAgreed ? Color.brandPrimary : Color.black.opacity(0.35))
-                .onTapGesture { legalAgreed.toggle() }
+                .foregroundStyle(legalAgreed ? Color.brandPrimary : Color.brandSecondary)
+                .onTapGesture(perform: toggleConsent)
             consentText
                 .font(.system(size: 12))
                 .foregroundStyle(Color.brandSecondary)
@@ -352,19 +439,33 @@ struct LoginView: View {
                     // 有明确的进度反馈：否则网络慢时按钮只是变灰，看着像"点了没反应"。
                     ProgressView()
                         .controlSize(.small)
-                        .tint(.white)
+                        .tint(Brand.onInk)
                 }
-                Text(isRegister ? config.t("login.register") : config.t("login.submit"))
+                Text(primaryTitle)
                     .font(.system(size: 16, weight: .semibold))
             }
-            .foregroundStyle(Color.white)
+            .foregroundStyle(canSubmit ? Brand.onInk : Color.brandSecondary)
             .frame(maxWidth: .infinity)
             .frame(height: 48)
-            .background(canSubmit ? Brand.ink : Color.black.opacity(0.25))
+            .background(canSubmit ? Brand.ink : Color.brandSecondary.opacity(0.18))
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
         .disabled(!canSubmit || isBusy)
+    }
+
+    private var primaryTitle: String {
+        if bindingProvider != nil {
+            return config.t(isRegister ? "login.binding_register_submit" : "login.binding_submit")
+        }
+        return config.t(isRegister ? "login.register" : "login.submit")
+    }
+
+    private func toggleConsent() {
+        legalAgreed.toggle()
+        config.consent = legalAgreed
+            ? ServerConfig.ConsentRecord(agreedAt: Date(), documents: legalDocs)
+            : nil
     }
 
     private var switchLink: some View {
@@ -373,11 +474,18 @@ struct LoginView: View {
             useCode = false
             errorMessage = nil
         } label: {
-            Text(isRegister ? config.t("login.have_account") : config.t("login.no_account"))
+            Text(switchTitle)
                 .font(.system(size: 13))
                 .foregroundStyle(Color.brandSecondary)
         }
         .buttonStyle(.plain)
+    }
+
+    private var switchTitle: String {
+        if bindingProvider != nil {
+            return config.t(isRegister ? "login.binding_have_account" : "login.binding_no_account")
+        }
+        return config.t(isRegister ? "login.have_account" : "login.no_account")
     }
 
     // MARK: - 逻辑
@@ -441,9 +549,44 @@ struct LoginView: View {
                 }
                 password = ""
                 confirmPassword = ""
+                bindingProvider = nil
             } catch {
                 errorMessage = config.errorText(error)
             }
+        }
+    }
+}
+
+private struct PasswordField: View {
+    let placeholder: String
+    @Binding var text: String
+    let showLabel: String
+    let hideLabel: String
+    @State private var isVisible = false
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            Group {
+                if isVisible {
+                    TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(Color.brandSecondary))
+                } else {
+                    SecureField("", text: $text, prompt: Text(placeholder).foregroundStyle(Color.brandSecondary))
+                }
+            }
+            .padding(.trailing, 36)
+
+            Button {
+                isVisible.toggle()
+            } label: {
+                Image(systemName: isVisible ? "eye.slash" : "eye")
+                    .font(.system(size: 16))
+                    .foregroundStyle(Color.brandSecondary)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.trailing, 4)
+            .accessibilityLabel(isVisible ? hideLabel : showLabel)
         }
     }
 }

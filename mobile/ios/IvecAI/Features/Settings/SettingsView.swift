@@ -3,7 +3,7 @@
 //  aic-pod · mobile/ios
 //
 //  设置：壳里唯一有分量的原生页面。标题就叫「设置」。
-//  账户分组：当前账户、退出登录、注销账户。
+//  账户分组：当前账户、退出登录。注销账户由平台账户页承接。
 //
 
 import SwiftUI
@@ -12,7 +12,7 @@ import SafariServices
 struct SettingsView: View {
     @StateObject private var model: SettingsViewModel
     @ObservedObject private var config: ServerConfig
-    @State private var showDeleteConfirm = false
+    @Environment(\.dismiss) private var dismiss
     @State private var legalLink: LegalLink?
     /// 服务地址变更后的回调（工作区需要重载）。
     var onServerChanged: () -> Void
@@ -35,14 +35,6 @@ struct SettingsView: View {
             .listStyle(.insetGrouped)
             .navigationTitle(config.t("settings.title"))
             .navigationBarTitleDisplayMode(.inline)
-            .alert(config.t("delete.title"), isPresented: $showDeleteConfirm) {
-                Button(config.t("settings.cancel"), role: .cancel) {}
-                Button(config.t("settings.delete_account"), role: .destructive) {
-                    Task { await model.deleteAccount() }
-                }
-            } message: {
-                Text(config.t("delete.message"))
-            }
             .alert(config.t("settings.operation_failed"), isPresented: Binding(
                 get: { model.errorMessage != nil },
                 set: { if !$0 { model.errorMessage = nil } }
@@ -76,6 +68,7 @@ struct SettingsView: View {
             Button(config.t("settings.save_reconnect")) {
                 model.saveServer()
                 onServerChanged()
+                dismiss()
             }
             .disabled(!model.serverIsValid)
 
@@ -118,22 +111,8 @@ struct SettingsView: View {
                     Task { await model.signOut() }
                 }
             }
-            Button(role: .destructive) {
-                showDeleteConfirm = true
-            } label: {
-                HStack {
-                    Text(config.t("settings.delete_account"))
-                    Spacer()
-                    if model.isDeleting {
-                        ProgressView().controlSize(.small)
-                    }
-                }
-            }
-            .disabled(model.isDeleting)
         } header: {
             Text(config.t("settings.account"))
-        } footer: {
-            Text(config.t("settings.delete_account_note"))
         }
     }
 

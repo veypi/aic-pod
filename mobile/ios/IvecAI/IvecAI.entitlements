@@ -2,6 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- Sign in with Apple：原生 identityToken + 服务端 nonce/exchange。 -->
+	<key>com.apple.developer.applesignin</key>
+	<array>
+		<string>Default</string>
+	</array>
 	<!-- Keychain 访问组：没有它，模拟器上 SecItem* 一律返回 -34018
 	     （errSecMissingEntitlement），登录态存不住。 -->
 	<key>keychain-access-groups</key>

@@ -121,6 +121,9 @@ final class AuthManager: ObservableObject {
     private var credentials: AuthCredentials?
     private var refreshTask: Task<AuthState, Error>?
     private let transport: AuthTransport
+    /// Apple 首次登录尚未绑定时，由下一次密码/验证码登录或注册消费。
+    private var pendingTempToken: String?
+    private var appleSignInClient: AppleSignInClient?
 
     init(server: URL, transport: AuthTransport = .live()) {
         self.server = server
@@ -139,6 +142,7 @@ final class AuthManager: ObservableObject {
         guard url != server else { return }
         server = url
         credentials = nil
+        pendingTempToken = nil
         sessionCookies = []
         publish(state: .signedOut)
         restore()
@@ -160,24 +164,79 @@ final class AuthManager: ObservableObject {
     // MARK: - 登录
 
     func login(username: String, password: String) async throws {
-        try await authenticate(path: "/vb/api/auth/login", body: ["username": username, "password": password])
+        var body = ["username": username, "password": password]
+        if let pendingTempToken { body["temp_token"] = pendingTempToken }
+        try await authenticate(path: "/vb/api/auth/login", body: body)
     }
 
     func loginCode(type: String, target: String, code: String) async throws {
-        try await authenticate(path: "/vb/api/auth/login/code", body: ["type": type, "target": target, "code": code])
+        var body = ["type": type, "target": target, "code": code]
+        if let pendingTempToken { body["temp_token"] = pendingTempToken }
+        try await authenticate(path: "/vb/api/auth/login/code", body: body)
     }
 
     func register(_ body: [String: String]) async throws {
+        var body = body
+        if let pendingTempToken { body["temp_token"] = pendingTempToken }
         try await authenticate(path: "/vb/api/auth/register", body: body)
     }
 
-    /// 三方授权地址：由服务端签发，回调落回平台侧。
+    /// 原生 Sign in with Apple。返回值表示 Apple 身份已验证，但还需要登录或注册来绑定。
+    func signInWithApple() async throws -> Bool {
+        pendingTempToken = nil
+        let nonceResponse = try await transport.request(
+            server: server,
+            path: "/vb/api/auth/thirdparty/nonce",
+            method: "POST",
+            body: ["provider": "apple", "client_type": "app"],
+            headers: [:]
+        )
+        guard let noncePayload = try? JSONSerialization.jsonObject(with: nonceResponse.data) as? [String: Any],
+              let nonce = noncePayload["nonce"] as? String, !nonce.isEmpty else {
+            throw AuthError.badResponse
+        }
+
+        let client = AppleSignInClient()
+        appleSignInClient = client
+        defer { appleSignInClient = nil }
+        let credential = try await client.signIn(nonce: nonce)
+        let response = try await transport.request(
+            server: server,
+            path: "/vb/api/auth/thirdparty/exchange",
+            method: "POST",
+            body: [
+                "provider": "apple", "client_type": "app",
+                "credential": credential.identityToken, "nonce": nonce,
+                "profile": credential.profile, "redirect": AppConfig.workspacePath,
+            ],
+            headers: [:]
+        )
+        guard let payload = try? JSONSerialization.jsonObject(with: response.data) as? [String: Any] else {
+            throw AuthError.badResponse
+        }
+        if payload["need_bind"] as? Bool == true {
+            guard let tempToken = payload["temp_token"] as? String, !tempToken.isEmpty else {
+                throw AuthError.badResponse
+            }
+            pendingTempToken = tempToken
+            return true
+        }
+        try acceptAuthentication(response)
+        return false
+    }
+
+    /// 取消首次第三方登录的绑定流程，避免后续普通登录误消费暂存票据。
+    func cancelThirdPartyBinding() {
+        pendingTempToken = nil
+    }
+
+    /// App redirect 授权地址；Exchange 流程必须走对应原生 SDK，不经过这里。
     func authorizeThirdParty(provider: String) async throws -> URL {
         let code = provider.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !code.isEmpty else { throw AuthError.invalidProvider }
         let redirect = server.sitePath(AppConfig.workspacePath).absoluteString
         let escapedRedirect = redirect.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? redirect
-        let path = "/vb/api/auth/authorize/thirdparty?provider=\(code)&redirect=\(escapedRedirect)"
+        let path = "/vb/api/auth/authorize/thirdparty?provider=\(code)&client_type=app&redirect=\(escapedRedirect)"
         let response = try await transport.request(
             server: server, path: path, method: "GET", body: nil, headers: [:]
         )
@@ -292,13 +351,17 @@ final class AuthManager: ObservableObject {
     }
 
     /// 注销账号：服务端删除账号，本机凭据一并清掉。
-    func deleteAccount() async throws {
+    /// 邮件或短信服务启用时，调用方必须传入 delete_account 用途的验证码。
+    func deleteAccount(codeType: String? = nil, code: String? = nil) async throws {
         guard let current = credentials else { throw AuthError.notSignedIn }
+        var proof: [String: String] = [:]
+        if let codeType, !codeType.isEmpty { proof["code_type"] = codeType }
+        if let code, !code.isEmpty { proof["code"] = code }
         let response = try await transport.request(
             server: server,
             path: AppConfig.accountDeletePath,
             method: "DELETE",
-            body: nil,
+            body: proof.isEmpty ? nil : proof,
             headers: ["Authorization": "Bearer \(current.accessToken)"]
         )
         _ = response
@@ -311,6 +374,10 @@ final class AuthManager: ObservableObject {
         AicLog.debug("login: POST \(path) server=\(server.absoluteString)")
         let response = try await transport.request(server: server, path: path, method: "POST", body: body, headers: [:])
         AicLog.debug("login: response status=\(response.response.statusCode)")
+        try acceptAuthentication(response)
+    }
+
+    private func acceptAuthentication(_ response: AuthTransport.Response) throws {
         let next = try AuthManager.credentials(from: response, now: Date())
         var archive = AuthStore.load(server: server) ?? AuthArchive()
         let uid = next.user.id
@@ -323,6 +390,7 @@ final class AuthManager: ObservableObject {
         try AuthStore.save(archive, server: server)
         AicLog.debug("login: credentials persisted, uid=\(uid)")
         credentials = next
+        pendingTempToken = nil
         publish(state: AuthState(signedIn: true, user: next.user, expiresAt: next.expiresAt))
         publishCookies(cookies(for: next))
     }
@@ -335,6 +403,7 @@ final class AuthManager: ObservableObject {
             try? AuthStore.save(archive, server: server)
         }
         credentials = nil
+        pendingTempToken = nil
         publish(state: .signedOut)
         publishCookies([])
     }

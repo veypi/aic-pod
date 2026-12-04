@@ -25,7 +25,7 @@ struct WebViewContainer: UIViewRepresentable {
     func makeCoordinator() -> Coordinator {
         Coordinator(
             bridge: bridge,
-            platformHost: auth.server.host,
+            platformServer: auth.server,
             onLoad: onLoad,
             onFail: onFail
         )
@@ -74,6 +74,10 @@ struct WebViewContainer: UIViewRepresentable {
         }
 
         // 先写 cookie 再加载：否则网页首屏请求不带会话。
+        // makeUIView 的 cookie 写入是异步的，updateUIView 会紧接着执行；
+        // 先登记目标 URL，避免它在 cookie 就绪前额外发起一次无会话加载，
+        // 否则网页 401 → auth_open_login → 原生壳刚登录又被弹回登录页。
+        context.coordinator.lastLoadedURL = url
         let cookies = auth.sessionCookies
         if cookies.isEmpty {
             webView.load(URLRequest(url: url))
@@ -91,6 +95,8 @@ struct WebViewContainer: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
+        // SwiftUI 复用 Coordinator；切服后必须同步最新 origin。
+        context.coordinator.platformServer = auth.server
         // 地址变了才重新加载，避免每次 SwiftUI 更新都刷新页面。
         if webView.url != url, context.coordinator.lastLoadedURL != url {
             context.coordinator.lastLoadedURL = url
@@ -125,16 +131,16 @@ struct WebViewContainer: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate {
         let bridge: AicHostBridge
-        /// 平台域名：只有它留在壳内，站外链接交给系统（原生桥只注入受信任 origin）。
-        let platformHost: String?
+        /// 平台 origin：只有同源页面留在壳内，站外链接交给系统。
+        var platformServer: URL
         let onLoad: () -> Void
         let onFail: (String) -> Void
         var lastLoadedURL: URL?
 
-        init(bridge: AicHostBridge, platformHost: String?,
+        init(bridge: AicHostBridge, platformServer: URL,
              onLoad: @escaping () -> Void = {}, onFail: @escaping (String) -> Void = { _ in }) {
             self.bridge = bridge
-            self.platformHost = platformHost
+            self.platformServer = platformServer
             self.onLoad = onLoad
             self.onFail = onFail
         }
@@ -159,7 +165,7 @@ struct WebViewContainer: UIViewRepresentable {
                 return
             }
             if target.scheme == "http" || target.scheme == "https" {
-                if let platformHost, target.host == platformHost {
+                if ServerOrigin.matches(target, server: platformServer) {
                     decisionHandler(.allow)
                 } else {
                     decisionHandler(.cancel)

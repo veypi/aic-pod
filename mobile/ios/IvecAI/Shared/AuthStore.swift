@@ -22,9 +22,11 @@ struct AuthArchive: Codable {
 }
 
 enum AuthStore {
-    /// 档案在 Keychain 里的 account 名（按服务器隔离）。
+    /// 档案在 Keychain 里的 account 名（按完整 origin 隔离）。
+    /// 测试版不保留旧 host-only 键，避免同主机不同端口继续串档案。
     private static func key(for server: URL) -> String {
-        "auth.archive.\(server.host ?? server.absoluteString)"
+        let identity = ServerOrigin.canonical(for: server) ?? server.absoluteString
+        return "auth.archive.v2.\(identity)"
     }
 
     /// 读档案；不存在、格式不对或 Keychain 不可用时返回 nil。

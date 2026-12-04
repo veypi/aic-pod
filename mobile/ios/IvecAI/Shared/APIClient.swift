@@ -28,9 +28,9 @@ struct APIClient {
         try await post(path: "/vb/api/verification/send", body: ["type": type, "target": target, "purpose": purpose])
     }
 
-    /// 已启用的三方登录提供商（只返回后台开启的）。
+    /// 当前 iOS 壳可处理的 App redirect 与 Apple 原生 Exchange 提供商。
     func fetchProviders() async throws -> [AuthProvider] {
-        let url = server.sitePath("/vb/api/oauth/providers/public")
+        let url = server.sitePath("/vb/api/oauth/providers/public?client_type=app")
         let (data, response) = try await session.data(from: url)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             return []
@@ -40,11 +40,14 @@ struct APIClient {
             return []
         }
         return items.compactMap { item in
-            guard let code = item["code"] as? String, !code.isEmpty else { return nil }
+            guard let code = item["code"] as? String, !code.isEmpty,
+                  let flow = item["flow"] as? String,
+                  flow == "redirect" || (code == "apple" && flow == "exchange") else { return nil }
             return AuthProvider(
                 code: code,
                 name: (item["name"] as? String) ?? code,
-                icon: (item["icon"] as? String) ?? ""
+                icon: (item["icon"] as? String) ?? "",
+                flow: flow
             )
         }
     }
@@ -101,8 +104,9 @@ struct AuthProvider: Identifiable, Hashable {
     var code: String
     var name: String
     var icon: String
+    var flow: String
 
-    var id: String { code }
+    var id: String { "\(code):\(flow)" }
 }
 
 /// 认证配置快照（来自 /vb/api/config 的 vb 段）。
