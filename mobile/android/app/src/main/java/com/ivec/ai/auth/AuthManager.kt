@@ -114,12 +114,15 @@ class AuthManager(
     }
 
     /** 注销账号：服务端删除账号，本机凭据一并清掉。 */
-    suspend fun deleteAccount() {
+    suspend fun deleteAccount(codeType: String? = null, code: String? = null) {
         val current = credentials ?: throw AuthException("未登录", 401)
+        val proof = JSONObject()
+        if (!codeType.isNullOrEmpty()) proof.put("code_type", codeType)
+        if (!code.isNullOrEmpty()) proof.put("code", code)
         request(
             path = "/vb/api/auth/account",
             method = "DELETE",
-            body = null,
+            body = if (proof.length() == 0) null else proof,
             headers = mapOf("Authorization" to "Bearer ${current.accessToken}")
         )
         clearLocal()

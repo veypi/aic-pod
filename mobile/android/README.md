@@ -3,10 +3,11 @@
 ivec AI 的 Android 客户端。工作区（Agent 会话、技能、文件）由平台服务承载，壳是薄薄一层原生外壳：
 把工作区稳稳托住、管好本地选择、把不可逆动作（同意协议 / 注销账户）说清楚。
 
-> 状态（2026-11-17）：阶段 5 第一版。已落地——统一 `window.aicHost` 桥、原生认证管理器（Keystore 加密存储 +
+> 状态（2026-12-03）：阶段 5 第一版。已落地——统一 `window.aicHost` 桥、原生认证管理器（Keystore 加密存储 +
 > 单一刷新执行者）、原生登录页与工作区 WebView 容器、文案单一真源（`client-bridge/l10n.json`）。
-> 未落地——协议同意页与设置页、验证码登录、文件/分享/剪贴板/通知等原生能力（阶段 6）。
-> **本机没有 Android SDK，以上代码未经过 Gradle 构建验证**，落地前先跑一次 `./gradlew assembleDebug`。
+> 未落地——协议同意页与完整设置页、验证码 / 第三方登录、文件 / 分享 / 剪贴板 / 通知等原生能力。
+> **代码仍未经过 Gradle 构建验证**，后续实施必须先配置 SDK 并跑通 `./gradlew assembleDebug`，再补功能。
+> 三端统一设计与验收见 [docs/development/mobile.md](../../docs/development/mobile.md)。
 
 ## 目录结构
 
@@ -36,9 +37,9 @@ mobile/android/
 
 - 页面侧对象：`window.aicHost`（`version` / `platform` / `capabilities` / `call` / `on` / `off`）
 - 页面 → 原生：`app_info`、`auth_state`、`auth_refresh`、`auth_sign_out`、`auth_open_login`、
-  `account_delete`、`page_error`
+  `account_delete`、`settings_open`、`page_error`（`settings_open` 属通用协议，当前端声明为不支持）
 - 原生 → 页面事件：`auth.changed`、`server.changed`、`navigate`
-- 当前能力：`auth` 与 `accountDelete` 为真；文件 / 分享 / 剪贴板 / 通知 / 外部链接 / 深链 / 主题 / 语言为假（阶段 6）
+- 当前能力：`auth` 与 `accountDelete` 为真；`settings` 在完整设置页落地前为假；文件 / 分享 / 剪贴板 / 通知 / 外部链接 / 深链 / 主题 / 语言为假（阶段 6）
 
 ## 构建
 

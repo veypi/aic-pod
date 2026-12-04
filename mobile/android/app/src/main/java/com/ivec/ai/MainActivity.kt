@@ -166,7 +166,10 @@ class MainActivity : android.app.Activity() {
                         JSONObject().put("ok", true)
                     }
                     "account_delete" -> {
-                        auth.deleteAccount()
+                        auth.deleteAccount(
+                            params.optString("code_type").ifEmpty { null },
+                            params.optString("code").ifEmpty { null }
+                        )
                         showLogin()
                         JSONObject().put("ok", true)
                     }

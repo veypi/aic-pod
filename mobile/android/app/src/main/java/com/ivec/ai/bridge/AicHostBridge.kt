@@ -103,6 +103,7 @@ class AicHostBridge(private val webView: WebView) {
     capabilities: {
       auth: true,
       accountDelete: true,
+      settings: false,
       share: false,
       clipboard: false,
       files: false,
