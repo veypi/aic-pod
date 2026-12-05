@@ -45,10 +45,10 @@ func main() {
 		cfg.DeviceType = dt
 	}
 	// 日志：console（终端）+ 文件（cfg.LogPath，get_log 数据源）。
-	// desktop-session 的 stdout 是私有 JSON RPC，日志必须只走 stderr/文件。
-	desktopSession := len(os.Args) > 1 && os.Args[1] == "desktop-session"
+	// desktop-host 的 stdout 是私有 JSON RPC，日志必须只走 stderr/文件。
+	desktopHost := len(os.Args) > 1 && os.Args[1] == "desktop-host"
 	console := logv.ConsoleWriter()
-	if desktopSession {
+	if desktopHost {
 		console = os.Stderr
 		// LogWriter 初始化自身也可能告警；在那一刻 stdout 仍只能是 RPC。
 		logv.SetLogger(logv.NewLogger(os.Stderr))
@@ -73,7 +73,7 @@ func main() {
 	cfgCmd.SubCommand("set", "apply settings JSON from stdin to config.yaml").Command = func() error { return runConfigSet() }
 	cmd.SubCommand("bind", "save the platform credential from stdin to config.yaml").Command = func() error { return runBind() }
 	cmd.SubCommand("unbind", "clear the platform credential").Command = func() error { return runUnbind() }
-	cmd.SubCommand("desktop-session", "run a Desktop session host over private stdio control").Command = func() error { return runDesktopSession() }
+	cmd.SubCommand("desktop-host", "run a Desktop host over private stdio control").Command = func() error { return runDesktopHost() }
 
 	// 主命令：连接运行（host 会话）
 	cmd.Command = func() error { return runCmd() }

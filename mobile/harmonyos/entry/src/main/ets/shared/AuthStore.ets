@@ -5,6 +5,8 @@ import { util } from '@kit.ArkTS';
 import { AuthCredentials, AuthUser } from './Models';
 
 const PREFERENCES_NAME: string = 'ivec_ai_auth';
+/// 安装实例标识的 preferences 键（非机密，只作登录来源标识）。
+const INSTALL_ID_KEY: string = 'client.install_id';
 
 /// Asset Store 单条 SECRET 上限 1024 字节，整个凭据 JSON 超限。
 /// 因此一个账户档案拆成三条：元数据、access token、refresh token。
@@ -91,6 +93,23 @@ export class AuthStore {
       await asset.remove(query);
     } catch (_) {
     }
+  }
+
+  /**
+   * 安装实例标识：每安装实例唯一。
+   * 服务端按 (用户, client_id) 复用同一行会话凭据；写死成常量会让一台设备
+   * 登录顶掉另一台（旧 access / refresh token 立即失效）。
+   */
+  async installId(): Promise<string> {
+    const store = await this.store();
+    const existing = String(await store.get(INSTALL_ID_KEY, ''));
+    if (existing.length > 0) {
+      return existing;
+    }
+    const generated = 'harmony:' + util.generateRandomUUID(false);
+    await store.put(INSTALL_ID_KEY, generated);
+    await store.flush();
+    return generated;
   }
 
   async save(server: string, credentials: AuthCredentials): Promise<void> {

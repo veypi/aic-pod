@@ -1,6 +1,7 @@
 # 客户端桥与设备自动接入统一设计
 
 > 2026-11-17 整篇重写。阶段 1（服务端）、阶段 2（Go Pod）、阶段 3（aic 客户端适配）、阶段 4（Desktop）与阶段 5 第一版（iOS / Android）已实施；阶段 6（其余原生能力）仍为待实施设计。
+> 2026-12-05 机制替换：Session Host（`s1.` CONNECT + `auth_mode` + 独立 protocol secret）退役；Desktop 改走「登录 → `POST /api/nc/ensure` → 派生静态设备凭证」。`libs/host/session_config.go`、`protocol/session_cred.go` 与 `natsauth` 的 session 分支已删除。第二至四章按新机制改写，其后的阶段记录保留为历史。
 > 2026-12-04 状态校正：iOS 阶段 5 基本落地，完整构建与设备验收待闭环；Android 第一版尚未构建验证；HarmonyOS P0 已落地并通过 Debug / Release 未签名 HAP 构建，设备验收与 signed.app 待做。三端统一产品设计与验收见 [mobile.md](mobile.md)。
 > 覆盖 Desktop / iOS / Android / HarmonyOS 的统一宿主桥与原生认证，以及 Web 会话接入 `/api/nc`、CLI / Docker 继续使用的静态设备凭证；HarmonyOS 的平台映射见移动端设计。
 
@@ -110,65 +111,51 @@ Host 可以保存 `device_uuid` 作为创建参考元数据，以便客户端本
 | Web access token | 短期，可刷新 | 当前用户身份；ensure 与 `/api/nc` 会话鉴权 | 否，由原生壳持有 |
 | Web refresh token | 长期，单次轮换 | 换发 access token | 否，绝不进入网页、NATS 或日志 |
 | `host.id` | Host 存续期稳定 | 36 位完整 ID：Host 唯一身份、subject、工具与 RTC 寻址 | 可以，不是秘密 |
-| Host protocol secret | 与 Host 凭证代次一致 | 派生 K_tool、校验 RTC 票据 | 否，仅原生 Pod 与服务端持有 |
+| 设备凭证（vbase 四段 credential） | 派生自登录会话，父会话删除即失效 | 前 3 段 JWT 作 NATS CONNECT / HTTP Bearer；第 4 段派生 K_tool、校验 RTC 票据 | 否，仅原生 Pod 与服务端持有 |
 
 `device_uuid` 不在上表内，因为它不是认证材料，也不是 Host 身份；它只是首次解析 Host 时的参考值。
 
-### 2.1 为什么仍需要 Host protocol secret
+### 2.1 凭证形态与派生关系
 
-Web access token 只解决“当前连接代表哪个用户”，不能替代现有设备凭证中的协议秘密：
+设备凭证是 vbase 静态凭证（`kind=aic:device`），与设备页手工创建的静态设备凭证完全同路：
 
-- `K_tool` 用于证明工具请求来自平台，而不是能向 NATS 发布消息的网页端；
-- RTC 直连票据需要设备与平台共同持有的签名根；
-- access token 会刷新和过期，不适合作为稳定 HKDF 根；
-- UUID 和 `host.id` 都是标识符，不能当秘密。
+- 复合串 `<36位host_id>.<四段 credential>`；前 3 段 JWT 用于 NATS CONNECT 与 HTTP Bearer；
+- 第 4 段 client_secret 只在本地派生 K_tool / RTC 票据，绝不出设备；
+- 派生凭证带 `parent_id` = 本次登录会话行：到期时间封顶到父行，父行被删除（登出 / 退出其他设备 / 改密码 / 禁用删号 / refresh 重放撤销）即同事务级联删除；
+- 认证期不查父行：子凭证就是普通静态凭证，校验零改动。
 
-因此，Web 会话模式取消的是 **vbase `aic:device` 静态密钥及用户手工绑定步骤**，不是取消工具链需要的协议秘密。
+### 2.2 接入点声明（client_id / client_type）
 
-Session Host 的 protocol secret 由服务端在创建 Host 时生成并加密保存，在自动 ensure 时通过 HTTPS 返回给原生客户端。该秘密按 Host 独立，不跨账户共享，也不随 Web token 刷新而改变。
+派生方自己声明这张凭证用在哪里（不继承登录来源）：
 
-### 2.2 两类 Host 认证模式
+- `client_id`：接入点实例标识（如 `<device_uuid>:cli`）；
+- `client_type`：接入点类型（`cli` / `browser` / `vscode`…）。
 
-Host 增加明确的认证模式：
+同一登录会话下每个接入点一张派生凭证；同一 `(user, kind, parent, client_id)` 重复 ensure 复用同一行（换代、换 secret），不重复派生。登录会话行本身也用同一套字段声明登录来源。
 
-```text
-auth_mode = "session" | "device_key"
-```
+后续 NATS subject、K_tool 和 RTC 不需要知道凭证从哪来。
 
-- `session`：Desktop / 移动端使用；Web access token 鉴权，Host 自己保存 protocol secret。
-- `device_key`：CLI / Docker 使用；继续引用 vbase `aic:device` 静态密钥，现有复合凭证及轮换语义不变。
-
-两种模式最终都解析出同一组运行时上下文：
-
-```text
-host.id + owner uid + credential_ver + protocol_secret
-```
-
-后续 NATS subject、K_tool 和 RTC 不需要知道用户最初通过哪种方式登录。
-
-## 三、Session Host 的自动解析与创建
+## 三、设备 Host 的自动解析与创建
 
 ### 3.1 客户端保存的连接档案
 
-原生客户端按“服务器地址 + 当前账户”保存：
+原生客户端按“服务器地址 + 当前账户 + 接入点”保存：
 
 ```json
 {
   "host_id": "<32位user_id><4位host_seq>，共36位",
-  "device_uuid": "创建时使用的硬件参考值",
-  "credential_ver": 1,
-  "protocol_secret": "仅保存在原生安全存储中"
+  "uid": "所属账户",
+  "client_type": "cli",
+  "credential": "<host_id>.<vbase 四段 credential>，仅保存在原生安全存储中"
 }
 ```
 
-- 有完整档案：直接连接 `/api/nc`，不需要再次 ensure。
-- 没有档案、档案不完整或本地需要恢复：先执行一次自动 ensure。
-- `device_uuid` 不写入 NATS 连接档案的运行时身份，只保留作恢复参考。
-- 切换账户时使用新账户自己的连接档案；不能复用另一个账户的 `host.id` 或 protocol secret。
+- 有完整档案：直接以静态设备模式连接，不需要再次 ensure。
+- 没有档案、档案不完整或凭证被拒：先执行一次自动 ensure。
+- `device_uuid` 不写入运行时身份，只保留作恢复参考。
+- 切换账户时使用新账户自己的连接档案；不能复用另一个账户的 `host.id` 或凭证。
 
 ### 3.2 自动 ensure 接口
-
-新增：
 
 ```http
 POST /api/nc/ensure
@@ -179,7 +166,9 @@ Cache-Control: no-store
 {
   "device_uuid": "客户端硬件参考 UUID",
   "device_name": "veypi-mbp",
-  "device_type": "desktop"
+  "device_type": "desktop",
+  "client_id": "<device_uuid>:cli",
+  "client_type": "cli"
 }
 ```
 
@@ -187,37 +176,29 @@ Cache-Control: no-store
 
 处理顺序：
 
-1. 校验 Web access token，取得可信 `uid`；只接受动态、`inherit` 的完整登录凭证。
-2. 必须存在 HTTP `Authorization: Bearer`；只有 Cookie 的请求不返回 protocol secret，避免网页仅凭 HttpOnly Cookie 读取设备签名根。
-3. 在当前 `uid` 下按 `device_uuid` 查找 Host。
-4. 找到 `session` Host：返回它现有的 `host.id`、代次和 protocol secret。
-5. 找到 `device_key` Host：不隐式转换认证模式，返回明确冲突；转换只能由设备管理操作显式执行。
-6. 没找到：创建新的 `session` Host：
-   - 服务端分配当前用户的下一个 `host_seq`，组成 36 位 `host.id`；
-   - `owner_id = uid`；
-   - `auth_mode = session`；
-   - 保存本次 `device_uuid` 作为创建参考元数据；
-   - 生成随机 protocol secret 并加密保存；
-   - `credential_ver` 从 1 开始。
-7. 返回统一连接上下文：
+1. 校验 Web access token，取得可信 `uid` 与登录凭证行 ID；只接受动态、`inherit` 的完整登录凭证。
+2. 必须存在 HTTP `Authorization: Bearer`；只有 Cookie 的请求不返回设备凭证，避免网页仅凭 HttpOnly Cookie 读取设备签名根。
+3. 在当前 `uid` 下按 `device_uuid` 查找 Host（同一用户的 ensure 串行化）。
+4. 找到 Host：校验启用状态与身份，签发（或复用）派生自该登录行的设备凭证。
+5. 没找到：创建新的 Host（分配下一个 `host_seq`、`owner_id = uid`、保存 `device_uuid` 作创建参考），再签发派生凭证。
+6. 返回统一连接上下文：
 
 ```json
 {
   "host_id": "36位完整Host ID（32位user_id + 4位序号）",
   "host_ref": "0001",
   "uid": "当前用户",
-  "credential_ver": 1,
-  "protocol_secret": "base64url 编码的随机秘密"
+  "credential": "<host_id>.<vbase 四段 credential>"
 }
 ```
 
 响应必须 `Cache-Control: no-store`，不得写访问日志或错误日志。
 
-数据库可以为 `(owner_id, device_uuid)` 建辅助唯一索引，防止并发 ensure 重复建行；**该索引只是创建期幂等保护，不是 Host 身份，也不参与后续连接。** 静态 Host 的 `device_uuid` 使用 `NULL`，避免多个空值在三种数据库上触发唯一冲突。
+数据库为 `(owner_id, device_uuid)` 建辅助唯一索引，防止并发 ensure 重复建行；**该索引只是创建期幂等保护，不是 Host 身份，也不参与后续连接。** 手工创建的静态 Host 的 `device_uuid` 使用 `NULL`，避免多个空值在三种数据库上触发唯一冲突。
 
 ### 3.3 ensure 的边界
 
-- 同一账户、同一参考 UUID 再次 ensure：返回同一个 `host.id`，不重复创建。
+- 同一账户、同一参考 UUID 再次 ensure：返回同一个 `host.id`，凭证按接入点复用同一行并换代（旧凭证立即失效）。
 - 不同账户、相同参考 UUID：各自查找或创建，返回不同 `host.id`。
 - 硬件变化导致 UUID 改变：按当前账户的新参考值创建新 Host，旧 Host 由用户在设备页清理。
 - 删除只影响当前账户的 Host，不影响另一个账户使用相同 UUID 的 Host。
@@ -225,78 +206,54 @@ Cache-Control: no-store
 - 自动创建仍受 `MaxHostsPerUser` 限制。
 - `device_name` / `device_type` 只是展示元数据，最终设备信息仍以连接后的 caps 为准。
 
-## 四、Web 会话直连 `/api/nc`
+## 四、静态设备凭证直连 `/api/nc`
 
 ### 4.1 CONNECT token
 
-Session 模式的 NATS CONNECT token 定义为：
+Host 的 NATS CONNECT token 就是设备凭证的前 3 段 JWT（复合串首段 `host_id` 只用于本地解析，不上线）：
 
 ```text
-s1.<host_id>.<credential_ver>.<web_access_token>
+<36位host_id>.<JWT 三段>.<client_secret>
+  └ CONNECT / HTTP Bearer 用前三段；第 4 段只在本地派生 K_tool / RTC
 ```
-
-解析按前三个分隔点切分，最后一段保留完整三段 JWT。
 
 其中：
 
 - `host_id` 是来自 ensure 或本地连接档案的 36 位完整 ID，不是 fs/exec `_host` 使用的 4 位短引用；
-- `credential_ver` 是 Host protocol secret 的代次，不是 Web token 的过期时间；
-- `web_access_token` 每次连接或重连时从原生认证管理器动态取得；
-- protocol secret 不放进 CONNECT token，继续只用于本地 K_tool / RTC 派生；
+- client_secret 不进 CONNECT token，也不出设备；
 - token 只能经 WSS 发送（纯 HTTP 开发环境允许 WS），不得放 URL query、NATS name 或日志。
 
-用于普通 HTTP API / 技能服务时，Pod 发送原始 Web access token 作为 Bearer，不发送上述 `s1.` 包装。
+普通 HTTP API / 技能服务使用同一个前三段 JWT 作为 Bearer。
 
 ### 4.2 服务端认证顺序
 
-`natsauth` 新增 `authorizeSessionHost`：
+`natsauth.authorizeDeviceKey`（唯一 Host 分支）：
 
-1. 解析 `s1.` envelope，校验字段形态和最大长度。
-2. 验证 Web access token 的签名、有效期和数据库状态。
-3. 要求 token 为 `type=access`、动态生命周期、`mod=inherit`。
-4. 从 token 得到可信 `uid`，不能相信客户端另传的 uid。
-5. 按 `host.id` 查询 Host，并验证：
-   - Host 存在；
-   - `host.owner_id == uid`；
-   - `host.auth_mode == session`；
-   - Host 未禁用；
-   - 请求代次等于 Host 当前 protocol secret 代次。
-6. 沿用现有 `HostInboxSubject(uid, host.id)` 同 Host 互斥探测。
-7. 使用现有 `issueUserJWT(uid, host.id, credential_ver)` 签发 Host 专用 NATS JWT。
-8. 不创建、不刷新 vbase `aic:device` 静态密钥。
+1. 解析 JWT，要求 `type=static`。
+2. `vbase.ValidateKey`：行存在、代次一致、未过期、audience、用户有效——撤销与换代每连接即时生效。
+3. kind 必须是 `aic:device` 且通过 `kind.Check`（Host 行存在、归属 key 用户、未禁用）。
+4. `nc:{host_id}` 范围交集（scoped 执行点）。
+5. 沿用 `HostInboxSubject(uid, host.id)` 同 Host 互斥探测。
+6. `issueUserJWT(uid, host.id, key.Version)` 签发 Host 专用 NATS JWT。
 
-如果客户端尚未 ensure、没有有效 `host.id`，不能直接猜一个 Host 连接；客户端连接层先自动执行第三节的 ensure，再进入本流程。对用户而言仍是一次登录自动上线。
+如果客户端尚未 ensure、没有有效凭证，不能直接猜一个 Host 连接；客户端连接层先自动执行第三节的 ensure，再进入本流程。对用户而言仍是一次登录自动上线。
 
-### 4.3 重连与 token 刷新
-
-Pod 不再在启动时把 token 固化到闭包：
+### 4.3 重连与凭证失效
 
 ```text
-TokenHandler
-  → 读取当前账户连接档案
-  → 从原生认证管理器取最新 access token
-  → 组装 s1.<host_id>.<credential_ver>.<access_token>
+TokenHandler → 返回本地保存的凭证前三段 JWT（静态，不需要动态取 token）
 ```
 
 规则：
 
-- access token 刷新但 `uid`、`host.id` 未变：只更新 token provider，不重建 Host，不更换 protocol secret。
-- 同一账户重新登录导致 Web key ID 改变：使用新 token 重连，Host 和 protocol secret 仍可保持不变。
-- `uid` 改变：属于账户切换，必须完全断开并重建 Pod 的账户绑定状态，不能在旧连接上悄悄换 token。
-- `credential_ver` 或 protocol secret 失效：停止当前连接并重新 ensure，获取该 Host 最新连接上下文。
+- 凭证被拒（父会话被删除 / 手动撤销 / 到期）：pod 停止重连并报「重新 ensure」；主进程用当前 access token 重新 `POST /api/nc/ensure`（同一接入点复用同一行并换代）后重启子进程，**不要求用户重新登录**。
+- 父会话本身到期（默认 30 天）才需要重新登录。
+- `uid` 改变：属于账户切换，必须完全销毁并重建 Pod 的账户绑定状态（主进程杀子进程），不能在旧连接上悄悄换凭证。
 - refresh token 只能由原生认证管理器调用刷新接口，绝不能进入 NATS。
 
-### 4.4 静态设备模式保持不变
+### 4.4 CLI / Docker 不变
 
-CLI / Docker 继续使用：
-
-```text
-配置：<36位host_id>.<vbase 四段 device credential>
-NATS CONNECT：四段 credential 的前三段 static JWT
-HTTP Bearer：同一个 static JWT
-```
-
-静态模式的创建、撤销、reset、最大寿命、`fs` / `skill` scope 和同名互斥逻辑不因 session 模式改变。
+CLI / Docker 继续使用 config.yaml 中的静态设备凭证（设备页手工创建），创建、撤销、reset、最大寿命、`fs` / `skill` scope 和同名互斥逻辑与派生凭证完全同路。
 
 ## 五、服务端与 Pod 的结构改造
 
@@ -308,19 +265,15 @@ HTTP Bearer：同一个 static JWT
 id                         36位完整Host ID：32位owner user_id + 4位host_seq
 owner_id                   Host 所属账户，必须等于 id 的前32位
 host_seq                   当前用户空间内单调递增序号，范围1…9999
-auth_mode                  session | device_key
 device_uuid                可空的创建参考元数据，不参与运行时身份
-device_key_id              device_key 模式引用 vbase auth_keys.id
-session_secret_encrypted   session 模式的 protocol secret，加密保存
-session_credential_ver     session 模式的秘密代次
+device_key_id              引用 vbase auth_keys.id（手工静态凭证或派生凭证）
 credential_ver             最近一次合规 caps 的代次展示缓存，沿用现有语义
 ```
 
 约束：
 
-- `session`：`device_key_id` 为空，session secret 和代次必须有效。
-- `device_key`：沿用 `device_key_id`，session 专用字段为空。
-- 不允许通过 ensure 或 NATS 连接隐式切换 `auth_mode`。
+- 认证只有一种形态：设备凭证（`device_key_id` 指向 vbase 静态凭证行）。ensure 签发的凭证派生自登录会话（`parent_id`），手工创建的没有父行。
+- 派生凭证的父行被删除即级联删除，host 行的 `device_key_id` 随之失效（下次 ensure 自愈）。
 - 不新增 `current_user_id`，不把 `owner_id` 改成“当前登录用户”。
 - 不用 `device_uuid` 替代 `host.id`，也不在 subject 中增加 UUID 段。
 
@@ -387,7 +340,7 @@ u.{uid}.h.{host.id}.{credential_ver}....
 | 场景 | 使用的 ID |
 |---|---|
 | 数据库 Host.ID、owner / key 关联 | 36 位完整 ID |
-| 原生客户端连接档案、`s1.` CONNECT、静态复合凭证 | 36 位完整 ID |
+| 原生客户端连接档案、静态复合凭证 | 36 位完整 ID |
 | NATS subject、K_tool salt、RTC 票据 | 36 位完整 ID |
 | 前端真实 `/fs` 路由、持久化消息和文件引用 | 36 位完整 ID |
 | AI 的 `host_list` | 完整 `id` + 4 位 `ref` 两列 |
@@ -691,11 +644,11 @@ aic-pod/client-bridge/l10n.json
 ## 十、安全边界
 
 1. 36 位完整 `host.id` 是 Host 的唯一身份；只有 fs/exec `_host` 的 4 位短引用按 session owner uid 还原，其他 AI 引用保持完整 ID；`device_uuid` 只用于创建前解析，不是秘密、不签发权限。
-2. Web access token 决定 ensure 和 session 连接的用户；Host 归属必须等于 token 用户。
+2. Web access token 只决定 ensure 的用户；设备凭证一旦签发，Host 归属由凭证行与 `kind.Check` 复核。
 3. refresh token 永不进入 Web JS、Pod 配置明文、NATS、URL 或日志。
-4. ensure 只有显式 Bearer 才返回 protocol secret；Cookie-only 请求可以识别登录态，但不能取签名根。
-5. protocol secret 按 Host 独立，不跨账户共享；K_tool 公式和 RTC 校验边界不变。
-6. `/api/events` 的网页用户 NATS JWT 与 `/api/nc` 的 Host NATS JWT 继续分离，不能借 session 接入让网页订阅 `host_` 工具流量。
+4. ensure 只有显式 Bearer 才返回设备凭证；Cookie-only 请求可以识别登录态，但不能取签名根。
+5. 设备凭证第 4 段 secret 按 Host 独立，不跨账户共享；K_tool 公式和 RTC 校验边界不变。
+6. `/api/events` 的网页用户 NATS JWT 与 `/api/nc` 的 Host NATS JWT 继续分离，不能借设备凭证让网页订阅 `host_` 工具流量。
 7. 同一 `host.id` 继续单连接互斥；不同账户的不同 `host.id` 即使来自相同硬件 UUID，也互不互斥。
 8. 禁用、删除、reset 都只作用于当前账户的 Host。
 9. 原生桥只注入受信任平台 origin；跳转外部不可信页面后撤销桥能力。
@@ -703,7 +656,7 @@ aic-pod/client-bridge/l10n.json
 
 ## 十一、实施拆分
 
-### 阶段 1：Session Host 协议与服务端
+### 阶段 1：Session Host 协议与服务端（已退役，保留为历史记录）
 
 主要落点：
 

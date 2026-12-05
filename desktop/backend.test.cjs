@@ -86,7 +86,7 @@ test('并发 start+stop 串行化：start 等 stop 完成后再拉起', async ()
   assert.equal(ctl.child, children[1])
 })
 
-test('原生 Session 使用 desktop-session 子命令与私有 stdin/stdout', async () => {
+test('原生模式使用 desktop-host 子命令与私有 stdin/stdout', async () => {
   const child = fakeChild()
   let spawnArgs = null
   let attached = null
@@ -99,10 +99,10 @@ test('原生 Session 使用 desktop-session 子命令与私有 stdin/stdout', as
     env: {},
     waitForStartup: async () => {},
     onFatal: () => {},
-    session: { enabled: () => true, attach: value => { attached = value } },
+    host: { enabled: () => true, attach: value => { attached = value } },
   })
   await ctl.start()
-  assert.deepEqual(spawnArgs.args, ['desktop-session'])
+  assert.deepEqual(spawnArgs.args, ['desktop-host'])
   assert.deepEqual(spawnArgs.options.stdio, ['pipe', 'pipe', 'pipe'])
   assert.equal(attached, child)
   await ctl.stop()

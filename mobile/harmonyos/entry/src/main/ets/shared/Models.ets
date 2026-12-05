@@ -14,6 +14,9 @@ export interface AuthCredentials {
   refreshCookieName: string;
   user: AuthUser;
   expiresAt: number;
+  // 会话到期提示 cookie（vb_expires，非 HttpOnly）：登录 / 刷新响应的 Set-Cookie 原样带下来，
+  // 壳转发给 WebView，网页端用它判断「有没有会话、是否已到期」（零请求短路）。旧档案没有该字段。
+  sessionExpiryCookie?: ParsedCookie;
 }
 
 export interface AuthState {

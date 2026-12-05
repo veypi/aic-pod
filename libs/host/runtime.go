@@ -18,35 +18,31 @@ var (
 
 type connectClientFunc func(Options) (*Client, error)
 
-// Start 启动静态设备会话；原生 Session 客户端使用 StartOptions。
+// Start 启动静态设备会话（凭证来自 config.yaml）。
 func Start(o cfg.Options) error {
 	if strings.TrimSpace(o.Key) == "" {
 		return fmt.Errorf("key is empty — bind a device first")
 	}
+	return StartWithKey(o, o.Key)
+}
+
+// StartWithKey 用给定设备凭证启动 Host，沿用本机工作区、权限与传输设置。
+// Desktop 的凭证由主进程 ensure 后经私有 stdio 传入，不写 config.yaml。
+func StartWithKey(o cfg.Options, key string) error {
+	if strings.TrimSpace(key) == "" {
+		return fmt.Errorf("key is empty — ensure the device first")
+	}
 	opts, err := optionsOf(o, cfg.DeviceType, cfg.Version, func(format string, args ...any) {
 		logv.WithNoCaller.Info().Msgf(format, args...)
 	})
 	if err != nil {
 		return err
 	}
+	opts.Key = key
 	return StartOptions(opts)
 }
 
-// StartSession 以 Desktop 原生会话配置启动 Host，并沿用本机工作区、权限与传输设置。
-// config.yaml 中的静态 key 不会与 Session 混用；CLI/Docker 仍走 Start。
-func StartSession(o cfg.Options, session *SessionConfig) error {
-	opts, err := optionsOf(o, cfg.DeviceType, cfg.Version, func(format string, args ...any) {
-		logv.WithNoCaller.Info().Msgf(format, args...)
-	})
-	if err != nil {
-		return err
-	}
-	opts.Key = ""
-	opts.Session = session
-	return StartOptions(opts)
-}
-
-// StartOptions 以明确的静态或 Session 配置启动进程内唯一 Client。
+// StartOptions 以明确的静态配置启动进程内唯一 Client。
 func StartOptions(opts Options) error {
 	return startOptions(opts, Connect)
 }
@@ -57,26 +53,6 @@ func startOptions(opts Options, connect connectClientFunc) error {
 	if rtClient != nil {
 		return fmt.Errorf("host already running")
 	}
-	c, err := connect(opts)
-	if err != nil {
-		noteOptionsFailure(opts, err)
-		return err
-	}
-	rtClient = c
-	return nil
-}
-
-// SwitchAccount 完整销毁旧账户 Client 后再创建新 Client。
-// 旧 NATS inbox、RTC、会话 grant、后台进程、命令服务实例和 token provider 都不会跨账户复用。
-// 新连接失败时旧连接也不会复活；调用方应展示错误并允许重试或重新登录。
-func SwitchAccount(opts Options) error {
-	return switchAccount(opts, Connect)
-}
-
-func switchAccount(opts Options, connect connectClientFunc) error {
-	rtMu.Lock()
-	defer rtMu.Unlock()
-	stopRuntimeClientLocked()
 	c, err := connect(opts)
 	if err != nil {
 		noteOptionsFailure(opts, err)

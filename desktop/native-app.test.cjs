@@ -63,7 +63,7 @@ async function setup() {
       const token = options.headers.Authorization.slice('Bearer '.length)
       const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString())
       const uid = payload.uid
-      return response({ host_id: uid + '0001', uid, credential_ver: 1, protocol_secret: 'secret-' + uid })
+      return response({ host_id: uid + '0001', uid, credential: uid + '0001.h.p.s.secret-' + uid })
     }
     if (url.endsWith('/vb/api/auth/logout')) return response({})
     throw new Error('unexpected ' + url)
@@ -88,7 +88,7 @@ async function setup() {
   return { app, backend, workspaces, logins, changes, userDataPath, ensureCalls: () => ensureCalls }
 }
 
-test('登录自动 ensure 并等 Host 连接后进入工作区，切回账户复用原 Host 档案', async () => {
+test('登录自动 ensure 并等 Host 连接后进入工作区，切回账户重新 ensure（不复用旧凭证）', async () => {
   const ctx = await setup()
   const first = await ctx.app.loginPassword({ username: 'alice', password: 'secret' })
   assert.equal(first.active, true)
@@ -96,8 +96,9 @@ test('登录自动 ensure 并等 Host 连接后进入工作区，切回账户复
   assert.equal(ctx.backend.starts, 1)
   assert.equal(ctx.workspaces.length, 1)
   assert.equal(ctx.ensureCalls(), 1)
-  const rpcToken = await ctx.app.sessionRPC.accessToken()
-  assert.match(rpcToken.access_token, /^eyJ/)
+  const profile = await ctx.app.hostRPC.bootstrap()
+  assert.equal(profile.host_id, UID_A + '0001')
+  assert.match(profile.credential, /secret-/)
 
   await ctx.app.switchAccount()
   assert.equal(ctx.app.state().signedIn, false)
@@ -106,12 +107,14 @@ test('登录自动 ensure 并等 Host 连接后进入工作区，切回账户复
   const second = await ctx.app.loginPassword({ username: 'bob', password: 'secret' })
   assert.equal(second.host_id, UID_B + '0001')
   assert.notEqual(second.host_id, first.host_id)
-  assert.equal(ctx.ensureCalls(), 2)
+  // 首次 activate(1) + hostRPC.bootstrap(1) + bob activate(1)。
+  assert.equal(ctx.ensureCalls(), 3)
 
   await ctx.app.switchAccount()
   await ctx.app.loginPassword({ username: 'alice', password: 'new-secret' })
   assert.equal(ctx.app.state().host_id, UID_A + '0001')
-  assert.equal(ctx.ensureCalls(), 2, '切回 A 不应重复 ensure')
+  // 每次启动都重新 ensure：档案里的凭证可能已随父会话失效，不能凭档案短路。
+  assert.equal(ctx.ensureCalls(), 4, '切回 A 也应重新 ensure')
   assert.equal(ctx.workspaces.length, 3)
 })
 

@@ -24,6 +24,12 @@ import (
 	"github.com/veypi/vsh/policy"
 )
 
+// 测试用设备身份：32 位 owner uid + 4 位序号。
+const (
+	deviceTestUIDA    = "0123456789abcdef0123456789abcdef"
+	deviceTestHostIDA = deviceTestUIDA + "0001"
+)
+
 // fakeCloud 模拟 /fs/cloud 面的最小服务（内存文件树）。
 type fakeCloud struct {
 	mu       sync.Mutex
@@ -89,8 +95,8 @@ func setupPullPush(t *testing.T, execRules []string) (*Client, *fakeCloud, *http
 	server := httptest.NewServer(http.HandlerFunc(fake.handler))
 	t.Cleanup(server.Close)
 
-	payload, _ := json.Marshal(map[string]any{"uid": sessionTestUIDA, "sub": sessionTestUIDA, "ver": 1, "type": "static", "mod": "limited"})
-	composite := sessionTestHostIDA + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256"}`)) +
+	payload, _ := json.Marshal(map[string]any{"uid": deviceTestUIDA, "sub": deviceTestUIDA, "ver": 1, "type": "static", "mod": "limited"})
+	composite := deviceTestHostIDA + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256"}`)) +
 		"." + base64.RawURLEncoding.EncodeToString(payload) + ".sig.test-secret"
 	c := New(Options{Key: composite, Host: server.URL, WorkDir: t.TempDir(), RTC: false})
 	t.Cleanup(func() { c.Close() })

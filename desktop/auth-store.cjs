@@ -3,10 +3,15 @@
 const fs = require('node:fs')
 const path = require('node:path')
 
-// 每台服务器一个加密档案：accounts 按 uid 隔离 Host profile；只有 currentUID
-// 指向的账户持有 Web token。登出删除 token，但保留该账户的 Host profile 供下次复用。
+// 档案版本：2 = 设备凭证（派生静态凭证）时代。1（session 档案）整体作废，
+// 旧桌面端升级后需要重新登录并重新 ensure。
+const STORE_VERSION = 2
+
+// 每台服务器一个加密档案：accounts 按 uid 隔离；只有 currentUID 指向的账户持有
+// Web token。Host 档案按接入点（cli / browser / vscode…）分别保存——每个接入点
+// 一张派生凭证。登出删除 token，但保留该账户的 Host 档案供下次复用。
 function createAuthStore({ safeStorage, file }) {
-  let state = { version: 1, currentUID: '', accounts: {} }
+  let state = { version: STORE_VERSION, currentUID: '', accounts: {} }
   let queue = Promise.resolve()
 
   async function init() {
@@ -18,13 +23,14 @@ function createAuthStore({ safeStorage, file }) {
     }
     try {
       const envelope = JSON.parse(await fs.promises.readFile(file, 'utf8'))
-      if (envelope?.version !== 1 || typeof envelope.data !== 'string') throw new Error('登录档案格式无效')
+      // 旧版本档案直接作废（保留空 state），让用户重新登录并重新 ensure。
+      if (envelope?.version !== STORE_VERSION || typeof envelope.data !== 'string') return
       const decoded = JSON.parse(safeStorage.decryptString(Buffer.from(envelope.data, 'base64')).toString('utf8'))
-      if (decoded?.version !== 1 || typeof decoded.accounts !== 'object' || decoded.accounts === null) {
+      if (decoded?.version !== STORE_VERSION || typeof decoded.accounts !== 'object' || decoded.accounts === null) {
         throw new Error('登录档案内容无效')
       }
       state = {
-        version: 1,
+        version: STORE_VERSION,
         currentUID: typeof decoded.currentUID === 'string' ? decoded.currentUID : '',
         accounts: decoded.accounts,
       }
@@ -44,8 +50,9 @@ function createAuthStore({ safeStorage, file }) {
     return account?.credentials ? structuredClone(account.credentials) : null
   }
 
-  function profile(uid = state.currentUID) {
-    const value = state.accounts[uid]?.profile
+  // profile 按接入点取；默认 cli（当前唯一的接入点）。
+  function profile(uid = state.currentUID, clientType = 'cli') {
+    const value = state.accounts[uid]?.profiles?.[clientType]
     return value ? structuredClone(value) : null
   }
 
@@ -54,7 +61,7 @@ function createAuthStore({ safeStorage, file }) {
       const next = structuredClone(state)
       const result = mutator(next)
       const plaintext = JSON.stringify(next)
-      const envelope = JSON.stringify({ version: 1, data: safeStorage.encryptString(plaintext).toString('base64') })
+      const envelope = JSON.stringify({ version: STORE_VERSION, data: safeStorage.encryptString(plaintext).toString('base64') })
       await fs.promises.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
       const temp = file + '.tmp-' + process.pid + '-' + Math.random().toString(16).slice(2)
       try {
@@ -92,12 +99,15 @@ function createAuthStore({ safeStorage, file }) {
     })
   }
 
+  // saveProfile 按接入点保存 Host 档案（value.client_type 决定键）。
   async function saveProfile(value) {
     const uid = state.currentUID
     if (!uid || value?.uid !== uid) throw new Error('不能跨账户保存 Host 档案')
+    const clientType = String(value.client_type || 'cli')
     await commit(next => {
       const account = next.accounts[uid] || {}
-      next.accounts[uid] = { ...account, profile: structuredClone(value) }
+      const profiles = { ...(account.profiles || {}), [clientType]: structuredClone(value) }
+      next.accounts[uid] = { ...account, profiles }
     })
   }
 

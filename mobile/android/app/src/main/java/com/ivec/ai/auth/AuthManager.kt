@@ -5,6 +5,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import android.os.Build
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -131,6 +132,7 @@ class AuthManager(
     // MARK: - 内部
 
     private suspend fun authenticate(path: String, body: JSONObject) {
+        applyClientParams(body)
         val result = request(path, "POST", body, emptyMap())
         val next = credentialsFrom(result)
         val archive = store.load(host()) ?: CredentialStore.Archive("", emptyMap())
@@ -166,13 +168,31 @@ class AuthManager(
         onCookiesChanged?.invoke(cookies)
     }
 
-    /** 凭据对应的 cookie（access + refresh）。 */
+    /** 凭据对应的 cookie（access + refresh + 会话到期提示）。 */
     private fun cookiesFor(credentials: AuthCredentials): List<Pair<String, String>> = listOf(
         credentials.accessCookieName to credentials.accessToken,
-        credentials.refreshCookieName to credentials.refreshToken
+        credentials.refreshCookieName to credentials.refreshToken,
+        // 网页端用非 HttpOnly 的 vb_expires 判断「有没有会话、是否已到期」（零请求短路）：
+        // 优先原样转发登录/刷新响应里的那条 cookie；冷启动的旧档案没有它，才按 access exp 构造。
+        (credentials.sessionExpiryCookie?.let { it.name to it.value }
+            ?: ("vb_expires" to (credentials.expiresAtMillis / 1000).toString()))
     )
 
     private fun host(): String = URL(server).host
+
+    /**
+     * 登录来源声明：client_id 每安装实例唯一（偏好文件持久化），
+     * 服务端按 (用户, client_id) 复用同一行会话凭据；写死成常量会让一台设备
+     * 登录顶掉另一台（旧 access / refresh token 立即失效）。
+     * client_name / client_type / client_os 只是自报，服务端不做枚举校验。
+     */
+    private fun applyClientParams(body: JSONObject) {
+        val model = (Build.MANUFACTURER + " " + Build.MODEL).trim()
+        body.put("client_id", store.installId())
+        body.put("client_name", if (model.isEmpty()) "Android" else model)
+        body.put("client_type", "app")
+        body.put("client_os", "Android " + Build.VERSION.RELEASE)
+    }
 
     /** 从登录 / 刷新响应里取凭据：只认 HttpOnly 的 access + refresh cookie。 */
     private fun credentialsFrom(result: HttpResult): AuthCredentials {
@@ -186,7 +206,7 @@ class AuthManager(
             throw AuthException("登录响应缺少 HttpOnly 会话凭证")
         }
         val payload = JWT.payload(access.value)
-        if (payload?.optString("type") != "access" || payload.optString("mod") != "inherit") {
+        if (payload?.optString("type") != "access") {
             throw AuthException("登录响应不是动态 Web access token")
         }
         val uid = JWT.uid(access.value) ?: throw AuthException("登录响应不是动态 Web access token")
@@ -211,7 +231,8 @@ class AuthManager(
             accessCookieName = access.name,
             refreshCookieName = refresh.name,
             user = user,
-            expiresAtMillis = JWT.expiresAt(access.value, System.currentTimeMillis() + expiresIn)
+            expiresAtMillis = JWT.expiresAt(access.value, System.currentTimeMillis() + expiresIn),
+            sessionExpiryCookie = result.cookies.firstOrNull { it.name == "vb_expires" }
         )
     }
 

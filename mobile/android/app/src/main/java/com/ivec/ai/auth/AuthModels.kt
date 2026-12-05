@@ -31,7 +31,13 @@ data class AuthCredentials(
     val accessCookieName: String,
     val refreshCookieName: String,
     val user: AuthUser,
-    val expiresAtMillis: Long
+    val expiresAtMillis: Long,
+    /**
+     * 会话到期提示 cookie（vb_expires，非 HttpOnly）：登录 / 刷新响应的 Set-Cookie 原样带下来，
+     * 壳转发给 WebView，网页端用它判断「有没有会话、是否已到期」（零请求短路）。
+     * 旧档案没有该字段，为 null，cookie 回落用 access exp 构造。
+     */
+    val sessionExpiryCookie: ParsedCookie? = null
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("accessToken", accessToken)
@@ -40,6 +46,18 @@ data class AuthCredentials(
         .put("refreshCookieName", refreshCookieName)
         .put("user", user.toJson())
         .put("expiresAt", expiresAtMillis)
+        .put(
+            "sessionExpiryCookie",
+            sessionExpiryCookie?.let {
+                JSONObject()
+                    .put("name", it.name)
+                    .put("value", it.value)
+                    .put("path", it.path)
+                    .put("domain", it.domain)
+                    .put("secure", it.secure)
+                    .put("httpOnly", it.httpOnly)
+            } ?: JSONObject.NULL
+        )
 
     companion object {
         fun fromJson(json: JSONObject): AuthCredentials {
@@ -54,7 +72,17 @@ data class AuthCredentials(
                     username = user.optString("username").takeIf { it.isNotEmpty() },
                     nickname = user.optString("nickname").takeIf { it.isNotEmpty() }
                 ),
-                expiresAtMillis = json.getLong("expiresAt")
+                expiresAtMillis = json.getLong("expiresAt"),
+                sessionExpiryCookie = json.optJSONObject("sessionExpiryCookie")?.let {
+                    ParsedCookie(
+                        name = it.getString("name"),
+                        value = it.getString("value"),
+                        path = it.optString("path", "/"),
+                        domain = it.optString("domain", ""),
+                        secure = it.optBoolean("secure"),
+                        httpOnly = it.optBoolean("httpOnly")
+                    )
+                }
             )
         }
     }

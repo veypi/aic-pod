@@ -3,14 +3,14 @@
 const readline = require('node:readline')
 
 function safeError(error) {
-  return String(error?.message || error || 'native session request failed')
-    .replace(/s1\.[0-9a-f]{36}\.\d+\.\S+/g, '[redacted session token]')
+  return String(error?.message || error || 'native host request failed')
     .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[redacted jwt]')
 }
 
 // Electron 端私有 stdio RPC。stdout 只接收协议帧，任何日志行都是协议错误。
-function attachSessionRPC(child, { bootstrap, accessToken, onError = () => {} }) {
-  const handlers = { session_bootstrap: bootstrap, access_token: accessToken }
+// 只有一次 host_bootstrap：子进程拿到设备凭证后以静态设备模式上线，不再取 token。
+function attachHostRPC(child, { bootstrap, onError = () => {} }) {
+  const handlers = { host_bootstrap: bootstrap }
   const lines = readline.createInterface({ input: child.stdout, crlfDelay: Infinity })
   let closed = false
 
@@ -20,7 +20,7 @@ function attachSessionRPC(child, { bootstrap, accessToken, onError = () => {} })
     try {
       request = JSON.parse(line)
       if (!request || typeof request.id !== 'string' || !request.id || typeof request.method !== 'string') {
-        throw new Error('invalid desktop session request')
+        throw new Error('invalid desktop host request')
       }
     } catch (error) {
       onError(new Error('Desktop 子进程输出了非法控制帧'))
@@ -28,7 +28,7 @@ function attachSessionRPC(child, { bootstrap, accessToken, onError = () => {} })
     }
     const handler = handlers[request.method]
     if (typeof handler !== 'function') {
-      write({ id: request.id, error: 'unsupported desktop session method' })
+      write({ id: request.id, error: 'unsupported desktop host method' })
       return
     }
     try {
@@ -54,4 +54,4 @@ function attachSessionRPC(child, { bootstrap, accessToken, onError = () => {} })
   return { close }
 }
 
-module.exports = { attachSessionRPC, safeError }
+module.exports = { attachHostRPC, safeError }

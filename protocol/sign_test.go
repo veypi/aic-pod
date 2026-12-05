@@ -21,6 +21,9 @@ func unsignedJWT(claims map[string]any) string {
 const (
 	vecSecret = "dGVzdC1zZWNyZXQtMDEyMzQ1Njc4OWFiY2RlZg"
 	vecHostID = "host_vec01"
+	// 测试用设备身份：32 位 owner uid + 4 位序号。
+	testOwnerUID     = "0123456789abcdef0123456789abcdef"
+	testDeviceHostID = testOwnerUID + "0001"
 )
 
 func TestDeriveKToolVector(t *testing.T) {
@@ -40,18 +43,18 @@ func TestDeriveKToolVector(t *testing.T) {
 }
 
 func TestParseDeviceCredential(t *testing.T) {
-	composite := ComposeDeviceCredential(testSessionHostID, unsignedJWT(map[string]any{
-		"uid": testSessionUID, "sub": testSessionUID, "ver": 3, "type": "static", "mod": "limited",
+	composite := ComposeDeviceCredential(testDeviceHostID, unsignedJWT(map[string]any{
+		"uid": testOwnerUID, "sub": testOwnerUID, "ver": 3, "type": "static", "mod": "limited",
 	})+".secret42")
 	dc, err := ParseDeviceCredential(composite)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dc.HostID != testSessionHostID || dc.UID != testSessionUID || dc.Ver != 3 || dc.Secret != "secret42" {
+	if dc.HostID != testDeviceHostID || dc.UID != testOwnerUID || dc.Ver != 3 || dc.Secret != "secret42" {
 		t.Errorf("parsed = %+v", dc)
 	}
 	// 认证用 credential = 原样四段（不含 host_id 前缀）
-	want := strings.TrimPrefix(composite, testSessionHostID+".")
+	want := strings.TrimPrefix(composite, testDeviceHostID+".")
 	if dc.Credential != want {
 		t.Errorf("credential = %q, want %q", dc.Credential, want)
 	}
@@ -64,11 +67,11 @@ func TestParseDeviceCredential(t *testing.T) {
 	for _, bad := range []string{
 		"no-separator",
 		"host.only.two",
-		testSessionHostID + "." + unsignedJWT(map[string]any{"uid": testSessionUID, "ver": 1, "type": "access"}) + ".s",                     // 非 static
-		testSessionHostID + "." + unsignedJWT(map[string]any{"ver": 1, "type": "static"}) + ".s",                                            // 缺 uid
-		testSessionHostID + "." + unsignedJWT(map[string]any{"uid": testSessionUID, "type": "static"}) + ".s",                               // 缺 ver
-		testSessionHostID + "." + unsignedJWT(map[string]any{"uid": testSessionUID, "ver": 1, "type": "static"}),                            // 缺 secret 段
-		testSessionHostID + "." + unsignedJWT(map[string]any{"uid": "fedcba9876543210fedcba9876543210", "ver": 1, "type": "static"}) + ".s", // owner 不匹配
+		testDeviceHostID + "." + unsignedJWT(map[string]any{"uid": testOwnerUID, "ver": 1, "type": "access"}) + ".s",                       // 非 static
+		testDeviceHostID + "." + unsignedJWT(map[string]any{"ver": 1, "type": "static"}) + ".s",                                            // 缺 uid
+		testDeviceHostID + "." + unsignedJWT(map[string]any{"uid": testOwnerUID, "type": "static"}) + ".s",                                 // 缺 ver
+		testDeviceHostID + "." + unsignedJWT(map[string]any{"uid": testOwnerUID, "ver": 1, "type": "static"}),                              // 缺 secret 段
+		testDeviceHostID + "." + unsignedJWT(map[string]any{"uid": "fedcba9876543210fedcba9876543210", "ver": 1, "type": "static"}) + ".s", // owner 不匹配
 	} {
 		if _, err := ParseDeviceCredential(bad); err == nil {
 			t.Errorf("bad credential %q want error", bad)

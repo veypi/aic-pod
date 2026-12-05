@@ -1,7 +1,7 @@
 # 统一移动端设计
 
 > 状态：2026-12-03 定稿，实施中。
-> 本文统一 iOS / Android / HarmonyOS 的产品形态、职责边界、实施顺序与验收标准；`window.aicHost`、Session Host 和原生认证的协议细节以 [client-bridge.md](client-bridge.md) 为准，本文不另立协议。
+> 本文统一 iOS / Android / HarmonyOS 的产品形态、职责边界、实施顺序与验收标准；`window.aicHost`、设备接入和原生认证的协议细节以 [client-bridge.md](client-bridge.md) 为准，本文不另立协议。
 > 签名与发布材料见 [mobile-signing.md](mobile-signing.md)；未完成事项同步登记在 [todo.md](todo.md)。
 
 ## 一、冻结项与当前进度
@@ -99,6 +99,20 @@ iOS 登录态持久化已针对模拟器未签名导致 Keychain `-34018` 的根
 ```
 
 原生壳是登录态唯一所有者。Web Cookie 只是网页请求的镜像，网页不持有 refresh token，也不与原生壳并发刷新。
+
+### 登录来源声明
+
+密码登录、验证码登录、注册与第三方授权都要向 vbase 声明登录来源：
+
+| 字段 | 含义 | 三端取值 |
+|---|---|---|
+| `client_id` | 稳定来源标识，每安装实例唯一 | `ios:` / `harmony:` / `android:` + 本机持久化 UUID |
+| `device_name` | 展示名，设备列表显示 | 系统设备名 / 机型名 |
+| `device_type` | 客户端类型 | `ios` / `harmony` / `android` |
+
+服务端按 (用户, client_id) 复用同一行会话凭据：同一台设备重复登录是「换代」（旧 token 失效），不同设备各占一行。**`client_id` 必须每安装实例唯一**：写成常量会让一台设备登录顶掉另一台（旧 access / refresh token 立即失效）。
+
+注意与 OAuth 的 `client_type` 区分：那是另一套取值（`web` / `app` / `embedded_web` / `miniapp`），移动端三方登录必须保持 `app`；登录来源的字段名是 `device_type`。
 
 ### 设置
 
@@ -213,7 +227,7 @@ Android 不为统一 UI 而迁移到另一套工具包；先沿用当前代码�
 
 ## 十、文档职责
 
-- [client-bridge.md](client-bridge.md)：统一桥、认证、Session Host 的现行协议与阶段实施记录。
+- [client-bridge.md](client-bridge.md)：统一桥、认证、设备接入的现行协议与阶段实施记录。
 - 本文：移动端产品形态、平台映射、实施顺序与验收标准。
 - [../../mobile/README.md](../../mobile/README.md)：三端入口、冻结标识与当前状态摘要。
 - 各端 `README.md`：构建方法、目录和端内事实，不复制整份统一设计。

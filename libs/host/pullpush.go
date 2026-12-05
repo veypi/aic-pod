@@ -41,7 +41,7 @@ const (
 // cloudFS 是 pod → 平台 /fs/cloud 面的最小 HTTP 客户端。
 type cloudFS struct {
 	base          string // 平台地址（可带路径前缀）
-	tokenProvider AccessTokenProvider
+	tokenProvider TokenProvider
 	http          *http.Client
 }
 
@@ -50,8 +50,8 @@ func newCloudFS(platformHost, credential string) (*cloudFS, error) {
 	return newCloudFSWithProvider(platformHost, staticTokenProvider(credential))
 }
 
-// newCloudFSWithProvider 装配客户端；Session 每次请求动态取原始 Web access token。
-func newCloudFSWithProvider(platformHost string, provider AccessTokenProvider) (*cloudFS, error) {
+// newCloudFSWithProvider 装配客户端；凭证由 provider 提供（静态凭证或 c.bearerToken）。
+func newCloudFSWithProvider(platformHost string, provider TokenProvider) (*cloudFS, error) {
 	base := strings.TrimRight(strings.TrimSpace(platformHost), "/")
 	if base == "" {
 		return nil, fmt.Errorf("platform host not configured")

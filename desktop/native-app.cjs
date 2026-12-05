@@ -111,7 +111,7 @@ function createNativeApp({
       lastError = ''
       lastErrorCode = ''
       try {
-        await auth.ensureProfile()
+        await auth.ensureDevice()
         if (!backend.alive()) {
           await backend.start()
         } else {
@@ -225,7 +225,7 @@ function createNativeApp({
       await backend.stop()
       return state()
     }
-    await auth.ensureProfile()
+    await auth.ensureDevice()
     if (backend.alive()) await backend.restart()
     else return activate({ openWorkspace: false })
     const status = await waitConnected(20000)
@@ -287,9 +287,9 @@ function createNativeApp({
     setDeviceState: value => {
       deviceState = value ? { ...value } : null
     },
-    sessionRPC: {
-      bootstrap: () => auth.sessionBootstrap(),
-      accessToken: () => auth.accessToken().then(access_token => ({ access_token })),
+    // 私有 stdio RPC：子进程只取一次设备凭证（desktop-host 接入点声明为 cli）。
+    hostRPC: {
+      bootstrap: () => auth.hostBootstrap({ clientType: 'cli' }),
     },
     get booted() { return booted },
   }

@@ -20,9 +20,9 @@ import (
 	"github.com/veypi/vigo/logv"
 )
 
-// Desktop 的 token 所有者是 Electron 主进程。desktop-session 子命令把 stdout
-// 专用为换行 JSON RPC，stdin 接收回执；该模式日志只走 stderr/文件。
-// 不监听端口，不把 access token、refresh token 或 protocol secret 放进 argv/env/config。
+// Desktop 的登录凭证所有者是 Electron 主进程。desktop-host 子命令把 stdout 专用为
+// 换行 JSON RPC，stdin 接收回执；该模式日志只走 stderr/文件。
+// 不监听端口，不把 access token、refresh token 或设备凭证放进 argv/env/config。
 type desktopRPCRequest struct {
 	ID     string          `json:"id"`
 	Method string          `json:"method"`
@@ -150,17 +150,19 @@ func (r *desktopRPC) forget(id string) {
 	r.mu.Unlock()
 }
 
-type desktopSessionProfile struct {
-	HostID         string `json:"host_id"`
-	UID            string `json:"uid"`
-	CredentialVer  uint64 `json:"credential_ver"`
-	ProtocolSecret string `json:"protocol_secret"`
+// desktopHostProfile 是主进程 ensure 之后交给子进程的设备连接档案。
+// Credential = <36位host_id>.<四段credential>，主进程经私有 stdio 传入，不落盘。
+type desktopHostProfile struct {
+	HostID     string `json:"host_id"`
+	UID        string `json:"uid"`
+	Credential string `json:"credential"`
 }
 
-// runDesktopSession 取得稳定 Host 档案后启动 Session Host。每次 NATS 连接、
-// 重连及普通 HTTP 请求都通过 access_token RPC 向主进程取最新 Web access token。
-func runDesktopSession() error {
-	// 堆软上限：与 pod.Start 同一口径（desktop-session 不经 pod.Start）。
+// runDesktopHost 向主进程取一次设备凭证后以静态设备模式启动 Host。
+// 凭证派生自主进程当前的登录会话：父会话被删除（登出/改密码/禁用）即失效，
+// 主进程负责重新 ensure 并重启子进程。
+func runDesktopHost() error {
+	// 堆软上限：与 pod.Start 同一口径（desktop-host 不经 pod.Start）。
 	if old := debug.SetMemoryLimit(pod.MemoryLimit); old > 0 {
 		logv.Info().Msgf("memory limit set to %d MiB (was %d MiB)", pod.MemoryLimit>>20, old>>20)
 	}
@@ -168,36 +170,23 @@ func runDesktopSession() error {
 	defer rpc.close(nil)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	var profile desktopSessionProfile
-	if err := rpc.call(ctx, "session_bootstrap", nil, &profile); err != nil {
+	var profile desktopHostProfile
+	if err := rpc.call(ctx, "host_bootstrap", nil, &profile); err != nil {
 		cancel()
-		return fmt.Errorf("desktop session bootstrap: %w", err)
+		return fmt.Errorf("desktop host bootstrap: %w", err)
 	}
 	cancel()
 
-	session := &host.SessionConfig{
-		HostID: profile.HostID, UID: profile.UID, CredentialVer: profile.CredentialVer,
-		ProtocolSecret: profile.ProtocolSecret,
-		AccessTokenProvider: func(ctx context.Context) (string, error) {
-			var result struct {
-				AccessToken string `json:"access_token"`
-			}
-			if err := rpc.call(ctx, "access_token", nil, &result); err != nil {
-				return "", err
-			}
-			return result.AccessToken, nil
-		},
-	}
-	if err := host.StartSession(*cfg.Global, session); err != nil {
+	if err := host.StartWithKey(*cfg.Global, profile.Credential); err != nil {
 		return err
 	}
 	defer host.Stop()
 
 	go exitWhenParentGone()
-	logv.Info().Msgf("desktop session host started (host=%s)", profile.HostID)
+	logv.Info().Msgf("desktop host started (host=%s)", profile.HostID)
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	<-sig
-	logv.Info().Msg("shutting down desktop session...")
+	logv.Info().Msg("shutting down desktop host...")
 	return nil
 }

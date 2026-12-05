@@ -109,6 +109,56 @@ ArkTS 侧无法用 node 覆盖的部分靠模拟器 / 真机验收（见下）�
 1. **AGC**：开放能力管理里勾选「华为账号」（一键登录子能力不需要）。应用 Client ID（AGC「常规 > 应用 > OAuth 2.0客户端ID（凭据）」）**必须显式配置**在 `entry/src/main/module.json5` 的 module 级 `metadata: [{name: "client_id", value: "<应用 Client ID>"}]`——实测即使 Client ID 与 APP ID 相同，不配也会报 1001502003（参数无效）。当前已配置为 `6917620993145745936`。同时确认 SHA256 签名指纹与测试包签名一致。
 2. **服务端**：身份源管理里启用内置 `huawei`（`client_type=app`）模板，Client ID 填同一个 AGC 应用 Client ID，无需 Client Secret。模板随 vbase 启动自动落库，需重启后端生效。
 
+### 排障（2026-12-05 真机跑通后的完整清单）
+
+华为账号登录报 `1001502003 Invalid clientId or profile` / `1001500001 fingerprint` 时按此顺序查，**全部用实证，不要靠猜**：
+
+1. **金标准：设备上包的真实签名身份**。
+   ```bash
+   HDC=/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/toolchains/hdc
+   $HDC -t <设备> shell bm dump -n com.ivec.ai | grep -E 'appId|appIdentifier|appProvisionType'
+   ```
+   `appIdentifier` 必须等于 AGC 应用的 APP ID（当前 `6917620993145745936`）。**不等于它，后面全白搭**。
+2. **包内 client_id**：解 HAP 的 `module.json`，`metadata.client_id` = AGC「基础信息 → OAuth 2.0客户端ID（凭据）→ Client ID」（本项目与 APP ID 相同）。
+3. **Profile 类型**：发布 Profile 签的包**不能侧载**（安装报 `9568322 not trusted app source`），真机调试必须用「调试」类型 Profile。
+4. **AGC 指纹**：当前签包证书的 SHA256 指纹必须登记在 AGC「基础信息 → SHA256证书/公钥指纹」（调试用哪本证书就登记哪本；指纹变更后等约 5 分钟同步）。
+5. **DevEco Run 会覆盖手动安装的包**：自动签名会把 Profile 关联到同包名的另一 AGC 应用记录（`appIdentifier=6918749487764430323`，DevEco 自动创建，与 ivec ai 同包名），且「项目结构 → 确定」会把 `build-profile.json5` 改写回自动签名材料、勾选状态静默回退。**必须按「调试包签名安装」配置手动签名，或只用 `scripts/sign-install.sh` 装包**。
+6. **换签名身份后覆盖安装报 `9568332 sign info inconsistent`**：先 `hdc uninstall com.ivec.ai` 再装（会清应用数据）。
+7. 全部对齐后仍报错：等 5–10 分钟（AGC 网关同步）+ 重启手机再试；AGC「华为账号服务 → 服务设置」的回调地址填上平台地址（如 `https://ivec-ai.com`）。
+
+其他实测结论：AGC 自动生成的 `auto_debug` 证书可能与本机 keystore 私钥**不匹配**（自动签名反复执行会重建密钥对），表现为 hap-sign-tool 报 `Certificates error / check keyAlias`；改用 `app-release.csr` 申请调试证书（与上架同私钥）后解决。调试 Profile 的 `bundle-info.development-certificate` 内含叶子证书，可直接提取（`openssl smime -verify -inform DER -in x.p7b -noverify`）。
+
+## 调试包签名安装
+
+**不要用 DevEco 自动签名**（原因见上）。两条等价路径：
+
+**路径一：命令行（推荐）**
+
+```bash
+cd mobile/harmonyos
+bash scripts/sign-install.sh   # 构建 → hap-sign-tool 签名 → hdc 安装 → 验证 appIdentifier
+```
+
+**路径二：DevEco Run**。项目结构 → 签名配置：取消勾选「自动生成签名文件」「关联已注册应用」，手动填：
+
+| 项 | 值 |
+| --- | --- |
+| 密钥库文件 | `signing/harmonyos/app-release.p12` |
+| 密钥库 / 密钥密码 | 见 `signing/PASSWORDS.md` → HarmonyOS 段 |
+| 密钥别名 | `ivec AI` |
+| Profile 文件 | `signing/harmonyos/debug-ivec.p7b` |
+| 证书文件 | `signing/harmonyos/debug-ivec.cer` |
+
+DevEco 确定时会把密码加密写入 `build-profile.json5`（hvigor 的 SignHap 只接受密文，明文会**静默失败只产 unsigned HAP，BUILD SUCCESSFUL 是假象**——构建日志务必确认 `SignHap` 成功）。
+
+调试材料三件套（仓库根 `signing/harmonyos/`，gitignore）：
+
+- `app-release.p12`：与上架备案同一把私钥；
+- `debug-ivec.cer`：用 `app-release.csr` 在 AGC 申请的**调试证书**链（叶子 + 中间CA + 根CA）；
+- `debug-ivec.p7b`：AGC「调试」Profile（应用 ivec ai + 该调试证书 + 已注册设备 UDID）。
+
+重建流程：AGC 证书管理新建调试证书（上传 `app-release.csr`）→ Profile 管理新建调试 Profile（选该证书、勾选设备）→ 下载替换上述两个文件。证书指纹变化后记得在 AGC 登记新指纹。
+
 ## 签名与上架
 
 签名私钥、证书、Profile 和口令一律不入库。本机材料位于仓库根 `signing/harmonyos/`（已被 gitignore）：
@@ -116,6 +166,7 @@ ArkTS 侧无法用 node 覆盖的部分靠模拟器 / 真机验收（见下）�
 - `app-release.p12`
 - `app-release.cer`
 - `app-release.p7b`
+- `debug-ivec.cer` / `debug-ivec.p7b`（真机调试专用，见「调试包签名安装」）
 
 在 DevEco 的 `build-profile.json5` 签名设置中选择上述三项并输入本机口令；不要把口令写进仓库。
 当前命令行脚本只验证未签名 HAP，不替代发布签名。上架时通过 DevEco 执行 Release **assembleApp**，产物必须是 `build/outputs/default/` 下的 **`-signed.app`**；`-unsigned.app` 或本脚本的 HAP 不能作为 AGC 上架包。

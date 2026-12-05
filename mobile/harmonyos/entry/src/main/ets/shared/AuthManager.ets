@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { http } from '@kit.NetworkKit';
 import { webview } from '@kit.ArkWeb';
 import { ApiClient, ApiResponse } from './ApiClient';
@@ -27,6 +28,8 @@ export class AuthManager {
 
   private credentials: AuthCredentials | null = null;
   private refreshFlight: Promise<AuthState> | null = null;
+  // 主动刷新定时器：access 快过期时自己刷新并重新下发 cookie，不依赖有人调 accessToken()。
+  private refreshTimer: number = -1;
   private generation: number = 0;
   // 第三方身份已验证但尚未绑定：暂存 temp_token，随后的登录/注册携带它完成绑定。
   private pendingTempToken: string = '';
@@ -54,6 +57,7 @@ export class AuthManager {
     this.syncCookies(credentials, server);
     this.credentials = credentials;
     this.publish(this.stateFor(credentials));
+    this.startRefreshTimer();
   }
 
   async switchServer(raw: string): Promise<void> {
@@ -152,7 +156,7 @@ export class AuthManager {
     }
     const redirect = encodeURIComponent(sitePath(this.server, WORKSPACE_PATH));
     const path = '/vb/api/auth/authorize/thirdparty?provider=' + encodeURIComponent(code) +
-      '&client_type=app&redirect=' + redirect;
+      '&client_type=app&redirect=' + redirect + await this.clientQuery();
     const response = await this.api.get(this.server, path);
     const payload = JSON.parse(response.body) as Record<string, Object>;
     const raw = String(payload['auth_url'] ?? '');
@@ -241,6 +245,11 @@ export class AuthManager {
     if (this.pendingTempToken.length > 0 && body['temp_token'] === undefined) {
       body['temp_token'] = this.pendingTempToken;
     }
+    const params = await this.clientParams();
+    body['client_id'] = params['client_id'];
+    body['client_name'] = params['client_name'];
+    body['client_type'] = params['client_type'];
+    body['client_os'] = params['client_os'];
     const generation = this.generation;
     const server = this.server;
     const response = await this.api.post(server, path, body);
@@ -271,7 +280,11 @@ export class AuthManager {
       'client_type': 'app',
       'credential': idToken,
       'nonce': nonce,
-      'redirect': WORKSPACE_PATH
+      'redirect': WORKSPACE_PATH,
+      'login_client_id': await this.store.installId(),
+      'login_client_name': this.deviceName(),
+      'login_client_type': 'app',
+      'login_client_os': this.clientOS()
     });
     this.assertCurrent(generation, server);
     const payload = JSON.parse(response.body) as Record<string, Object>;
@@ -291,6 +304,50 @@ export class AuthManager {
   // 取消首次第三方登录的绑定流程，避免后续普通登录误消费暂存票据。
   cancelThirdPartyBinding(): void {
     this.pendingTempToken = '';
+  }
+
+  /** 登录来源声明：每安装实例唯一的 client_id + 展示名 + 客户端类型 + 系统。 */
+  private async clientParams(): Promise<Record<string, string>> {
+    return {
+      'client_id': await this.store.installId(),
+      'client_name': this.deviceName(),
+      'client_type': 'app',
+      'client_os': this.clientOS()
+    };
+  }
+
+  /** 三方授权 / exchange 用的登录来源声明：键统一加 login_ 前缀。 */
+  private async oauthParams(): Promise<Record<string, string>> {
+    const params = await this.clientParams();
+    const result: Record<string, string> = {};
+    const keys: string[] = Object.keys(params);
+    for (const key of keys) {
+      result['login_' + key] = params[key];
+    }
+    return result;
+  }
+
+  /** 登录来源声明的查询串（三方授权链接用）：&key=value&... */
+  private async clientQuery(): Promise<string> {
+    const params = await this.oauthParams();
+    let query: string = '';
+    const keys: string[] = Object.keys(params);
+    for (const key of keys) {
+      query += '&' + key + '=' + encodeURIComponent(params[key]);
+    }
+    return query;
+  }
+
+  /** 展示名：机型名；取不到时用通用名。 */
+  private deviceName(): string {
+    const name = deviceInfo.marketName;
+    return name.length > 0 ? name : 'HarmonyOS';
+  }
+
+  /** 客户端系统：自由字符串，服务端不做枚举校验。 */
+  private clientOS(): string {
+    const full = deviceInfo.osFullName;
+    return full.length > 0 ? full : 'HarmonyOS';
   }
 
   private async performRefresh(current: AuthCredentials): Promise<AuthState> {
@@ -335,9 +392,11 @@ export class AuthManager {
     }
     this.credentials = next;
     this.publish(this.stateFor(next));
+    this.startRefreshTimer();
   }
 
   private async clearLocal(): Promise<void> {
+    this.stopRefreshTimer();
     const server = this.server;
     this.generation += 1;
     this.credentials = null;
@@ -345,6 +404,27 @@ export class AuthManager {
     this.clearCookies();
     this.publish(signedOutState());
     await this.store.clearCurrent(server);
+  }
+
+  /** 每 5 分钟看一眼：access 剩余不足 2 分钟就刷新（singleflight），刷新后 cookie 一起重发。 */
+  private startRefreshTimer(): void {
+    this.stopRefreshTimer();
+    this.refreshTimer = setInterval((): void => {
+      const current = this.credentials;
+      if (current === null || current.expiresAt > Date.now() + 120000) {
+        return;
+      }
+      this.refresh().catch((): void => {
+        // 刷新失败由 refresh 自身处理（必要时清本机登录态）。
+      });
+    }, 5 * 60 * 1000);
+  }
+
+  private stopRefreshTimer(): void {
+    if (this.refreshTimer !== -1) {
+      clearInterval(this.refreshTimer);
+      this.refreshTimer = -1;
+    }
   }
 
   private credentialsFromResponse(response: ApiResponse): AuthCredentials {
@@ -378,7 +458,7 @@ export class AuthManager {
       throw new AuthError('登录响应的会话 Cookie 为空。');
     }
     const payload = jwtPayload(access.value);
-    if (payload === null || payload['type'] !== 'access' || payload['mod'] !== 'inherit') {
+    if (payload === null || payload['type'] !== 'access') {
       throw new AuthError('登录响应不是动态 Web access token。');
     }
     const uid = jwtUID(access.value);
@@ -414,7 +494,8 @@ export class AuthManager {
       accessCookieName: access.name,
       refreshCookieName: refresh.name,
       user: user,
-      expiresAt: jwtExpiresAt(access.value, Date.now() + expiresIn * 1000)
+      expiresAt: jwtExpiresAt(access.value, Date.now() + expiresIn * 1000),
+      sessionExpiryCookie: cookies.find((cookie: ParsedCookie): boolean => cookie.name === 'vb_expires')
     };
   }
 
@@ -446,8 +527,15 @@ export class AuthManager {
     const secure = server.startsWith('https://') ? '; Secure' : '';
     const access = `${credentials.accessCookieName}=${credentials.accessToken}; Path=/; HttpOnly${secure}`;
     const refresh = `${credentials.refreshCookieName}=${credentials.refreshToken}; Path=/; HttpOnly${secure}`;
+    // 网页端用非 HttpOnly 的 vb_expires 判断「有没有会话、是否已到期」（零请求短路）：
+    // 优先原样转发登录/刷新响应里的那条 cookie；冷启动的旧档案没有它，才按 access exp 构造。
+    const expiry = credentials.sessionExpiryCookie;
+    const expires = expiry !== undefined
+      ? `${expiry.name}=${expiry.value}; Path=${expiry.path.length > 0 ? expiry.path : '/'}${expiry.secure ? '; Secure' : ''}`
+      : `vb_expires=${Math.floor(credentials.expiresAt / 1000)}; Path=/${secure}`;
     webview.WebCookieManager.configCookieSync(server, access, false, true);
     webview.WebCookieManager.configCookieSync(server, refresh, false, true);
+    webview.WebCookieManager.configCookieSync(server, expires, false, true);
   }
 
   private clearCookies(): void {

@@ -47,7 +47,7 @@ const {
   hostFromConfigOutput,
 } = require("./secure-origin.cjs");
 const { createNativeApp } = require("./native-app.cjs");
-const { attachSessionRPC } = require("./session-rpc.cjs");
+const { attachHostRPC } = require("./host-rpc.cjs");
 const { normalizeServer } = require("./auth-cookies.cjs");
 const { createPageStorage } = require("./page-storage.cjs");
 const { Preferences, resolveLocale } = require("./preferences.cjs");
@@ -193,7 +193,7 @@ let platformWaitTimer = null; // 复查定时器
 let platformProbing = false; // 复查探测进行中（防并发探测）
 let platformRetryMs = platformRetryMin; // 当前复查间隔（10s 起步，×2 退避到 30s）
 let nativeApp = null; // 原生认证状态与 Session Host 生命周期的唯一所有者
-let sessionRPC = null; // 当前 Go 子进程的私有 stdio 控制通道
+let hostRPC = null; // 当前 Go 子进程的私有 stdio 控制通道
 
 // ---- 设备级偏好（主题 / 界面语言）：主进程是唯一事实源 ----
 // 原生设置窗、托盘快捷入口、平台页（aicHost）读写同一份，改动双向同步。
@@ -333,13 +333,12 @@ const backendCtl = createBackend({
     if (nativeApp) nativeApp.handleBackendFatal(error);
     else failStartup(error);
   },
-  session: {
+  host: {
     enabled: () => !!nativeApp,
     attach: (child) => {
-      sessionRPC?.close();
-      sessionRPC = attachSessionRPC(child, {
-        bootstrap: () => nativeApp.sessionRPC.bootstrap(),
-        accessToken: () => nativeApp.sessionRPC.accessToken(),
+      hostRPC?.close();
+      hostRPC = attachHostRPC(child, {
+        bootstrap: () => nativeApp.hostRPC.bootstrap(),
         onError: (error) => {
           nativeApp?.handleBackendFatal(error);
           backendCtl.stop().catch(() => {});
@@ -517,7 +516,9 @@ async function buildNativeApp(server) {
     server,
     safeStorage,
     electronSession: session,
-    userDataPath: app.getPath("userData"),
+    // 桌面端自己的落盘（登录档案 + device.uuid）统一放 ~/.aic/desktop，
+    // 与 pod 的 config/state/log 同级；Electron 自身的 userData 只留给 Chromium 数据。
+    userDataPath: path.join(app.getPath("home"), ".aic", "desktop"),
     backend: backendCtl,
     hostname: os.hostname(),
     waitConnected: waitForNativeConnected,
@@ -818,7 +819,7 @@ async function localStatus() {
   const out = composeLocalStatus({
     alive: backendAlive(),
     key: nativeApp ? "" : (cfg && cfg.key) || "",
-    session: nativeApp?.currentProfile() || null,
+    profile: nativeApp?.currentProfile() || null,
     childPid: backendCtl.child ? backendCtl.child.pid : null,
     state: await readState(),
     hostname: os.hostname(),

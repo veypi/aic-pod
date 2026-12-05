@@ -53,7 +53,7 @@ test('桌面主进程与 preload 脚本语法可解析', () => {
   // 否则一个多余括号就会一直到用户重启 Electron 才暴露（2026-11-17 实际踩过）。
   const files = [
     'main.js', 'native-app.cjs', 'native-auth.cjs', 'auth-cookies.cjs', 'auth-store.cjs',
-    'electron-cookies.cjs', 'device-identity.cjs', 'session-rpc.cjs', 'settings-protocol.cjs',
+    'electron-cookies.cjs', 'device-identity.cjs', 'host-rpc.cjs', 'settings-protocol.cjs',
     'platform-hosts.cjs', 'host-state.cjs', 'backend.cjs', 'backend-startup.cjs',
     'login-preload.js', 'settings-preload.js', 'remote-preload.js', 'secure-origin.cjs', 'runtime-paths.cjs',
   ]

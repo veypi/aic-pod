@@ -7,7 +7,7 @@ const {
   credentialsFromResponse,
   publicAuthState,
   tokenUID,
-  validateSessionProfile,
+  validateDeviceProfile,
 } = require('./auth-cookies.cjs')
 
 class NativeAuthError extends Error {
@@ -19,6 +19,11 @@ class NativeAuthError extends Error {
     // 平台业务错误码（vigo 的 code，如 40104 凭据错误），登录页据此选本地化文案。
     this.serverCode = serverCode
   }
+}
+
+// client_os 原样上报（自由字符串，不做枚举映射）：桌面端就是 process.platform。
+function clientOS() {
+  return process.platform
 }
 
 function createNativeAuth({
@@ -54,8 +59,26 @@ function createNativeAuth({
     return state()
   }
 
+  // 桌面端声明自己的登录来源：同一台设备重复登录复用同一凭据（旧的随之失效），
+  // 展示名用主机名；device 不可用时不声明，服务端按 User-Agent 推测。
+  // client_type / client_os 只是自报（建议取值），服务端不做枚举校验。
+  async function clientParams() {
+    if (!device || typeof device.uuid !== 'function') return {}
+    return {
+      client_id: await device.uuid(),
+      client_name: device.name || 'desktop',
+      client_type: 'app',
+      client_os: clientOS(),
+    }
+  }
+
   async function request(path, { method = 'GET', body, bearer, cookie, timeout = 20000 } = {}) {
-    const headers = { Accept: 'application/json', Origin: serverOrigin(base) }
+    const headers = {
+      Accept: 'application/json',
+      Origin: serverOrigin(base),
+      // 主进程默认 fetch 只带 "node"，平台无法据此命名设备；显式声明桌面端身份。
+      'User-Agent': `aic-pod-desktop (${process.platform})`,
+    }
     if (body !== undefined) headers['Content-Type'] = 'application/json'
     if (bearer) headers.Authorization = 'Bearer ' + bearer
     if (cookie) headers.Cookie = cookie
@@ -91,7 +114,11 @@ function createNativeAuth({
 
   async function authenticate(path, body) {
     // 登录是用户主动操作：超时短一些（默认 20s 太长，用户只会觉得「没反应」）。
-    const { response, payload } = await request(path, { method: 'POST', body, timeout: 10000 })
+    const { response, payload } = await request(path, {
+      method: 'POST',
+      body: { ...body, ...(await clientParams()) },
+      timeout: 10000,
+    })
     const next = credentialsFromResponse(response, payload, now())
     const uid = tokenUID(next.accessToken)
     if (next.user.id !== uid) throw new NativeAuthError('登录用户身份不一致', { code: 'account_mismatch' })
@@ -142,22 +169,38 @@ function createNativeAuth({
     return credentials.accessToken
   }
 
-  async function ensureProfile() {
+  // 接入点自己声明凭证用在哪里（不继承登录来源）：clientType 取 cli / browser / vscode…，
+  // clientId 是该接入点的稳定实例标识。同一登录会话下每个接入点一张派生凭证，
+  // 同一接入点重复 ensure 复用同一行。
+  // 每次启动都带上本地档案里的凭证重新 ensure：服务端确认它仍有效就幂等返回
+  // （reused，不换代、不换 secret——否则运行中的设备会因 K_tool 双端失配而验签失败）；
+  // 档案不存在、已被撤销/换代/随父会话删除时，服务端照常签发新凭证。
+  async function ensureDevice({ clientId, clientType = 'cli' } = {}) {
     if (!credentials) throw new NativeAuthError('未登录', { status: 401, code: 'authentication_required' })
     const uid = tokenUID(credentials.accessToken)
-    const existing = store.profile(uid)
-    if (existing) return validateSessionProfile(existing, uid)
     if (!device || typeof device.uuid !== 'function') throw new Error('设备参考 UUID 不可用')
+    const deviceUUID = await device.uuid()
+    const existing = store.profile(uid, clientType)
     const { payload } = await request('/api/nc/ensure', {
       method: 'POST',
       bearer: await accessToken(),
       body: {
-        device_uuid: await device.uuid(),
-        device_name: device.name || 'desktop',
-        device_type: 'desktop',
+        device_uuid: deviceUUID,
+        client_id: clientId || `${deviceUUID}:${clientType}`,
+        client_name: device.name || 'desktop',
+        client_type: clientType,
+        client_os: clientOS(),
+        credential: existing?.credential || '',
       },
     })
-    const profile = validateSessionProfile(payload, uid)
+    if (payload?.reused) {
+      // 服务端不落明文，复用时回传不了凭证：继续用本地那一张，并核对归属。
+      if (!existing || existing.host_id !== payload.host_id || existing.uid !== uid) {
+        throw new NativeAuthError('服务端复用的设备凭证与本地档案不一致', { code: 'profile_mismatch' })
+      }
+      return { ...existing, client_type: clientType }
+    }
+    const profile = { ...validateDeviceProfile(payload, uid), client_type: clientType }
     await store.saveProfile(profile)
     return profile
   }
@@ -214,8 +257,13 @@ function createNativeAuth({
     const code = String(provider || '').trim()
     if (!code) throw new NativeAuthError('未指定第三方登录提供商', { code: 'invalid_provider' })
     const target = String(redirect || '')
+    const identity = await clientParams()
+    // 三方登录接口的 client_type 用于定位提供商配置，登录来源因此加 login_ 前缀。
+    const identityQuery = Object.entries(identity)
+      .map(([key, value]) => `&login_${key}=${encodeURIComponent(value)}`)
+      .join('')
     const query = `/vb/api/auth/authorize/thirdparty?provider=${encodeURIComponent(code)}&client_type=web` +
-      (target ? `&redirect=${encodeURIComponent(target)}` : '')
+      (target ? `&redirect=${encodeURIComponent(target)}` : '') + identityQuery
     const { payload } = await request(query)
     const url = payload?.auth_url
     if (!url) throw new NativeAuthError('服务端未返回授权地址', { code: 'no_auth_url' })
@@ -239,7 +287,7 @@ function createNativeAuth({
     state,
     refresh,
     accessToken,
-    ensureProfile,
+    ensureDevice,
     fetchAuthConfig,
     authorizeThirdParty,
     adopt,
@@ -251,7 +299,7 @@ function createNativeAuth({
       method: 'POST', body: { type, target, purpose },
     }).then(() => ({ ok: true })),
     // 仅给 Desktop 私有 stdio RPC：不会暴露到 window.aicHost。
-    sessionBootstrap: ensureProfile,
+    hostBootstrap: options => ensureDevice(options),
   }
 }
 

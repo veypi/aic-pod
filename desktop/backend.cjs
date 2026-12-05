@@ -2,7 +2,9 @@
 
 // Go 后端子进程生命周期：spawn / 优雅停止 / 串行重启 / 退出回收。
 // Electron 只提供 spawn、环境与致命错误回调；窗口/对话框不在本模块。
-function createBackend({ spawn, binary, env, waitForStartup, onFatal, session = null }) {
+// host 非空时以 desktop-host 子命令启动：stdout 专用于私有 stdio RPC，
+// 凭证由主进程 ensure 后经 stdin/stdout 交给子进程。
+function createBackend({ spawn, binary, env, waitForStartup, onFatal, host = null }) {
   let child = null
   let ready = false // 就绪后异常退出才算启动失败（主动 stop/restart 不算）
   let restarting = null
@@ -21,14 +23,14 @@ function createBackend({ spawn, binary, env, waitForStartup, onFatal, session = 
   }
 
   async function startNow() {
-    const nativeSession = !!session?.enabled()
-    child = spawn(binary, nativeSession ? ['desktop-session'] : [], {
+    const native = !!host?.enabled()
+    child = spawn(binary, native ? ['desktop-host'] : [], {
       env,
-      stdio: [nativeSession ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+      stdio: [native ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     })
-    if (nativeSession) {
+    if (native) {
       // stdout 专用于 JSON RPC；日志只在 stderr/文件，绝不混入控制帧。
-      session.attach(child)
+      host.attach(child)
     } else {
       child.stdout.on('data', (d) => console.log('[backend]', d.toString().trim()))
     }

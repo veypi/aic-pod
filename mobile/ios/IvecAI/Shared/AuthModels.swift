@@ -32,6 +32,10 @@ struct AuthCredentials: Codable, Equatable {
     var user: AuthUser
     /// access token 的过期时刻。
     var expiresAt: Date
+    /// 会话到期提示 cookie（vb_expires，非 HttpOnly）：登录 / 刷新响应的 Set-Cookie 原样带下来，
+    /// 壳转发给 WebView，网页端用它判断「有没有会话、是否已到期」（零请求短路）。
+    /// 旧档案没有该字段，解码为 nil，cookie 回落用 access exp 构造。
+    var sessionExpiryCookie: ParsedCookie?
 }
 
 /// 对外公开的登录态：不含任何 token。
@@ -100,7 +104,7 @@ enum JWT {
 }
 
 /// 一条 Set-Cookie。
-struct ParsedCookie {
+struct ParsedCookie: Codable, Equatable {
     var name: String
     var value: String
     var path: String

@@ -4,7 +4,7 @@ const test = require('node:test')
 const assert = require('node:assert')
 const { EventEmitter } = require('node:events')
 const { PassThrough } = require('node:stream')
-const { attachSessionRPC, safeError } = require('./session-rpc.cjs')
+const { attachHostRPC, safeError } = require('./host-rpc.cjs')
 
 function fakeChild() {
   const child = new EventEmitter()
@@ -25,23 +25,20 @@ function oneFrame(child) {
   })
 }
 
-test('stdio RPC 分别返回 Host 档案和每次最新 access token', async () => {
+test('stdio RPC 只响应 host_bootstrap，其余方法明确拒绝', async () => {
   const child = fakeChild()
-  let token = 'token-a'
-  const rpc = attachSessionRPC(child, {
-    bootstrap: async () => ({ host_id: 'a'.repeat(32) + '0001', protocol_secret: 'secret' }),
-    accessToken: async () => ({ access_token: token }),
+  const rpc = attachHostRPC(child, {
+    bootstrap: async () => ({ host_id: 'a'.repeat(32) + '0001', credential: 'a'.repeat(32) + '0001.h.p.s.secret' }),
   })
   let response = oneFrame(child)
-  child.stdout.write(JSON.stringify({ id: '1', method: 'session_bootstrap' }) + '\n')
-  assert.equal((await response).result.protocol_secret, 'secret')
+  child.stdout.write(JSON.stringify({ id: '1', method: 'host_bootstrap' }) + '\n')
+  const result = (await response).result
+  assert.equal(result.host_id, 'a'.repeat(32) + '0001')
+  assert.match(result.credential, /secret$/)
+
   response = oneFrame(child)
   child.stdout.write(JSON.stringify({ id: '2', method: 'access_token' }) + '\n')
-  assert.equal((await response).result.access_token, 'token-a')
-  token = 'token-b'
-  response = oneFrame(child)
-  child.stdout.write(JSON.stringify({ id: '3', method: 'access_token' }) + '\n')
-  assert.equal((await response).result.access_token, 'token-b')
+  assert.match((await response).error, /unsupported/)
   rpc.close()
   child.stdout.end()
 })
@@ -49,9 +46,8 @@ test('stdio RPC 分别返回 Host 档案和每次最新 access token', async () 
 test('非法 stdout 日志行显式报协议错误，错误回执不泄漏 JWT', async () => {
   const child = fakeChild()
   const errors = []
-  const rpc = attachSessionRPC(child, {
+  const rpc = attachHostRPC(child, {
     bootstrap: async () => { throw new Error('failed eyJhbGciOiJIUzI1NiJ9.eyJ1aWQiOiJ4In0.c2ln') },
-    accessToken: async () => ({}),
     onError: error => errors.push(error),
   })
   child.stdout.write('console log must not mix with rpc\n')
@@ -59,7 +55,7 @@ test('非法 stdout 日志行显式报协议错误，错误回执不泄漏 JWT',
   assert.equal(errors.length, 1)
   assert.match(errors[0].message, /非法控制帧/)
   const pending = oneFrame(child)
-  child.stdout.write(JSON.stringify({ id: 'x', method: 'session_bootstrap' }) + '\n')
+  child.stdout.write(JSON.stringify({ id: 'x', method: 'host_bootstrap' }) + '\n')
   const response = await pending
   assert.doesNotMatch(response.error, /eyJhbGci/)
   assert.match(response.error, /redacted jwt/)
@@ -67,7 +63,7 @@ test('非法 stdout 日志行显式报协议错误，错误回执不泄漏 JWT',
   child.stdout.end()
 })
 
-test('safeError 同时清理 s1 envelope', () => {
-  const value = safeError(new Error('bad s1.' + 'a'.repeat(36) + '.2.header.payload.sig'))
-  assert.doesNotMatch(value, /s1\./)
+test('safeError 清理 JWT', () => {
+  const value = safeError(new Error('bad eyJhbGciOiJIUzI1NiJ9.eyJ1aWQiOiJ4In0.c2ln'))
+  assert.doesNotMatch(value, /eyJhbGci/)
 })

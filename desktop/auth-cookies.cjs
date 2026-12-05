@@ -101,7 +101,7 @@ function credentialsFromResponse(response, body, now = Date.now()) {
     throw new Error('登录响应缺少 HttpOnly 会话凭证')
   }
   const payload = decodeJWT(accessCookie.value)
-  if (payload.type !== 'access' || payload.mod !== 'inherit') {
+  if (payload.type !== 'access') {
     throw new Error('登录响应不是动态 Web access token')
   }
   const uid = tokenUID(accessCookie.value)
@@ -139,7 +139,7 @@ function credentialsFromCookies(cookies, now = Date.now()) {
   const refresh = pick('refresh', 'refresh')
   if (!access || !refresh || !access.value || !refresh.value) return null
   const payload = decodeJWT(access.value)
-  if (payload.type !== 'access' || payload.mod !== 'inherit') return null
+  if (payload.type !== 'access') return null
   const uid = tokenUID(access.value)
   const refreshPayload = decodeJWT(refresh.value)
   if (refreshPayload.type !== 'refresh' || tokenUID(refresh.value) !== uid) return null
@@ -173,7 +173,10 @@ function publicAuthState(credentials) {  if (!credentials) return { signedIn: fa
   }
 }
 
-function validateSessionProfile(profile, uid) {
+// validateDeviceProfile 校验 ensure 返回的设备连接档案，并保留账户漂移防护：
+// 档案 uid 必须等于当前登录 uid、host_id 必须以该 uid 开头，
+// credential 必须是 <36位host_id>.<四段 vbase credential>。
+function validateDeviceProfile(profile, uid) {
   const value = profile && typeof profile === 'object' ? profile : {}
   if (!/^[0-9a-f]{32}$/.test(String(uid || '')) || value.uid !== uid) {
     throw new Error('Host 档案用户与当前账户不一致')
@@ -181,17 +184,15 @@ function validateSessionProfile(profile, uid) {
   if (typeof value.host_id !== 'string' || !value.host_id.startsWith(uid) || !/^[0-9a-f]{32}[0-9]{4}$/.test(value.host_id) || value.host_id.endsWith('0000')) {
     throw new Error('ensure 返回了非法 Host ID')
   }
-  if (!Number.isSafeInteger(value.credential_ver) || value.credential_ver <= 0) {
-    throw new Error('ensure 返回了非法凭证代次')
-  }
-  if (typeof value.protocol_secret !== 'string' || !value.protocol_secret.trim()) {
-    throw new Error('ensure 未返回 Host protocol secret')
+  const credential = String(value.credential || '')
+  const parts = credential.split('.')
+  if (parts.length !== 5 || parts[0] !== value.host_id || !parts[4]) {
+    throw new Error('ensure 返回了非法设备凭证')
   }
   return {
     host_id: value.host_id,
     uid,
-    credential_ver: value.credential_ver,
-    protocol_secret: value.protocol_secret,
+    credential,
   }
 }
 
@@ -207,5 +208,5 @@ module.exports = {
   credentialsFromResponse,
   credentialsFromCookies,
   publicAuthState,
-  validateSessionProfile,
+  validateDeviceProfile,
 }

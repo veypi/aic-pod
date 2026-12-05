@@ -42,7 +42,7 @@
 | --- | --- | --- |
 | [development/todo.md](development/todo.md) | 未完成工作（实机验收、发布收尾） | 评估计划时；已完成事实写 CHANGELOG |
 | [development/mobile.md](development/mobile.md) | iOS / Android / HarmonyOS 统一产品设计、平台映射、实施顺序与验收 | 改任一移动端或接原生能力前 |
-| [development/client-bridge.md](development/client-bridge.md) | 统一 `aicHost`、原生认证、Session Host 的现行协议与实施记录 | 改客户端桥、登录态或 Host 接入前 |
+| [development/client-bridge.md](development/client-bridge.md) | 统一 `aicHost`、原生认证、设备接入的现行协议与实施记录 | 改客户端桥、登录态或 Host 接入前 |
 | [development/mobile-signing.md](development/mobile-signing.md) | 移动端三端签名、证书与发布材料 | 创建签名工程或准备上架前 |
 | [development/macos-signing.md](development/macos-signing.md) | macOS 分发签名与公证方案（Developer ID + 公证 + CI 接入） | 改桌面壳 macOS 打包或接签名公证前 |
 | [development/baselines/](development/baselines/) | browser 稳定性/性能基线数据（JSON） | 对比回归数据时 |

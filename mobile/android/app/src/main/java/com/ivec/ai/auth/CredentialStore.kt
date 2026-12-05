@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import org.json.JSONObject
 import java.security.KeyStore
+import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -44,6 +45,19 @@ class CredentialStore(context: Context) {
     /** 清掉某台服务器的档案。 */
     fun clear(host: String) {
         prefs.edit().remove(key(host)).apply()
+    }
+
+    /**
+     * 安装实例标识：每安装实例唯一。
+     * 服务端按 (用户, client_id) 复用同一行会话凭据；写死成常量会让一台设备
+     * 登录顶掉另一台（旧 access / refresh token 立即失效）。
+     */
+    fun installId(): String {
+        val existing = prefs.getString(INSTALL_ID, null)
+        if (!existing.isNullOrEmpty()) return existing
+        val generated = "android:" + UUID.randomUUID().toString()
+        prefs.edit().putString(INSTALL_ID, generated).apply()
+        return generated
     }
 
     private fun key(host: String) = "archive.$host"
@@ -92,6 +106,7 @@ class CredentialStore(context: Context) {
 
     companion object {
         private const val PREFS = "ivec.auth"
+        private const val INSTALL_ID = "client.install_id"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "ivec.auth.key"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"

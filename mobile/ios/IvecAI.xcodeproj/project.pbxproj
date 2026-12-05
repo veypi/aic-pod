@@ -266,7 +266,7 @@
 				E70F4E78D3331A573114B3E8 /* IvecWatch */,
 				510489EBC5593C781BF1FE60 /* Shared */,
 				43931CF8D8FF624E4C75AE32 /* Products */,
-				F2D4427F30C4187C0020C83F /* Recovered References */,
+				F2D4428330C476650020C83F /* Recovered References */,
 			);
 			sourceTree = "<group>";
 		};
@@ -375,7 +375,7 @@
 			path = IvecWatch;
 			sourceTree = "<group>";
 		};
-		F2D4427F30C4187C0020C83F /* Recovered References */ = {
+		F2D4428330C476650020C83F /* Recovered References */ = {
 			isa = PBXGroup;
 			children = (
 				C7D6276B4986BA53569868C0 /* l10n.json */,
@@ -566,6 +566,7 @@
 				CODE_SIGNING_ALLOWED = YES;
 				CODE_SIGNING_REQUIRED = NO;
 				CODE_SIGN_IDENTITY = "-";
+				"CODE_SIGN_IDENTITY[sdk=watchos*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = CC6VQMAF97;
@@ -669,6 +670,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				"CODE_SIGN_IDENTITY[sdk=watchos*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = CC6VQMAF97;

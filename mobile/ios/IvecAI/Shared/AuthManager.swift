@@ -9,6 +9,7 @@
 //
 
 import Foundation
+import UIKit
 
 /// 壳侧认证错误。
 enum AuthError: LocalizedError {
@@ -103,6 +104,70 @@ struct AuthTransport {
     }
 }
 
+/// 安装实例身份：登录来源声明（client_id / client_name / client_type / client_os）的取值来源。
+///
+/// client_id 必须每安装实例唯一：服务端按 (用户, client_id) 复用同一行会话凭据，
+/// 写死成常量会让一台设备登录顶掉另一台（旧 access / refresh token 立即失效）。
+enum InstallIdentity {
+    private static let clientIDKey = "client.install_id"
+
+    /// 稳定来源标识：优先 Keychain 持久化（重装后仍在），退回 vendor 标识。
+    static var clientID: String {
+        if let stored = try? KeychainStore.get(clientIDKey), !stored.isEmpty {
+            return stored
+        }
+        let fallback = UIDevice.current.identifierForVendor?.uuidString ?? UUID().uuidString
+        let value = "ios:" + fallback
+        try? KeychainStore.set(value, for: clientIDKey)
+        return value
+    }
+
+    /// 展示名：系统设备名；取不到时用通用名。
+    static var deviceName: String {
+        let name = UIDevice.current.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "iPhone" : name
+    }
+
+    /// 客户端类型：服务端只作展示与图标区分（建议取值 cli / web / app）。
+    static let clientType = "app"
+
+    /// 客户端系统：自由字符串，服务端不做枚举校验。
+    static var clientOS: String {
+        let system = UIDevice.current.systemName
+        let version = UIDevice.current.systemVersion
+        return system.isEmpty ? "iOS" : "\(system) \(version)"
+    }
+
+    /// 登录来源声明的四个字段（与登录接口同一套 client_* 规则）。
+    /// 注意：三方授权 / exchange 接口的 client_type 用于定位提供商配置，
+    /// 登录来源在那两处要加 login_ 前缀（见 oauthParams）。
+    static var clientParams: [String: String] {
+        return [
+            "client_id": clientID,
+            "client_name": deviceName,
+            "client_type": clientType,
+            "client_os": clientOS,
+        ]
+    }
+
+    /// 三方授权 / exchange 用的登录来源声明：键统一加 login_ 前缀。
+    static var oauthParams: [String: String] {
+        return clientParams.reduce(into: [String: String]()) { result, item in
+            result["login_" + item.key] = item.value
+        }
+    }
+
+    /// 登录来源声明的查询串（三方授权链接用）：&key=value&...
+    static var clientQuery: String {
+        return oauthParams
+            .map { key, value in
+                let encoded = value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? value
+                return "&\(key)=\(encoded)"
+            }
+            .joined()
+    }
+}
+
 @MainActor
 final class AuthManager: ObservableObject {
     /// 当前登录态（不含 token）。
@@ -120,6 +185,9 @@ final class AuthManager: ObservableObject {
     private(set) var server: URL
     private var credentials: AuthCredentials?
     private var refreshTask: Task<AuthState, Error>?
+    /// 主动刷新定时器：access 快过期时自己刷新并重新下发 cookie，
+    /// 不依赖有人调 accessToken()（否则 App 静置 15 分钟后网页会判未登录）。
+    private var refreshTimer: Task<Void, Never>?
     private let transport: AuthTransport
     /// Apple 首次登录尚未绑定时，由下一次密码/验证码登录或注册消费。
     private var pendingTempToken: String?
@@ -159,6 +227,7 @@ final class AuthManager: ObservableObject {
         AicLog.debug("restore: signed in as \(account.credentials.user.id)")
         publish(state: AuthState(signedIn: true, user: account.credentials.user, expiresAt: account.credentials.expiresAt))
         publishCookies(cookies(for: account.credentials))
+        startRefreshTimer()
     }
 
     // MARK: - 登录
@@ -208,6 +277,10 @@ final class AuthManager: ObservableObject {
                 "provider": "apple", "client_type": "app",
                 "credential": credential.identityToken, "nonce": nonce,
                 "profile": credential.profile, "redirect": AppConfig.workspacePath,
+                "login_client_id": InstallIdentity.clientID,
+                "login_client_name": InstallIdentity.deviceName,
+                "login_client_type": InstallIdentity.clientType,
+                "login_client_os": InstallIdentity.clientOS,
             ],
             headers: [:]
         )
@@ -237,6 +310,7 @@ final class AuthManager: ObservableObject {
         let redirect = server.sitePath(AppConfig.workspacePath).absoluteString
         let escapedRedirect = redirect.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? redirect
         let path = "/vb/api/auth/authorize/thirdparty?provider=\(code)&client_type=app&redirect=\(escapedRedirect)"
+            + InstallIdentity.clientQuery
         let response = try await transport.request(
             server: server, path: path, method: "GET", body: nil, headers: [:]
         )
@@ -259,7 +333,6 @@ final class AuthManager: ObservableObject {
         }
         let payload = JWT.payload(access.value)
         guard payload?["type"] as? String == "access",
-              payload?["mod"] as? String == "inherit",
               let uid = JWT.uid(access.value) else {
             throw AuthError.invalidToken
         }
@@ -272,7 +345,18 @@ final class AuthManager: ObservableObject {
             accessCookieName: access.name,
             refreshCookieName: refresh.name,
             user: AuthUser(id: uid),
-            expiresAt: JWT.expiresAt(access.value, fallback: now.addingTimeInterval(900))
+            expiresAt: JWT.expiresAt(access.value, fallback: now.addingTimeInterval(900)),
+            sessionExpiryCookie: cookies.first { $0.name == "vb_expires" }.map { cookie in
+                ParsedCookie(
+                    name: cookie.name,
+                    value: cookie.value,
+                    path: cookie.path,
+                    domain: cookie.domain,
+                    secure: cookie.isSecure,
+                    httpOnly: cookie.isHTTPOnly,
+                    expires: cookie.expiresDate
+                )
+            }
         )
         var archive = AuthStore.load(server: server) ?? AuthArchive()
         archive.accounts[uid] = AuthArchive.Account(credentials: next)
@@ -281,6 +365,7 @@ final class AuthManager: ObservableObject {
         credentials = next
         publish(state: AuthState(signedIn: true, user: next.user, expiresAt: next.expiresAt))
         publishCookies(self.cookies(for: next))
+        startRefreshTimer()
     }
 
     // MARK: - 刷新
@@ -372,7 +457,9 @@ final class AuthManager: ObservableObject {
 
     private func authenticate(path: String, body: [String: String]) async throws {
         AicLog.debug("login: POST \(path) server=\(server.absoluteString)")
-        let response = try await transport.request(server: server, path: path, method: "POST", body: body, headers: [:])
+        let response = try await transport.request(server: server, path: path, method: "POST",
+                                                  body: body.merging(InstallIdentity.clientParams) { _, new in new },
+                                                  headers: [:])
         AicLog.debug("login: response status=\(response.response.statusCode)")
         try acceptAuthentication(response)
     }
@@ -393,10 +480,12 @@ final class AuthManager: ObservableObject {
         pendingTempToken = nil
         publish(state: AuthState(signedIn: true, user: next.user, expiresAt: next.expiresAt))
         publishCookies(cookies(for: next))
+        startRefreshTimer()
     }
 
     /// 清本机登录态（凭据、cookie、状态）。
     private func clearLocal() {
+        stopRefreshTimer()
         if var archive = AuthStore.load(server: server), !archive.currentUID.isEmpty {
             archive.accounts.removeValue(forKey: archive.currentUID)
             archive.currentUID = ""
@@ -419,7 +508,27 @@ final class AuthManager: ObservableObject {
         cookieSink?(cookies)
     }
 
-    /// 凭据对应的 cookie（access + refresh）。
+    // MARK: - 主动刷新
+
+    /// 每 5 分钟看一眼：access 剩余不足 2 分钟就刷新（singleflight），刷新后 cookie 一起重发。
+    private func startRefreshTimer() {
+        refreshTimer?.cancel()
+        refreshTimer = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5 * 60 * 1_000_000_000)
+                guard let self, let current = self.credentials else { continue }
+                guard current.expiresAt <= Date().addingTimeInterval(120) else { continue }
+                _ = try? await self.refresh()
+            }
+        }
+    }
+
+    private func stopRefreshTimer() {
+        refreshTimer?.cancel()
+        refreshTimer = nil
+    }
+
+    /// 凭据对应的 cookie（access + refresh + 会话到期提示）。
     private func cookies(for credentials: AuthCredentials) -> [HTTPCookie] {
         guard let host = server.host else { return [] }
         let secure = server.scheme == "https"
@@ -431,7 +540,13 @@ final class AuthManager: ObservableObject {
             name: credentials.refreshCookieName, value: credentials.refreshToken,
             path: "/", domain: host, secure: secure, httpOnly: true, expires: nil
         )
-        return [access, refresh].compactMap { $0.httpCookie(host: host) }
+        // 网页端用非 HttpOnly 的 vb_expires 判断「有没有会话、是否已到期」（零请求短路）：
+        // 优先原样转发登录/刷新响应里的那条 cookie；冷启动的旧档案没有它，才按 access exp 构造。
+        let sessionExpires = credentials.sessionExpiryCookie ?? ParsedCookie(
+            name: "vb_expires", value: String(Int(credentials.expiresAt.timeIntervalSince1970)),
+            path: "/", domain: host, secure: secure, httpOnly: false, expires: credentials.expiresAt
+        )
+        return [access, refresh, sessionExpires].compactMap { $0.httpCookie(host: host) }
     }
 
     /// 从登录 / 刷新响应里取凭据：只认 HttpOnly 的 access + refresh cookie。
@@ -455,8 +570,8 @@ final class AuthManager: ObservableObject {
             throw AuthError.emptyCredentials
         }
         let payload = JWT.payload(access.value)
-        AicLog.debug("credentials: access claims type=\(payload?["type"] as? String ?? "nil") mod=\(payload?["mod"] as? String ?? "nil") uid=\((payload?["uid"] as? String) ?? (payload?["sub"] as? String) ?? "nil")")
-        guard payload?["type"] as? String == "access", payload?["mod"] as? String == "inherit" else {
+        AicLog.debug("credentials: access claims type=\(payload?["type"] as? String ?? "nil") uid=\((payload?["uid"] as? String) ?? (payload?["sub"] as? String) ?? "nil")")
+        guard payload?["type"] as? String == "access" else {
             AicLog.debug("credentials: access token claim mismatch")
             throw AuthError.invalidToken
         }
@@ -488,7 +603,8 @@ final class AuthManager: ObservableObject {
             accessCookieName: access.name,
             refreshCookieName: refresh.name,
             user: user,
-            expiresAt: expiresAt
+            expiresAt: expiresAt,
+            sessionExpiryCookie: cookies.first { $0.name == "vb_expires" }
         )
     }
 }
