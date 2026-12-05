@@ -15,9 +15,11 @@
 
 | 端 | 已落地 | 验证状态 | 主要缺口 |
 | --- | --- | --- | --- |
-| iOS | 原生登录 / 注册 / 验证码与第三方授权、Keychain 登录档案、Cookie 镜像、singleflight 刷新、WKWebView 工作区、首启协议、完整设置、退出登录、`aicHost` 认证桥；服务器身份统一按完整 origin 隔离，桥校验主框架与实际调用 origin | 2026-12-05 全量 Swift 类型检查、完整 Xcode Debug 模拟器构建、安装与启动通过；干净模拟器验证首启协议先于登录；17 项 origin / 档案隔离回归通过 | 登录 / 刷新 / 账户切换全流程与真机验收；文件、分享、剪贴板、通知、深链；TestFlight / App Store 发布收尾 |
-| Android | Kotlin 原生登录、Keystore 加密登录档案、认证管理器、WebView 工作区、`aicHost` 第一版 | **尚未经过 Gradle 构建验证**，不能视为可运行版本 | 先完成构建；再补协议同意、完整设置、验证码 / 第三方登录及阶段 6 能力 |
-| HarmonyOS | API 26 ArkTS 工程、首启协议、密码 / 验证码 / redirect 第三方登录、Asset Store 档案、Cookie 同步、singleflight 刷新、设置、ArkWeb 工作区与 `aicHost` | 2026-12-05 Debug / Release 未签名 HAP 均复验构建成功，偏好 9 项 node 测试通过；ArkTS 零错误、既有静态检查警告仍在；未做模拟器 / 真机验收 | 阶段 6 能力、signed.app、设备全流程与 AGC 发布 |
+| iOS | 原生登录 / 注册 / 验证码与第三方授权（含 Apple 原生 exchange + 服务端 nonce）、Keychain 登录档案、Cookie 镜像、singleflight 刷新、WKWebView 工作区、首启协议、完整设置、退出登录、`aicHost` 认证桥（认证 / 账户 / 设置 / pageStorage / 主题 / 语言）；服务器身份统一按完整 origin 隔离，桥校验主框架与实际调用 origin；**Watch 附属端**（`mobile/ios/IvecWatch`，watchOS 10+ 单 target） | 2026-12-05 全量 Swift 类型检查、完整 Xcode Debug 模拟器构建、安装与启动通过；干净模拟器验证首启协议先于登录；17 项 origin / 档案隔离回归、8 项 PageStorage 真实目录测试通过；新增 `test-preferences.sh`（75 项偏好 / 桥快照 / 双向事件断言）与 `test-watch.sh` 契约回归脚本 | 登录 / 刷新 / 账户切换全流程与真机验收；Watch 真机验收；文件、分享、剪贴板、通知、深链；TestFlight / App Store 发布收尾 |
+| Android | Kotlin 原生登录、Keystore 加密登录档案、认证管理器、WebView 工作区、`aicHost` 第一版；桥能力与登录来源声明（`client_*` / `login_client_*`）已对齐 vbase v1.8.9 | **尚未经过 Gradle 构建验证**，不能视为可运行版本 | 先完成构建；再补协议同意、完整设置、验证码 / 第三方登录及阶段 6 能力 |
+| HarmonyOS | API 26 ArkTS 工程、首启协议、密码 / 验证码 / redirect 第三方登录、**华为账号登录（Account Kit exchange + 服务端 nonce）**、Asset Store 档案、Cookie 同步、singleflight 刷新、设置、ArkWeb 工作区与 `aicHost`（含设备级主题 / 语言偏好）；新增手工签名安装脚本 `scripts/sign-install.sh` | 2026-12-05 Debug / Release 未签名 HAP 均复验构建成功，偏好 9 项 node 测试通过；ArkTS 零错误、既有静态检查警告仍在；未做模拟器 / 真机验收 | 阶段 6 能力、signed.app、设备全流程（含华为登录真机）与 AGC 发布 |
+
+iOS 的 Watch 附属端不是第四个端，也不独立登录：iPhone 持有登录态、Agent 列表与 realtime sessionID，Watch 启动对话时经 WatchConnectivity 取当前 access token 与已准备好的会话后直连平台 WebSocket（音频不经 iPhone 中转）；refresh token 永不下发，access token 只在 Watch 内存。端内事实见 [../../mobile/ios/README.md](../../mobile/ios/README.md)。
 
 iOS 登录态持久化已针对模拟器未签名导致 Keychain `-34018` 的根因完成修复：Debug 恢复 ad-hoc 签名，Debug / Release 共用 entitlements，Keychain 写失败显式报错。Keychain 档案键使用完整 origin，不再混用同主机不同端口。完整构建与首启冒烟不能替代登录全流程和设备验收。
 
@@ -102,17 +104,18 @@ iOS 登录态持久化已针对模拟器未签名导致 Keychain `-34018` 的根
 
 ### 登录来源声明
 
-密码登录、验证码登录、注册与第三方授权都要向 vbase 声明登录来源：
+密码登录、验证码登录、注册与 `POST /api/keys` 向 vbase 声明登录来源四件套；第三方 authorize（query）与 exchange（body）因 `client_type` 已被提供商配置占用，改用 `login_client_` 前缀的同名字段：
 
 | 字段 | 含义 | 三端取值 |
 |---|---|---|
 | `client_id` | 稳定来源标识，每安装实例唯一 | `ios:` / `harmony:` / `android:` + 本机持久化 UUID |
-| `device_name` | 展示名，设备列表显示 | 系统设备名 / 机型名 |
-| `device_type` | 客户端类型 | `ios` / `harmony` / `android` |
+| `client_name` | 展示名，设备列表显示 | 系统设备名 / 机型名（Android 拿不到机型时回退 `Android`） |
+| `client_type` | 客户端类型，只用于展示与统计 | 统一 `app` |
+| `client_os` | 客户端系统，只用于展示与统计 | iOS 取系统版本串；Android 取 `Android <系统版本>`；HarmonyOS 取 `osFullName`，拿不到回退 `HarmonyOS` |
 
-服务端按 (用户, client_id) 复用同一行会话凭据：同一台设备重复登录是「换代」（旧 token 失效），不同设备各占一行。**`client_id` 必须每安装实例唯一**：写成常量会让一台设备登录顶掉另一台（旧 access / refresh token 立即失效）。
+服务端按 (用户, client_id) 复用同一行会话凭据：同一台设备重复登录是「换代」（旧 token 失效），不同设备各占一行。**`client_id` 必须每安装实例唯一**：写成常量会让一台设备登录顶掉另一台（旧 access / refresh token 立即失效）。`client_id` 超 64 字节直接被拒；其余字段服务端不做枚举校验，超长按列宽截断。
 
-注意与 OAuth 的 `client_type` 区分：那是另一套取值（`web` / `app` / `embedded_web` / `miniapp`），移动端三方登录必须保持 `app`；登录来源的字段名是 `device_type`。
+三方登录的提供商 `client_type` 是另一套取值（`web` / `app` / `embedded_web` / `miniapp`），移动端必须保持 `app`；登录来源在三方接口上叫 `login_client_type`。
 
 ### 设置
 

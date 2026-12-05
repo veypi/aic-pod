@@ -5,7 +5,17 @@
 `desktop/package.json` 由 `make desktop-version` 从 `git describe` 自动同步。
 更早版本见 GitHub Releases。
 
-## 未发布
+## v0.11.3（2026-12-06）
+
+- **破坏性：会话制凭证退役，统一为 vbase 静态 / 派生设备凭证（2026-12-05）**：删除 `protocol/session_cred.go`（`s1.` CONNECT envelope）与 `libs/host/session_config.go`；Pod 只认 vbase 设备凭证 `<host_id>.<四段 credential>`，新增 `libs/host/identity.go`（第 4 段 `client_secret` 只在本地派生 K_tool / RTC 票据，绝不出设备；HTTP Bearer 用前 3 段 JWT）。CLI 子命令 `desktop-session` 更名 `desktop-host`，桌面端 `session-rpc.cjs` 更名 `host-rpc.cjs`；桌面端自有落盘目录改为 `~/.aic/desktop`（与 pod 的 config / state / log 同级）。移动端（Android / HarmonyOS / iOS）认证同步改造。**需升级到本版客户端；服务端需 aic v0.20.1（Session Host 已退役）。**
+
+- **iOS Apple 登录与 Watch 附属端（2026-12-05）**：Apple 原生登录走 `POST /api/auth/thirdparty/nonce` + exchange，并用 `login_client_*` 声明登录来源；新增 `mobile/ios/IvecWatch`（watchOS 10+ 单 target）：Agent 轮盘与实时语音——iPhone 持有登录态、Agent 列表与 realtime sessionID，Watch 经 WatchConnectivity 取当前 access token 与已准备好的会话后直连平台 WebSocket（音频不经 iPhone 中转；refresh token 永不下发，access token 只在 Watch 内存）；新增 `Shared/WatchContract.swift` 与 `scripts/test-watch.sh`；设备偏好（主题 / 语言）统一走 `PreferenceStore`。
+
+- **HarmonyOS 华为账号登录与设备偏好（2026-12-05）**：新增 `HuaweiSignIn`（Account Kit）——`POST /api/auth/thirdparty/nonce` 取一次性 nonce → SDK 返回 idToken → exchange（`provider=huawei`、`client_type=app`）；设备级主题 / 语言偏好落地；新增手工签名安装脚本 `mobile/harmonyos/scripts/sign-install.sh`。
+
+- **Android 桥能力与登录来源对齐（2026-12-05）**：`AuthManager` / `AuthModels` / `CredentialStore` 对齐 vbase v1.8.9 的登录来源四件套（`client_id` 每安装实例唯一，持久化在偏好文件）与设备凭证接入。**仍未经过 Gradle 构建验证。**
+
+- **client-bridge 共享文案补 Watch 与华为账号字符串（2026-12-05）**：`client-bridge/l10n.json` 与三端文案源同步。
 
 - **Desktop / iOS / HarmonyOS 设备级主题与界面语言**：三端原生设置与 Web 设置、主题/语言快捷入口读写同一份壳偏好，支持主题 `auto/light/dark` 与语言 `system/zh-CN/en-US`，实际变化后双向同步。`window.aicHost` 在文档开始注入 `preferences` 快照，开放四个 get/set 方法和 changed 事件；非法值拒绝、同值 no-op、写入失败不假成功，切服切账号保留。Desktop 使用原子 JSON 存储与 `nativeTheme`，原生登录/设置同步语言；iOS 统一 PreferenceStore；HarmonyOS 使用 `javaScriptOnDocumentStart`，注入仅匹配受信任平台 origin。**需使用新客户端构建；未做三端真机/实机验收。**
 

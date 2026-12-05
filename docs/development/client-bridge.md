@@ -277,33 +277,32 @@ credential_ver             最近一次合规 caps 的代次展示缓存，沿�
 - 不新增 `current_user_id`，不把 `owner_id` 改成“当前登录用户”。
 - 不用 `device_uuid` 替代 `host.id`，也不在 subject 中增加 UUID 段。
 
-### 5.2 统一 protocol secret 解析
+### 5.2 protocol secret 解析
 
-把现有只认静态设备密钥的 `DeviceKeySecret` 收敛为按 Host 认证模式分派的内部解析器：
+签名根只有一种来源：设备凭证第 4 段 `client_secret`（vbase AEAD 加密存储）。服务端统一入口：
 
 ```go
 HostProtocolSecret(ctx, hostID) -> (secret, credentialVer, error)
 ```
 
-- `device_key`：继续通过 `device_key_id → vbase auth_keys.client_secret` 读取。
-- `session`：读取并解密 Host 自己的 session secret，返回 session 代次。
-- 字段缺失、模式不明、代次无效均 fail closed，不能因为没有 `device_key_id` 就跳过校验。
+- 通过 `device_key_id → vbase auth_keys.client_secret` 读取，代次取 `auth_keys.version`。
+- 会话制 secret（`session_secret_encrypted` / `session_credential_ver`）已随 Session Host 退役删除，不再有模式分派。
+- 字段缺失、凭证行已删、代次无效均 fail closed，不能因为没有 `device_key_id` 就跳过校验。
 
-以下调用点统一改用该解析器：
+以下调用点统一走该入口：
 
 - `libs/host/request.go` 的 K_tool 获取与缓存；
 - `api/hosts/direct_ticket.go` 的 RTC 票据签发；
 - 其他需要 Host 签名根的内部调用。
 
-K_tool 的 HKDF 公式不变，RTC 票据格式不变，变化只在秘密来源。
+K_tool 的 HKDF 公式不变，RTC 票据格式不变。
 
 ### 5.3 caps、presence 与代次守卫
 
-`Registry.credentialMatches` 改成显式按模式判断：
+`Registry.credentialMatches` 只按设备凭证判断：
 
-- `device_key`：事实源仍是 vbase `auth_keys.version`。
-- `session`：事实源是 `session_credential_ver`。
-- 不再保留“Host 没绑设备密钥就返回 true”的兜底。
+- 事实源是 vbase `auth_keys.version`（`hosts.credential_ver` 只是展示缓存，守卫不读）。
+- 不再保留“Host 没绑设备密钥就返回 true”的兜底：host 未绑凭证或凭证行已删除时不由守卫阻断，交给认证期 `deviceKeyCheck` fail closed。
 
 NATS JWT 的 allow subject、caps、presence、RTC 出向 subject 全部继续使用：
 
@@ -313,23 +312,9 @@ u.{uid}.h.{host.id}.{credential_ver}....
 
 这里永远只有 36 位完整 `host.id`，没有 `device_uuid`，也没有 `_host` 的 4 位短引用。
 
-### 5.4 Pod 配置拆分
+### 5.4 Pod 连接配置
 
-当前 `Options.Key` 同时承担 Host 身份、NATS 鉴权和 HKDF 根，不适合 session 模式。拆成明确的连接配置：
-
-```text
-静态模式：
-  DeviceCredential  现有复合凭证
-
-会话模式：
-  HostID
-  UID
-  CredentialVer
-  ProtocolSecret
-  AccessTokenProvider
-```
-
-两种模式在初始化后都得到相同的 `hostID / uid / credVer / kTool / HTTP Bearer provider`。
+Pod 只认一种凭证：vbase 设备凭证 `<host_id>.<四段 credential>`（`libs/host/identity.go`）。第 4 段 `client_secret` 只在本地派生 K_tool / RTC 票据，绝不出设备；HTTP Bearer 用前 3 段 JWT。会话制那套字段（`HostID / UID / CredentialVer / ProtocolSecret / AccessTokenProvider`）已随 `libs/host/session_config.go` 删除。
 
 账户切换时必须重建 `uid`、`hostID`、NATS inbox、RTC、会话级 grant、后台任务和 HTTP Bearer provider，不能在旧连接上只换 token。
 
@@ -704,7 +689,7 @@ aic-pod/client-bridge/l10n.json
 - 本地 Pod 管理与 App 桥分层。
 - 登出和账户切换完整停止并重建 Pod。
 
-实施落点：`desktop/settings-ui/login.html` + `login-preload.js` 提供独立原生登录；`native-auth.cjs` / `native-app.cjs` 统一认证、ensure 与生命周期，`auth-store.cjs` 用 Electron `safeStorage` 按“服务器 + 账户”加密保存 token 和 Host 档案。Cookie 由主进程镜像到 `defaultSession` 并落盘，刷新 singleflight；公开 `auth_state` 不含 token。`aic-backend desktop-session` 使用 stdin/stdout 私有 JSON RPC：`session_bootstrap` 只下发稳定 Host 档案，`access_token` 在每次 NATS 连接/重连与 HTTP 请求时动态取回原始 Web access token。stdout 仅限协议帧，日志只走 stderr/文件，不监听本地端口，秘密不进 argv/env/config.yaml。
+实施落点：`desktop/settings-ui/login.html` + `login-preload.js` 提供独立原生登录；`native-auth.cjs` / `native-app.cjs` 统一认证、ensure 与生命周期，`auth-store.cjs` 用 Electron `safeStorage` 按“服务器 + 账户”加密保存 token 和 Host 档案。Cookie 由主进程镜像到 `defaultSession` 并落盘，刷新 singleflight；公开 `auth_state` 不含 token。`aic-backend desktop-host`（v0.11.3 由 `desktop-session` 更名）使用 stdin/stdout 私有 JSON RPC：`session_bootstrap` 只下发稳定 Host 档案，`access_token` 在每次 NATS 连接/重连与 HTTP 请求时动态取回原始 Web access token。stdout 仅限协议帧，日志只走 stderr/文件，不监听本地端口，秘密不进 argv/env/config.yaml。
 
 `remote-preload.js` 同时暴露统一 `aicHost`（当前 auth/settings/external/pageStorage，其余能力 false）与 Desktop 固定管理方法；普通网页不再获得任意 `local:api` 转发或 bind/unbind。Hosts 页在原生 Session 下隐藏手工绑定面板。登出、切换账户和切换服务器完整停止 Pod，并销毁平台 SharedWorker 与桌宠；切回账户复用其 Host 档案。共享文案源已落到 `client-bridge/l10n.json` 并纳入打包检查。
 
