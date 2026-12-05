@@ -8,6 +8,7 @@ import { openExternal } from '../shared/System';
 export struct ConsentView {
   auth?: AuthManager;
   l10n?: L10n;
+  @Prop language: string = 'system';
   server: string = '';
   onAgree: () => void = (): void => {};
 
@@ -21,7 +22,7 @@ export struct ConsentView {
   }
 
   private t(key: string): string {
-    return this.l10n?.t(key) ?? key;
+    return this.l10n?.t(key, '', this.language) ?? key;
   }
 
   private async load(): Promise<void> {
@@ -46,63 +47,72 @@ export struct ConsentView {
       Column()
         .width('100%')
         .height('100%')
-        .backgroundColor('#66000000')
-      Column({ space: 14 }) {
-        Text(this.t('consent.title').replace(/%@/g, 'ivec.ai'))
-          .fontSize(20)
-          .fontWeight(FontWeight.Medium)
-          .fontColor('#242422')
-        Text(this.t('consent.body'))
-          .fontSize(13)
-          .lineHeight(21)
-          .fontColor('#666664')
-        Row({ space: 16 }) {
-          if (this.config.termsURL.length > 0) {
-            Button(this.t('login.terms'))
-              .backgroundColor(Color.Transparent)
-              .fontColor('#176B57')
-              .fontSize(13)
-              .padding(0)
-              .onClick((): void => {
-                openExternal(this.context, sitePath(this.server, this.config.termsURL))
-                  .catch((error: Error): void => {
-                    this.notice = error.message;
-                  });
-              })
+        .backgroundColor($r('app.color.scrim'))
+        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+      Column() {
+        Column({ space: 10 }) {
+          Text(this.t('consent.title').replace(/%@/g, 'ivec.ai'))
+            .fontSize(17)
+            .fontWeight(600)
+            .fontColor($r('app.color.text_primary'))
+          Text(this.t('consent.body'))
+            .fontSize(13)
+            .lineHeight(21)
+            .fontColor($r('app.color.text_secondary'))
+          Row({ space: 14 }) {
+            if (this.config.termsURL.length > 0) {
+              Text(this.t('login.terms'))
+                .fontSize(13)
+                .fontColor($r('app.color.text_primary'))
+                .decoration({ type: TextDecorationType.Underline, color: $r('app.color.text_primary') })
+                .onClick((): void => {
+                  openExternal(this.context, sitePath(this.server, this.config.termsURL))
+                    .catch((error: Error): void => {
+                      this.notice = error.message;
+                    });
+                })
+            }
+            if (this.config.privacyURL.length > 0) {
+              Text(this.t('login.privacy'))
+                .fontSize(13)
+                .fontColor($r('app.color.text_primary'))
+                .decoration({ type: TextDecorationType.Underline, color: $r('app.color.text_primary') })
+                .onClick((): void => {
+                  openExternal(this.context, sitePath(this.server, this.config.privacyURL))
+                    .catch((error: Error): void => {
+                      this.notice = error.message;
+                    });
+                })
+            }
           }
-          if (this.config.privacyURL.length > 0) {
-            Button(this.t('login.privacy'))
-              .backgroundColor(Color.Transparent)
-              .fontColor('#176B57')
-              .fontSize(13)
-              .padding(0)
-              .onClick((): void => {
-                openExternal(this.context, sitePath(this.server, this.config.privacyURL))
-                  .catch((error: Error): void => {
-                    this.notice = error.message;
-                  });
-              })
+          .width('100%')
+
+          if (this.notice.length > 0) {
+            Text(this.notice)
+              .width('100%')
+              .fontSize(11)
+              .fontColor($r('app.color.text_secondary'))
           }
         }
         .width('100%')
+        .padding({ left: 18, right: 18, top: 20, bottom: 16 })
 
-        if (this.notice.length > 0) {
-          Text(this.notice)
-            .width('100%')
-            .fontSize(12)
-            .fontColor('#8A5A00')
-        }
         Button(this.t('consent.agree'))
           .width('100%')
           .height(46)
-          .fontColor('#FFFFFF')
-          .backgroundColor('#176B57')
+          .borderRadius(0)
+          .fontSize(15)
+          .fontWeight(600)
+          .fontColor($r('app.color.on_ink'))
+          .backgroundColor($r('app.color.ink'))
           .enabled(!this.loading)
           .onClick(this.onAgree)
         Button(this.t('consent.decline'))
           .width('100%')
           .height(40)
-          .fontColor('#666664')
+          .borderRadius(0)
+          .fontSize(14)
+          .fontColor($r('app.color.text_secondary'))
           .backgroundColor(Color.Transparent)
           .onClick((): void => {
             this.notice = this.t('consent.decline_notice').replace(/%@/g, 'ivec.ai');
@@ -110,10 +120,10 @@ export struct ConsentView {
       }
       .width('88%')
       .constraintSize({ maxWidth: 440 })
-      .padding(22)
-      .borderRadius(18)
-      .backgroundColor('#FFFFFF')
-      .shadow({ radius: 24, color: '#33000000', offsetY: 8 })
+      .borderRadius(16)
+      .clip(true)
+      .backgroundColor($r('app.color.surface'))
+      .shadow({ radius: 18, color: '#40000000', offsetY: 8 })
     }
     .width('100%')
     .height('100%')

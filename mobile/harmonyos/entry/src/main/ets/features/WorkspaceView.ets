@@ -3,15 +3,23 @@ import { webview } from '@kit.ArkWeb';
 import { AicHostBridge, HostEventBus } from '../bridge/AicHostBridge';
 import { AuthManager } from '../shared/AuthManager';
 import { sameOrigin, sitePath, WORKSPACE_PATH } from '../shared/Models';
+import { ShellPreferences, PreferencesHost } from '../shared/Preferences';
 import { openExternal } from '../shared/System';
+import { L10n } from '../shared/L10n';
 
 @Component
 export struct WorkspaceView {
   auth?: AuthManager;
   server: string = '';
+  l10n?: L10n;
+  @Prop theme: string = 'auto';
+  @Prop locale: string = 'system';
   onOpenSettings: () => void = (): void => {};
   onOpenLogin: () => void = (): void => {};
   onPageError: (message: string) => void = (_message: string): void => {};
+  onPreference: (kind: string, value: string) => Promise<string> = async (_kind: string, _value: string): Promise<string> => {
+    throw new Error('原生偏好设置不可用。');
+  };
 
   private controller: webview.WebviewController = new webview.WebviewController();
   private bridge: AicHostBridge = new AicHostBridge(this.controller);
@@ -19,10 +27,16 @@ export struct WorkspaceView {
   @State private loaded: boolean = false;
   @State private loadError: string = '';
 
+  private t(key: string): string {
+    return this.l10n?.t(key, '', this.locale) ?? key;
+  }
+
   aboutToAppear(): void {
-    if (this.auth !== undefined) {
-      this.bridge.configure(this.auth, this.server);
-    }
+    const host: PreferencesHost = {
+      preferences: (): ShellPreferences => ({ theme: this.theme, locale: this.locale }),
+      setPreference: (kind: string, value: string): Promise<string> => this.onPreference(kind, value)
+    };
+    this.bridge.configure(this.auth ?? null, this.server, host);
     this.bridge.onOpenSettings = this.onOpenSettings;
     this.bridge.onOpenLogin = this.onOpenLogin;
     this.bridge.onPageError = this.onPageError;
@@ -30,10 +44,15 @@ export struct WorkspaceView {
       this.controller.runJavaScript(`window.__aicHostEmit(${JSON.stringify(event)}, ${payload})`)
         .catch((): void => {});
     };
+    HostEventBus.applyPreferences = (preferences: string): void => {
+      this.controller.runJavaScript(`window.__aicHostApplyPreferences(${preferences})`)
+        .catch((): void => {});
+    };
   }
 
   aboutToDisappear(): void {
     HostEventBus.emit = (_event: string, _payload: string): void => {};
+    HostEventBus.applyPreferences = (_preferences: string): void => {};
     try {
       this.controller.deleteJavaScriptRegister('aicHostNative');
     } catch (_) {
@@ -49,11 +68,14 @@ export struct WorkspaceView {
         .javaScriptAccess(true)
         .domStorageAccess(true)
         .fileAccess(false)
+        // 文档开始就注入：网页首帧读到的是设备当前偏好快照，不依赖页面加载完成后的补注。
+        // 文档开始注入只匹配当前受信任平台 origin；其它页面不获得 aicHost。
+        .javaScriptOnDocumentStart([{ script: this.bridge.script(), scriptRules: [sitePath(this.server, '*')] }])
         .javaScriptProxy({
           object: this.bridge,
           name: 'aicHostNative',
-          methodList: [],
-          asyncMethodList: ['post'],
+          methodList: ['post'],
+          asyncMethodList: [],
           controller: this.controller,
           permission: this.bridge.permission(this.server)
         })
@@ -91,31 +113,39 @@ export struct WorkspaceView {
         })
         .width('100%')
         .height('100%')
+        // 网页首帧绘制前不露白：底色与平台 --bg-color 一致。
+        .backgroundColor($r('app.color.brand_bg'))
 
       if (!this.loaded) {
         Column({ space: 12 }) {
           LoadingProgress()
             .width(36)
             .height(36)
-          Text('正在加载工作区…')
+            .color($r('app.color.ink'))
+          Text(this.t('workspace.loading'))
             .fontSize(14)
-            .fontColor('#666664')
+            .fontColor($r('app.color.text_secondary'))
         }
         .width('100%')
         .height('100%')
         .justifyContent(FlexAlign.Center)
-        .backgroundColor('#F7F7F5')
+        .backgroundColor($r('app.color.brand_bg'))
       }
       if (this.loadError.length > 0) {
         Column({ space: 16 }) {
-          Text('工作区加载失败')
+          Text(this.t('workspace.load_failed'))
             .fontSize(20)
-            .fontWeight(FontWeight.Medium)
+            .fontWeight(600)
+            .fontColor($r('app.color.text_primary'))
           Text(this.loadError)
             .fontSize(13)
-            .fontColor('#666664')
+            .fontColor($r('app.color.text_secondary'))
             .textAlign(TextAlign.Center)
-          Button('重试')
+          Button(this.t('common.retry'))
+            .height(44)
+            .borderRadius(10)
+            .fontColor($r('app.color.on_ink'))
+            .backgroundColor($r('app.color.ink'))
             .onClick((): void => {
               this.loadError = '';
               this.loaded = false;
@@ -126,10 +156,11 @@ export struct WorkspaceView {
         .width('100%')
         .height('100%')
         .justifyContent(FlexAlign.Center)
-        .backgroundColor('#F7F7F5')
+        .backgroundColor($r('app.color.brand_bg'))
       }
     }
     .width('100%')
     .height('100%')
+    .backgroundColor($r('app.color.brand_bg'))
   }
 }

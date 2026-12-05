@@ -1,10 +1,13 @@
 import { webview } from '@kit.ArkWeb';
 import { sameOrigin } from '../shared/Models';
+import { L10n } from '../shared/L10n';
 
 @Component
 export struct OAuthView {
   url: string = '';
   server: string = '';
+  l10n?: L10n;
+  @Prop language: string = 'system';
   onCookies: (cookies: string) => void = (_cookies: string): void => {};
   onError: (message: string) => void = (_message: string): void => {};
   onCancel: () => void = (): void => {};
@@ -12,17 +15,22 @@ export struct OAuthView {
   private controller: webview.WebviewController = new webview.WebviewController();
   private finished: boolean = false;
 
+  private t(key: string): string {
+    return this.l10n?.t(key, '', this.language) ?? key;
+  }
+
   build() {
     Column() {
       Row() {
-        Button('取消')
+        Button(this.t('settings.cancel'))
           .backgroundColor(Color.Transparent)
-          .fontColor('#333331')
+          .fontColor($r('app.color.ink'))
           .onClick(this.onCancel)
         Blank()
-        Text('第三方授权')
+        Text(this.t('oauth.title'))
           .fontSize(17)
-          .fontWeight(FontWeight.Medium)
+          .fontWeight(600)
+          .fontColor($r('app.color.text_primary'))
         Blank()
         Text('        ')
       }
@@ -58,6 +66,6 @@ export struct OAuthView {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#F7F7F5')
+    .backgroundColor($r('app.color.brand_bg'))
   }
 }

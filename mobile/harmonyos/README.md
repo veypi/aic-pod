@@ -12,24 +12,27 @@ ivec ai 的 HarmonyOS 原生壳。工作区复用平台 Web，原生层负责首
 | 工程模型 | Stage + ArkTS / ArkUI / ArkWeb |
 | compile / compatible / target SDK | `26.0.0` |
 | 默认工作区 | `https://ivec-ai.com/u` |
-| 凭据存储 | Asset Store，按服务器 + uid 分档案 |
-| 非秘密偏好 | Preferences（服务器、主题、语言、协议同意时间、当前 uid） |
+| 凭据存储 | Asset Store，按服务器 + uid 分档案；每档拆元数据 / access / refresh 三条（单条 SECRET 上限 1024 字节，整份 JSON 会超限） |
+| 非秘密偏好 | Preferences（服务器、主题、语言、协议同意时间）；主题取 `auto` / `light` / `dark`，语言取 `system` / `zh-CN` / `en-US` |
 
 ## 已实现
 
 - 首启用户协议 / 隐私政策；登录页再次确认协议。
 - 密码登录、邮箱 / 短信验证码登录、按后端注册要求收集邮箱 / 手机验证码。
 - 后端配置的 `redirect` 第三方授权；授权回到平台 origin 后由原生层接管 Cookie。
+- 华为账号原生登录（Account Kit，`exchange` 流程）：nonce → 系统授权页拿 ID Token → 服务端验签；未绑定身份进入绑定态，随后的登录 / 注册自动携带 `temp_token` 完成绑定，可取消。用户取消授权静默处理；错误经 `error.<业务码>` 键双语（原生码 1001502xxx 与本地 9000x），未收录的码显示通用文案 + 原始码。第三方按钮使用本地品牌图标（`media/provider_*`），单色图标随前景色反白。
 - access / refresh token 仅由原生认证管理器持有；只接受 `type=access`、`mod=inherit` 的动态 Web token，校验 refresh 与 access 的 uid 一致。
 - Asset Store 持久化、冷启动恢复、刷新 singleflight、刷新后 ArkWeb Cookie 镜像。
 - 登出、注销、切服清理当前会话；按认证代次取消过期的登录 / 刷新响应，防止旧请求跨服务器或跨账户写回。
 - 设置：服务器、主题、语言、当前账户、登出、隐私与关于。
+- 设备级偏好（主题 / 语言）：壳是唯一事实源，原生设置页与网页设置完全等价、双向同步；`window.aicHost.preferences` 快照随文档开始注入，首帧即可读到当前值。
 - 工作区 ArkWeb 容器、主框架加载错误与重试、站外链接交系统浏览器。
-- 统一 `window.aicHost`，`platform = harmonyos`；方法：`app_info`、`auth_state`、`auth_refresh`、`auth_sign_out`、`auth_open_login`、`account_delete`、`settings_open`、`page_error`；事件：`auth.changed`、`server.changed`。
+- 统一 `window.aicHost`，`platform = harmonyos`；方法：`app_info`、`auth_state`、`auth_refresh`、`auth_sign_out`、`auth_open_login`、`account_delete`、`settings_open`、`theme_get`、`theme_set`、`locale_get`、`locale_set`、`page_error`；事件：`auth.changed`、`server.changed`、`theme.changed`、`locale.changed`。
 - 桥同时使用 JavaScriptProxy URL 白名单和实际调用 frame origin 校验；token 不通过桥暴露。
 - 共享文案来自 `client-bridge/l10n.json`，品牌资源来自现有移动端资产，不维护第二份文案表。
+- 原生页面视觉与 iOS 端一致：色板集中在 `resources/base/element/color.json` 与 `resources/dark/element/color.json`（数值对齐 iOS `Theme.swift`，无壳内第二份配色）；深色随 `setColorMode` 走 dark 资源目录自动切换。
 
-文件、分享、剪贴板、通知、`external_open`、深链及主题 / 语言桥能力仍声明为 `false`。主题和语言已在原生壳设置中生效，但阶段 6 的 `theme_*` / `locale_*` 网页桥方法尚未开放。Apple 原生 `exchange` 授权不属于 HarmonyOS 第一版，只展示可处理的 `redirect` 提供商。
+文件、分享、剪贴板、通知、`external_open`、深链桥能力仍声明为 `false`。主题和语言已在原生壳设置中生效，阶段 6 的 `theme_*` / `locale_*` 网页桥方法已开放。第三方登录展示 `redirect` 提供商与华为（`exchange`）；其余 `exchange` 提供商（如 Apple）不属于 HarmonyOS 第一版。
 
 ## 目录
 
@@ -46,9 +49,11 @@ mobile/harmonyos/
 │       ├── ets/shared/             # HTTP、认证、Asset Store、Cookie、偏好、文案
 │       ├── ets/bridge/             # window.aicHost 与来源校验
 │       └── resources/              # 共享文案和品牌资源
+├── tests/                          # 偏好纯逻辑与注入脚本的 node 测试
 └── scripts/
     ├── sync-shared.sh              # 同步统一文案与品牌资产
-    └── build.sh                    # 使用 DevEco 随包 Node / JBR / hvigor 构建
+    ├── build.sh                    # 使用 DevEco 随包 Node / JBR / hvigor 构建
+    └── test.sh                     # 跑 tests/ 下的 node 测试
 ```
 
 ## 构建
@@ -76,6 +81,34 @@ entry/build/default/outputs/default/entry-default-unsigned.hap
 
 本次验证结果：Debug、Release 均 `BUILD SUCCESSFUL`。这只证明源码、资源和 HAP 打包通过，不代表登录、Cookie、ArkWeb 桥或生命周期已通过设备验收。
 
+## 测试
+
+偏好规则与注入脚本是纯逻辑，用 node 直接跑仓库里的真实源码（`tests/` 把 `.ets` 复制成 `.ts` 后用 node 的类型擦除加载）：
+
+```bash
+cd mobile/harmonyos
+bash scripts/test.sh
+```
+
+覆盖：存储值归一（旧的 `system` 主题 → `auto`）、非法值拒绝、同值 no-op、注入脚本的偏好快照与能力位、`aicHost.call` 路由、快照推送与事件订阅。
+
+ArkTS 侧无法用 node 覆盖的部分靠模拟器 / 真机验收（见下）。
+
+## 设备偏好与网页的同步
+
+- 壳是唯一事实源：`theme_get` / `locale_get` 直接读原生当前值，`theme_set` / `locale_set` 由原生落库、刷新原生界面并广播 `theme.changed` / `locale.changed`（`{value}`）。
+- 值域是白名单：主题 `auto` / `light` / `dark`，语言 `system` / `zh-CN` / `en-US`；非法值报错，同值不写盘不广播，落库失败不假装成功。
+- 快照注入用 `javaScriptOnDocumentStart`（SDK API 11+）：脚本在网页自身脚本之前执行，`window.aicHost.preferences` 在首帧就可读；`onPageBegin` / `onPageEnd` 的运行时补注保留作为兜底。
+
+## 华为账号登录配置
+
+链路：`POST /vb/api/auth/thirdparty/nonce` 取一次性 nonce → Account Kit 系统授权页（`scopes=['openid']`、`permissions=['idtoken']`、PS256）→ `POST /vb/api/auth/thirdparty/exchange` 服务端验签（发行方 `https://accounts.huawei.com`，JWKS `https://oauth-login.cloud.huawei.com/oauth2/v3/certs`，接受 RS256/PS256）。只要 openid + idtoken，不申请手机号 / 一键登录（企业开发者权限），不换授权码、无 Client Secret。
+
+需要两处配置一致：
+
+1. **AGC**：开放能力管理里勾选「华为账号」（一键登录子能力不需要）。应用 Client ID（AGC「常规 > 应用 > OAuth 2.0客户端ID（凭据）」）**必须显式配置**在 `entry/src/main/module.json5` 的 module 级 `metadata: [{name: "client_id", value: "<应用 Client ID>"}]`——实测即使 Client ID 与 APP ID 相同，不配也会报 1001502003（参数无效）。当前已配置为 `6917620993145745936`。同时确认 SHA256 签名指纹与测试包签名一致。
+2. **服务端**：身份源管理里启用内置 `huawei`（`client_type=app`）模板，Client ID 填同一个 AGC 应用 Client ID，无需 Client Secret。模板随 vbase 启动自动落库，需重启后端生效。
+
 ## 签名与上架
 
 签名私钥、证书、Profile 和口令一律不入库。本机材料位于仓库根 `signing/harmonyos/`（已被 gitignore）：
@@ -97,8 +130,8 @@ bash mobile/scripts/sign-fingerprints.sh
 
 ## 待验收 / 待做
 
-1. 模拟器或真机验证首启协议、密码 / 验证码 / 第三方登录、刷新、强杀恢复、登出、注销与切服。
+1. 模拟器或真机验证首启协议、密码 / 验证码 / 第三方登录（含华为账号的新用户绑定与取消绑定）、刷新、强杀恢复、登出、注销与切服。
 2. 验证 A → B → A 不串 Cookie / 凭据，站外页面与 iframe 无桥能力。
 3. 验证横竖屏、深色、动态字体、断网恢复和前后台切换。
 4. 配置本机签名并生成 signed.app，完成 AGC 发布检查。
-5. 跟随三端阶段 6 接文件、分享、剪贴板、外部链接、通知、深链与主题 / 语言桥。
+5. 跟随三端阶段 6 接文件、分享、剪贴板、外部链接、通知与深链。

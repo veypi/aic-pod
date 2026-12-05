@@ -11,6 +11,13 @@
     "deliveryWithInstall": true,
     "installationFree": false,
     "pages": "$profile:main_pages",
+    // 华为账号登录（Account Kit）认 AGC「常规 > 应用 > OAuth 2.0客户端ID（凭据）」的 Client ID。
+    // 实测：即使 Client ID 与 APP ID 相同，不显式配置也会报 1001502003（参数无效），所以始终配置。
+    // value 直接写数字（不能用 $string 引用，也不能填项目 Client ID）。
+    // 服务端身份源 huawei/app 的 Client ID 必须是同一个值，否则 ID Token 受众对不上。
+    "metadata": [
+      { "name": "client_id", "value": "6917620993145745936" }
+    ],
     "abilities": [
       {
         "name": "EntryAbility",

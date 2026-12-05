@@ -5,6 +5,7 @@ import { ApiClient, ApiResponse } from './ApiClient';
 import { AuthStore } from './AuthStore';
 import { cookieHeaderCookies, jwtExpiresAt, jwtPayload, jwtType, jwtUID, responseCookies } from './Cookies';
 import { AuthError } from './Errors';
+import { HuaweiSignInClient } from './HuaweiSignIn';
 import {
   AuthConfig,
   AuthCredentials,
@@ -27,10 +28,14 @@ export class AuthManager {
   private credentials: AuthCredentials | null = null;
   private refreshFlight: Promise<AuthState> | null = null;
   private generation: number = 0;
+  // 第三方身份已验证但尚未绑定：暂存 temp_token，随后的登录/注册携带它完成绑定。
+  private pendingTempToken: string = '';
   private readonly store: AuthStore;
   private readonly api: ApiClient = new ApiClient();
+  private readonly context: common.UIAbilityContext;
 
   constructor(context: common.UIAbilityContext, server: string) {
+    this.context = context;
     this.store = new AuthStore(context);
     this.server = server;
   }
@@ -122,7 +127,9 @@ export class AuthManager {
       for (const item of items) {
         const code = String(item['code'] ?? '');
         const flow = String(item['flow'] ?? '');
-        if (code.length === 0 || flow !== 'redirect') {
+        // redirect 走内置授权页；exchange 目前只放行华为（Account Kit 原生换票）。
+        const nativeExchange = flow === 'exchange' && code === 'huawei';
+        if (code.length === 0 || (flow !== 'redirect' && !nativeExchange)) {
           continue;
         }
         providers.push({
@@ -231,12 +238,59 @@ export class AuthManager {
   }
 
   private async authenticate(path: string, body: Record<string, string>): Promise<void> {
+    if (this.pendingTempToken.length > 0 && body['temp_token'] === undefined) {
+      body['temp_token'] = this.pendingTempToken;
+    }
     const generation = this.generation;
     const server = this.server;
     const response = await this.api.post(server, path, body);
     this.assertCurrent(generation, server);
     const next = this.credentialsFromResponse(response);
     await this.accept(next, generation, server);
+    this.pendingTempToken = '';
+  }
+
+  // 原生华为账号登录（Account Kit，exchange 流程）。
+  // 返回 true 表示华为身份已验证、但还需登录或注册来绑定（pendingTempToken 已暂存）。
+  async signInWithHuawei(): Promise<boolean> {
+    this.pendingTempToken = '';
+    const nonceResponse = await this.api.post(this.server, '/vb/api/auth/thirdparty/nonce', {
+      'provider': 'huawei',
+      'client_type': 'app'
+    });
+    const noncePayload = JSON.parse(nonceResponse.body) as Record<string, Object>;
+    const nonce = String(noncePayload['nonce'] ?? '');
+    if (nonce.length === 0) {
+      throw new AuthError('', 90005);
+    }
+    const idToken = await HuaweiSignInClient.signIn(this.context, nonce);
+    const generation = this.generation;
+    const server = this.server;
+    const response = await this.api.post(server, '/vb/api/auth/thirdparty/exchange', {
+      'provider': 'huawei',
+      'client_type': 'app',
+      'credential': idToken,
+      'nonce': nonce,
+      'redirect': WORKSPACE_PATH
+    });
+    this.assertCurrent(generation, server);
+    const payload = JSON.parse(response.body) as Record<string, Object>;
+    if (payload['need_bind'] === true) {
+      const tempToken = String(payload['temp_token'] ?? '');
+      if (tempToken.length === 0) {
+        throw new AuthError('', 90006);
+      }
+      this.pendingTempToken = tempToken;
+      return true;
+    }
+    const next = this.credentialsFromResponse(response);
+    await this.accept(next, generation, server);
+    return false;
+  }
+
+  // 取消首次第三方登录的绑定流程，避免后续普通登录误消费暂存票据。
+  cancelThirdPartyBinding(): void {
+    this.pendingTempToken = '';
   }
 
   private async performRefresh(current: AuthCredentials): Promise<AuthState> {

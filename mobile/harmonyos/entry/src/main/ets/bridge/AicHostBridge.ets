@@ -2,8 +2,17 @@ import { webview } from '@kit.ArkWeb';
 import { AuthManager } from '../shared/AuthManager';
 import { AuthError } from '../shared/Errors';
 import { AuthState, sameOrigin } from '../shared/Models';
+import {
+  PreferencesHost,
+  ShellPreferences,
+  defaultPreferences,
+  requireLocale,
+  requireTheme
+} from '../shared/Preferences';
+import { bridgeScript } from './BridgeScript';
 
 interface BridgeRequest {
+  id: string;
   method: string;
   params: Record<string, Object>;
 }
@@ -25,12 +34,14 @@ interface JavaScriptProxyPermission {
 
 export class HostEventBus {
   static emit: (event: string, payload: string) => void = (_event: string, _payload: string): void => {};
+  static applyPreferences: (preferences: string) => void = (_preferences: string): void => {};
 }
 
 export class AicHostBridge {
   private controller: webview.WebviewController;
   private auth: AuthManager | null = null;
   private server: string = '';
+  private preferences: PreferencesHost | null = null;
   onOpenSettings: () => void = (): void => {};
   onOpenLogin: () => void = (): void => {};
   onPageError: (message: string) => void = (_message: string): void => {};
@@ -39,9 +50,18 @@ export class AicHostBridge {
     this.controller = controller;
   }
 
-  configure(auth: AuthManager, server: string): void {
+  configure(auth: AuthManager | null, server: string, preferences: PreferencesHost): void {
     this.auth = auth;
     this.server = server;
+    this.preferences = preferences;
+  }
+
+  // 壳是偏好的唯一事实源：桥永远从原生读取当前值，不自己缓存一份。
+  currentPreferences(): ShellPreferences {
+    if (this.preferences === null) {
+      return defaultPreferences();
+    }
+    return this.preferences.preferences();
   }
 
   permission(server: string): string {
@@ -65,55 +85,7 @@ export class AicHostBridge {
   }
 
   script(): string {
-    return `(function () {
-      if (window.aicHost && window.aicHost.version === 1) return;
-      var listeners = {};
-      window.__aicHostEmit = function (event, payload) {
-        var list = listeners[event] || [];
-        list.slice().forEach(function (handler) {
-          try { handler(payload); } catch (error) { console.error('aicHost handler failed', error); }
-        });
-      };
-      window.aicHost = {
-        version: 1,
-        platform: 'harmonyos',
-        capabilities: {
-          auth: true, accountDelete: true, settings: true,
-          share: false, clipboard: false, files: false, notify: false,
-          external: false, deeplink: false, theme: false, locale: false
-        },
-        call: function (method, params) {
-          return window.aicHostNative.post(JSON.stringify({method: method, params: params || {}}))
-            .then(function (raw) { return JSON.parse(raw); });
-        },
-        on: function (event, handler) {
-          if (typeof handler !== 'function') throw new TypeError('aicHost event handler must be a function');
-          var list = listeners[event] || (listeners[event] = []);
-          list.push(handler);
-          return function () {
-            var current = listeners[event] || [];
-            var index = current.indexOf(handler);
-            if (index >= 0) current.splice(index, 1);
-          };
-        },
-        off: function (event, handler) {
-          var current = listeners[event] || [];
-          var index = current.indexOf(handler);
-          if (index >= 0) current.splice(index, 1);
-        }
-      };
-      function report(message) {
-        try { window.aicHost.call('page_error', {message: String(message)}); } catch (_) {}
-      }
-      window.addEventListener('error', function (event) {
-        var where = (event.filename || '') + ':' + (event.lineno || '');
-        report((event.message || 'script error') + (where ? ' @ ' + where : ''));
-      });
-      window.addEventListener('unhandledrejection', function (event) {
-        var reason = event.reason;
-        report('unhandled rejection: ' + (reason && reason.message ? reason.message : String(reason)));
-      });
-    })();`;
+    return bridgeScript(this.currentPreferences());
   }
 
   emit(event: string, payload: Object): void {
@@ -123,15 +95,41 @@ export class AicHostBridge {
       .catch((): void => {});
   }
 
-  async post(raw: string): Promise<string> {
+  // ArkWeb 的 async 代理方法在 JS 侧并不返回 Promise（实测返回 number 0），
+  // 因此与 iOS 一致走回调桥：post 同步受理，结果经 runJavaScript 回调。
+  post(raw: string): string {
+    const request = JSON.parse(raw) as BridgeRequest;
+    // frame origin 只在 JS 调用栈内有效，必须同步读取。
+    const frameURL = this.controller.getLastJavascriptProxyCallingFrameUrl();
+    this.handle(request, frameURL)
+      .then((result: string): void => {
+        this.reply(request.id, result, '');
+      })
+      .catch((error: Error): void => {
+        this.reply(request.id, '', error.message);
+      });
+    return '';
+  }
+
+  private reply(id: string, result: string, error: string): void {
+    const idLiteral = JSON.stringify(id);
+    let script: string;
+    if (error.length > 0) {
+      script = `window.__aicHostReject(${idLiteral}, ${JSON.stringify(error)})`;
+    } else {
+      const literal = result.replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+      script = `window.__aicHostResolve(${idLiteral}, ${literal})`;
+    }
+    this.controller.runJavaScript(script).catch((): void => {});
+  }
+
+  private async handle(request: BridgeRequest, frameURL: string): Promise<string> {
     if (this.auth === null) {
       throw new AuthError('原生认证尚未就绪。');
     }
-    const frameURL = this.controller.getLastJavascriptProxyCallingFrameUrl();
     if (!sameOrigin(frameURL, this.server)) {
       throw new AuthError('当前页面无权调用 ivec.ai 原生能力。');
     }
-    const request = JSON.parse(raw) as BridgeRequest;
     if (!/^[a-z_]+$/.test(request.method)) {
       throw new AuthError('无效的 aicHost 方法名。');
     }
@@ -163,6 +161,14 @@ export class AicHostBridge {
       case 'settings_open':
         this.onOpenSettings();
         return JSON.stringify({ 'ok': true });
+      case 'theme_get':
+        return JSON.stringify({ 'value': this.currentPreferences().theme });
+      case 'locale_get':
+        return JSON.stringify({ 'value': this.currentPreferences().locale });
+      case 'theme_set':
+        return JSON.stringify({ 'value': await this.setPreference('theme', requireTheme(String(params['value'] ?? ''))) });
+      case 'locale_set':
+        return JSON.stringify({ 'value': await this.setPreference('locale', requireLocale(String(params['value'] ?? ''))) });
       case 'page_error':
         this.onPageError(String(params['message'] ?? ''));
         return JSON.stringify({ 'ok': true });
@@ -173,5 +179,12 @@ export class AicHostBridge {
 
   emitAuthState(state: AuthState): void {
     this.emit('auth.changed', state);
+  }
+
+  private async setPreference(kind: string, value: string): Promise<string> {
+    if (this.preferences === null) {
+      throw new AuthError('原生偏好设置尚未就绪。');
+    }
+    return this.preferences.setPreference(kind, value);
   }
 }

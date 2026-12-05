@@ -9,8 +9,8 @@ export struct SettingsView {
   auth?: AuthManager;
   l10n?: L10n;
   server: string = '';
-  theme: string = 'system';
-  language: string = 'system';
+  @Prop theme: string = 'auto';
+  @Prop language: string = 'system';
   signedIn: boolean = false;
   userName: string = '';
   onClose: () => void = (): void => {};
@@ -29,7 +29,8 @@ export struct SettingsView {
   }
 
   private t(key: string): string {
-    return this.l10n?.t(key) ?? key;
+    // 传入 @Prop language：语言切换时所有文案节点重新求值。
+    return this.l10n?.t(key, '', this.language) ?? key;
   }
 
   private async loadDocuments(): Promise<void> {
@@ -111,89 +112,138 @@ export struct SettingsView {
   }
 
   @Builder
-  SectionTitle(title: string) {
-    Text(title)
+  SectionTitle(titleKey: string) {
+    Text(this.t(titleKey))
       .width('100%')
       .fontSize(13)
-      .fontColor('#666664')
+      .fontColor($r('app.color.text_secondary'))
       .margin({ top: 18, bottom: 8 })
   }
 
   @Builder
-  RowText(label: string, value: string) {
+  RowDivider() {
+    Divider()
+      .strokeWidth(0.5)
+      .color($r('app.color.border'))
+      .margin({ left: 14 })
+  }
+
+  @Builder
+  RowText(labelKey: string, value: string) {
     Row() {
-      Text(label)
-        .fontSize(15)
-        .fontColor('#242422')
+      Text(this.t(labelKey))
+        .fontSize(17)
+        .fontColor($r('app.color.text_primary'))
       Blank()
       Text(value)
-        .fontSize(14)
-        .fontColor('#666664')
+        .fontSize(17)
+        .fontColor($r('app.color.text_secondary'))
     }
     .width('100%')
-    .height(46)
+    .height(48)
+    .padding({ left: 14, right: 14 })
+  }
+
+  @Builder
+  RowLink(titleKey: string, enabled: boolean, onSelect: () => void) {
+    Button() {
+      Text(this.t(titleKey))
+        .width('100%')
+        .textAlign(TextAlign.Start)
+        .fontSize(17)
+        .fontColor(enabled ? $r('app.color.ink') : $r('app.color.text_secondary'))
+    }
+    .width('100%')
+    .height(48)
+    .padding({ left: 14, right: 14 })
+    .borderRadius(0)
+    .backgroundColor(Color.Transparent)
+    .enabled(enabled)
+    .onClick(onSelect)
   }
 
   build() {
     Column() {
       Row() {
-        Button('‹')
-          .width(42)
-          .height(42)
-          .fontSize(30)
-          .fontColor('#242422')
-          .backgroundColor(Color.Transparent)
-          .accessibilityText(this.t('common.close'))
-          .onClick(this.onClose)
-        Text(this.t('settings.title'))
-          .fontSize(20)
-          .fontWeight(FontWeight.Medium)
-          .fontColor('#242422')
+        Button() {
+          SymbolGlyph($r('sys.symbol.chevron_left'))
+            .fontSize(22)
+            .fontColor([$r('app.color.ink')])
+        }
+        .width(40)
+        .height(40)
+        .padding(0)
+        .backgroundColor(Color.Transparent)
+        .accessibilityText(this.t('common.close'))
+        .onClick(this.onClose)
         Blank()
+        Text(this.t('settings.title'))
+          .fontSize(17)
+          .fontWeight(600)
+          .fontColor($r('app.color.text_primary'))
+        Blank()
+        Row().width(40).height(40)
       }
       .width('100%')
-      .height(58)
-      .padding({ left: 10, right: 20 })
+      .height(52)
+      .padding({ left: 8, right: 8 })
 
       Scroll() {
         Column() {
-          this.SectionTitle(this.t('settings.server'))
-          Column({ space: 8 }) {
-            Text(this.t('settings.server_address'))
-              .width('100%')
-              .fontSize(14)
-              .fontColor('#242422')
-            TextInput({ text: this.serverText, placeholder: 'https://ivec-ai.com' })
-              .width('100%')
-              .height(44)
-              .backgroundColor('#FFFFFF')
-              .border({ width: 1, color: '#DEDEDA' })
-              .borderRadius(8)
-              .onChange((value: string): void => {
-                this.serverText = value;
-              })
-            Button(this.t('settings.save_reconnect'))
-              .width('100%')
-              .height(42)
-              .fontColor('#FFFFFF')
-              .backgroundColor('#176B57')
-              .enabled(!this.busy)
-              .onClick((): void => {
-                this.saveServer();
-              })
-            this.RowText(this.t('settings.connection'),
-              this.signedIn ? this.t('settings.connected') : this.t('settings.not_signed_in'))
+          this.SectionTitle('settings.server')
+          Column() {
+            Row() {
+              Text(this.t('settings.server_address'))
+                .fontSize(17)
+                .fontColor($r('app.color.text_primary'))
+              Blank()
+              TextInput({ text: this.serverText, placeholder: 'https://ivec-ai.com' })
+                .width(200)
+                .height(48)
+                .padding(0)
+                .fontSize(17)
+                .fontColor($r('app.color.text_secondary'))
+                .placeholderColor($r('app.color.text_secondary'))
+                .textAlign(TextAlign.End)
+                .backgroundColor(Color.Transparent)
+                .borderRadius(0)
+                .border({ width: 0 })
+                .onChange((value: string): void => {
+                  this.serverText = value;
+                })
+            }
+            .width('100%')
+            .height(48)
+            .padding({ left: 14, right: 14 })
+            this.RowDivider()
+            this.RowLink('settings.save_reconnect', !this.busy, (): void => {
+              this.saveServer();
+            })
+            this.RowDivider()
+            Row() {
+              Text(this.t('settings.connection'))
+                .fontSize(17)
+                .fontColor($r('app.color.text_primary'))
+              Blank()
+              Text(this.signedIn ? this.t('settings.connected') : this.t('settings.not_signed_in'))
+                .fontSize(17)
+                .fontColor(this.signedIn ? $r('app.color.success') : $r('app.color.text_secondary'))
+            }
+            .width('100%')
+            .height(48)
+            .padding({ left: 14, right: 14 })
           }
           .width('100%')
-          .padding(14)
-          .borderRadius(12)
-          .backgroundColor('#FFFFFF')
+          .borderRadius(10)
+          .clip(true)
+          .backgroundColor($r('app.color.surface'))
 
-          this.SectionTitle(this.t('settings.appearance'))
-          Column({ space: 8 }) {
+          this.SectionTitle('settings.appearance')
+          Column() {
             Row() {
               Text(this.t('settings.theme'))
-                .fontSize(15)
+                .fontSize(17)
+                .fontColor($r('app.color.text_primary'))
               Blank()
               Select([
                 { value: this.t('settings.follow_system') },
@@ -202,17 +252,24 @@ export struct SettingsView {
               ])
                 .selected(this.themeIndex())
                 .value(this.themeTitle())
+                .backgroundColor(Color.Transparent)
+                .selectedOptionBgColor(Color.Transparent)
+                .selectedOptionFontColor($r('app.color.text_secondary'))
+                .selectedOptionFont({ size: 17 })
+                .optionFont({ size: 17 })
                 .onSelect((index: number): void => {
-                  const values = ['system', 'light', 'dark'];
-                  this.theme = values[index];
-                  this.onPreferences(this.theme, this.language);
+                  const values = ['auto', 'light', 'dark'];
+                  this.onPreferences(values[index], this.language);
                 })
             }
             .width('100%')
-            .height(46)
+            .height(48)
+            .padding({ left: 14, right: 14 })
+            this.RowDivider()
             Row() {
               Text(this.t('settings.language'))
-                .fontSize(15)
+                .fontSize(17)
+                .fontColor($r('app.color.text_primary'))
               Blank()
               Select([
                 { value: this.t('settings.follow_system') },
@@ -221,109 +278,112 @@ export struct SettingsView {
               ])
                 .selected(this.languageIndex())
                 .value(this.languageTitle())
+                .backgroundColor(Color.Transparent)
+                .selectedOptionBgColor(Color.Transparent)
+                .selectedOptionFontColor($r('app.color.text_secondary'))
+                .selectedOptionFont({ size: 17 })
+                .optionFont({ size: 17 })
                 .onSelect((index: number): void => {
                   const values = ['system', 'zh-CN', 'en-US'];
-                  this.language = values[index];
-                  this.onPreferences(this.theme, this.language);
+                  this.onPreferences(this.theme, values[index]);
                 })
             }
             .width('100%')
-            .height(46)
+            .height(48)
+            .padding({ left: 14, right: 14 })
           }
           .width('100%')
-          .padding(14)
-          .borderRadius(12)
-          .backgroundColor('#FFFFFF')
+          .borderRadius(10)
+          .clip(true)
+          .backgroundColor($r('app.color.surface'))
 
-          this.SectionTitle(this.t('settings.account'))
+          this.SectionTitle('settings.account')
           Column() {
-            this.RowText(this.t('settings.signed_in'),
-              this.signedIn ? this.userName : this.t('settings.not_signed_in'))
+            Row() {
+              Text(this.t('settings.signed_in'))
+                .fontSize(17)
+                .fontColor($r('app.color.text_primary'))
+              Blank()
+              Text(this.signedIn ? this.userName : this.t('settings.not_signed_in'))
+                .fontSize(17)
+                .fontColor($r('app.color.text_secondary'))
+            }
+            .width('100%')
+            .height(48)
+            .padding({ left: 14, right: 14 })
             if (this.signedIn) {
-              Button(this.t('settings.sign_out'))
-                .width('100%')
-                .height(42)
-                .fontColor('#B42318')
-                .backgroundColor('#F9E7E4')
-                .enabled(!this.busy)
-                .onClick((): void => {
-                  this.signOut();
-                })
+              this.RowDivider()
+              this.RowLink('settings.sign_out', !this.busy, (): void => {
+                this.signOut();
+              })
             }
           }
           .width('100%')
-          .padding(14)
-          .borderRadius(12)
-          .backgroundColor('#FFFFFF')
+          .borderRadius(10)
+          .clip(true)
+          .backgroundColor($r('app.color.surface'))
 
-          this.SectionTitle(this.t('settings.privacy'))
-          Column({ space: 4 }) {
-            if (this.config.privacyURL.length > 0) {
-              Button(this.t('settings.privacy_policy'))
-                .width('100%')
-                .fontColor('#242422')
-                .backgroundColor(Color.Transparent)
-                .onClick((): void => {
-                  openExternal(this.context, sitePath(this.server, this.config.privacyURL))
-                    .catch((error: Error): void => {
-                      this.error = error.message;
-                    });
-                })
-            }
-            if (this.config.termsURL.length > 0) {
-              Button(this.t('settings.terms'))
-                .width('100%')
-                .fontColor('#242422')
-                .backgroundColor(Color.Transparent)
-                .onClick((): void => {
-                  openExternal(this.context, sitePath(this.server, this.config.termsURL))
-                    .catch((error: Error): void => {
-                      this.error = error.message;
-                    });
-                })
-            }
-          }
-          .width('100%')
-          .padding(14)
-          .borderRadius(12)
-          .backgroundColor('#FFFFFF')
-
-          this.SectionTitle(this.t('settings.about'))
+          this.SectionTitle('settings.privacy')
           Column() {
-            this.RowText(this.t('settings.version'), '0.1.0 (1000000)')
-            this.RowText(this.t('settings.license'), 'MIT')
-            Button(this.t('settings.open_source'))
-              .width('100%')
-              .fontColor('#176B57')
-              .backgroundColor(Color.Transparent)
-              .onClick((): void => {
-                openExternal(this.context, 'https://github.com/veypi/aic-pod')
+            if (this.config.privacyURL.length > 0) {
+              this.RowLink('settings.privacy_policy', true, (): void => {
+                openExternal(this.context, sitePath(this.server, this.config.privacyURL))
                   .catch((error: Error): void => {
                     this.error = error.message;
                   });
               })
+            }
+            if (this.config.privacyURL.length > 0 && this.config.termsURL.length > 0) {
+              this.RowDivider()
+            }
+            if (this.config.termsURL.length > 0) {
+              this.RowLink('settings.terms', true, (): void => {
+                openExternal(this.context, sitePath(this.server, this.config.termsURL))
+                  .catch((error: Error): void => {
+                    this.error = error.message;
+                  });
+              })
+            }
           }
           .width('100%')
-          .padding(14)
-          .borderRadius(12)
-          .backgroundColor('#FFFFFF')
+          .borderRadius(10)
+          .clip(true)
+          .backgroundColor($r('app.color.surface'))
+
+          this.SectionTitle('settings.about')
+          Column() {
+            this.RowText('settings.version', '0.1.0 (1000000)')
+            this.RowDivider()
+            this.RowText('settings.license', 'MIT')
+            this.RowDivider()
+            this.RowLink('settings.open_source', true, (): void => {
+              openExternal(this.context, 'https://github.com/veypi/aic-pod')
+                .catch((error: Error): void => {
+                  this.error = error.message;
+                });
+            })
+          }
+          .width('100%')
+          .borderRadius(10)
+          .clip(true)
+          .backgroundColor($r('app.color.surface'))
 
           if (this.error.length > 0) {
             Text(this.error)
               .width('100%')
               .fontSize(13)
-              .fontColor('#B42318')
+              .fontColor($r('app.color.danger'))
               .margin({ top: 16 })
           }
         }
         .width('100%')
-        .padding({ left: 18, right: 18, bottom: 36 })
+        .padding({ left: 16, right: 16, bottom: 36 })
       }
       .layoutWeight(1)
       .width('100%')
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#F7F7F5')
+    .backgroundColor($r('app.color.grouped_bg'))
   }
 }

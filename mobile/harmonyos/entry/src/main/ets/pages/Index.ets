@@ -1,4 +1,5 @@
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
+import { window } from '@kit.ArkUI';
 import { HostEventBus } from '../bridge/AicHostBridge';
 import { ConsentView } from '../features/ConsentView';
 import { LoginView } from '../features/LoginView';
@@ -9,6 +10,12 @@ import { AppSettings, ShellSettings } from '../shared/AppSettings';
 import { AuthManager } from '../shared/AuthManager';
 import { L10n } from '../shared/L10n';
 import { AuthState, DEFAULT_SERVER, displayName } from '../shared/Models';
+import { applySystemBars } from '../shared/System';
+import {
+  ShellPreferences,
+  nextPreferences,
+  preferenceChanged
+} from '../shared/Preferences';
 
 @Entry
 @Component
@@ -18,7 +25,7 @@ struct Index {
   private auth: AuthManager = new AuthManager(this.context, DEFAULT_SERVER);
   private settings: ShellSettings = {
     server: DEFAULT_SERVER,
-    theme: 'system',
+    theme: 'auto',
     language: 'system',
     consentAt: 0
   };
@@ -30,11 +37,15 @@ struct Index {
   @State private requiresLogin: boolean = false;
   @State private showSettings: boolean = false;
   @State private server: string = DEFAULT_SERVER;
-  @State private theme: string = 'system';
+  @State private theme: string = 'auto';
   @State private language: string = 'system';
   @State private userName: string = '';
   @State private oauthURL: string = '';
   @State private pageError: string = '';
+  // 全屏后系统不做内容避让，显式用 avoidArea padding，并监听变化。
+  @State private avoidTop: number = 0;
+  @State private avoidBottom: number = 0;
+  private win: window.Window | null = null;
 
   aboutToAppear(): void {
     this.auth.onState = (state: AuthState): void => {
@@ -46,7 +57,55 @@ struct Index {
       }
       HostEventBus.emit('auth.changed', JSON.stringify(state));
     };
+    this.initAvoidArea();
     this.bootstrap();
+  }
+
+  aboutToDisappear(): void {
+    if (this.win !== null) {
+      this.win.off('avoidAreaChange', this.onAvoidAreaChange);
+      this.win = null;
+    }
+  }
+
+  private onAvoidAreaChange = (): void => {
+    this.refreshAvoidArea();
+  };
+
+  private initAvoidArea(): void {
+    window.getLastWindow(this.context)
+      .then((win: window.Window): void => {
+        this.win = win;
+        this.refreshAvoidArea();
+        win.on('avoidAreaChange', this.onAvoidAreaChange);
+      })
+      .catch((error: Error): void => {
+        console.error(`ivec.ai avoid area init failed: ${error.message}`);
+      });
+  }
+
+  private refreshAvoidArea(): void {
+    if (this.win === null) {
+      return;
+    }
+    try {
+      const system = this.win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      this.avoidTop = px2vp(system.topRect.height);
+      const indicator = this.win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+      this.avoidBottom = px2vp(indicator.bottomRect.height);
+    } catch (error) {
+      console.error(`ivec.ai avoid area read failed: ${String(error)}`);
+    }
+  }
+
+  // 全屏背景随当前页面：设置灰，其余品牌底。
+  // 工作区网页主背景 = 平台 --bg-color（浅 #f1f8ff / 深 #000000），与 brand_bg 一致，
+  // 因此状态栏/导航条区域与 Web 内容始终同色。
+  private pageBackground(): Resource {
+    if (this.showSettings) {
+      return $r('app.color.grouped_bg');
+    }
+    return $r('app.color.brand_bg');
   }
 
   private async bootstrap(): Promise<void> {
@@ -91,32 +150,80 @@ struct Index {
     HostEventBus.emit('server.changed', JSON.stringify({ 'server': this.server }));
   }
 
+  private preferences(): ShellPreferences {
+    return { theme: this.theme, locale: this.language };
+  }
+
+  // 偏好落库成功后才改状态、刷新原生界面并广播；失败只报错，不假装成功。
+  private async applyPreferences(next: ShellPreferences): Promise<void> {
+    const current = this.preferences();
+    if (current.theme === next.theme && current.locale === next.locale) {
+      return;
+    }
+    const updated: ShellSettings = {
+      server: this.settings.server,
+      theme: next.theme,
+      language: next.locale,
+      consentAt: this.settings.consentAt
+    };
+    await AppSettings.save(this.context, updated);
+    this.settings = updated;
+    this.theme = updated.theme;
+    this.language = updated.language;
+    this.l10n.language = updated.language;
+    this.applyColorMode(updated.theme);
+    const snapshot: ShellPreferences = { theme: updated.theme, locale: updated.language };
+    HostEventBus.applyPreferences(JSON.stringify(snapshot));
+    if (current.theme !== updated.theme) {
+      HostEventBus.emit('theme.changed', JSON.stringify({ 'value': updated.theme }));
+    }
+    if (current.locale !== next.locale) {
+      HostEventBus.emit('locale.changed', JSON.stringify({ 'value': updated.language }));
+    }
+  }
+
+  // 原生设置页入口。
   private savePreferences(theme: string, language: string): void {
-    this.theme = theme;
-    this.language = language;
-    this.settings.theme = theme;
-    this.settings.language = language;
-    this.l10n.language = language;
-    this.applyColorMode(theme);
-    AppSettings.save(this.context, this.settings).catch((error: Error): void => {
-      this.pageError = error.message;
-    });
+    this.applyPreferences({ theme: theme, locale: language })
+      .catch((error: Error): void => {
+        this.pageError = error.message;
+      });
+  }
+
+  // 网页桥入口：网页写的值与原生设置页完全等价。
+  private async setPreference(kind: string, value: string): Promise<string> {
+    const current = this.preferences();
+    if (!preferenceChanged(current, kind, value)) {
+      return value;
+    }
+    const next = nextPreferences(current, kind, value);
+    await this.applyPreferences(next);
+    if (kind === 'theme') {
+      return next.theme;
+    }
+    return next.locale;
   }
 
   private applyColorMode(theme: string): void {
     if (theme === 'dark') {
       this.context.setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_DARK);
-      return;
-    }
-    if (theme === 'light') {
+    } else if (theme === 'light') {
       this.context.setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT);
-      return;
+    } else {
+      this.context.setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
     }
-    this.context.setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
+    applySystemBars(this.context, theme).catch((error: Error): void => {
+      console.error(`ivec.ai system bars failed: ${error.message}`);
+    });
   }
 
   build() {
     Stack() {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor(this.pageBackground())
+      Stack() {
       if (!this.ready) {
         Column({ space: 14 }) {
           Image($r('app.media.brand_logo'))
@@ -131,17 +238,19 @@ struct Index {
         .justifyContent(FlexAlign.Center)
       } else if (this.startupError.length > 0) {
         Column({ space: 18 }) {
-          Text('应用初始化失败')
+          Text(this.l10n.t('app.init_failed'))
             .fontSize(22)
             .fontWeight(FontWeight.Medium)
           Text(this.startupError)
             .fontSize(14)
-            .fontColor('#666664')
+            .fontColor($r('app.color.text_secondary'))
             .textAlign(TextAlign.Center)
           Button(this.l10n.t('common.retry'))
             .width(180)
-            .fontColor('#FFFFFF')
-            .backgroundColor('#176B57')
+            .height(44)
+            .borderRadius(10)
+            .fontColor($r('app.color.on_ink'))
+            .backgroundColor($r('app.color.ink'))
             .onClick((): void => {
               this.ready = false;
               this.bootstrap();
@@ -156,6 +265,9 @@ struct Index {
           WorkspaceView({
             auth: this.auth,
             server: this.server,
+            l10n: this.l10n,
+            theme: this.theme,
+            locale: this.language,
             onOpenSettings: (): void => {
               this.showSettings = true;
             },
@@ -164,12 +276,16 @@ struct Index {
             },
             onPageError: (message: string): void => {
               this.pageError = message;
+            },
+            onPreference: (kind: string, value: string): Promise<string> => {
+              return this.setPreference(kind, value);
             }
           })
         } else {
           LoginView({
             auth: this.auth,
             l10n: this.l10n,
+            language: this.language,
             server: this.server,
             consentAt: this.settings.consentAt,
             onConsent: (): void => {
@@ -189,6 +305,8 @@ struct Index {
         OAuthView({
           url: this.oauthURL,
           server: this.server,
+          l10n: this.l10n,
+          language: this.language,
           onCookies: (cookies: string): void => {
             this.auth.adoptCookies(cookies).catch((error: Error): void => {
               this.oauthURL = '';
@@ -226,28 +344,17 @@ struct Index {
         })
       }
 
-      if (this.ready && this.startupError.length === 0 && !this.consented) {
-        ConsentView({
-          auth: this.auth,
-          l10n: this.l10n,
-          server: this.server,
-          onAgree: (): void => {
-            this.agree();
-          }
-        })
-      }
-
       if (this.pageError.length > 0) {
         Row({ space: 12 }) {
           Text(this.pageError)
             .layoutWeight(1)
             .fontSize(12)
-            .fontColor('#7A271A')
+            .fontColor($r('app.color.error_text'))
             .maxLines(3)
           Button(this.l10n.t('common.close'))
             .height(32)
             .fontSize(12)
-            .fontColor('#7A271A')
+            .fontColor($r('app.color.error_text'))
             .backgroundColor(Color.Transparent)
             .onClick((): void => {
               this.pageError = '';
@@ -257,12 +364,28 @@ struct Index {
         .constraintSize({ maxWidth: 560 })
         .padding(12)
         .borderRadius(10)
-        .backgroundColor('#FEF3F2')
+        .backgroundColor($r('app.color.error_bg'))
         .position({ x: '4%', y: 12 })
       }
+      }
+      .width('100%')
+      .height('100%')
+      .padding({ top: this.avoidTop, bottom: this.avoidBottom })
+
+      if (this.ready && this.startupError.length === 0 && !this.consented) {
+        ConsentView({
+          auth: this.auth,
+          l10n: this.l10n,
+          language: this.language,
+          server: this.server,
+          onAgree: (): void => {
+            this.agree();
+          }
+        })
+      }
+
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#F7F7F5')
   }
 }

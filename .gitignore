@@ -59,6 +59,9 @@ mobile/harmonyos/.idea/
 mobile/harmonyos/oh_modules/
 mobile/harmonyos/node_modules/
 mobile/harmonyos/local.properties
+# 签名配置含口令，不入库；模板见 build-profile.json5.template
+mobile/harmonyos/build-profile.json5
+mobile/harmonyos/build/
 mobile/harmonyos/entry/build/
 mobile/harmonyos/entry/.preview/
 mobile/harmonyos/entry/oh_modules/

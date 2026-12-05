@@ -1,5 +1,5 @@
 export const DEFAULT_SERVER: string = 'https://ivec-ai.com';
-export const WORKSPACE_PATH: string = '/u';
+export const WORKSPACE_PATH: string = '/';
 
 export interface AuthUser {
   id: string;

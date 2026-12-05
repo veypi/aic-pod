@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { DEFAULT_SERVER, normalizeServer } from './Models';
+import { normalizeStoredLocale, normalizeStoredTheme } from './Preferences';
 
 const SETTINGS_NAME: string = 'ivec_ai_settings';
 
@@ -20,10 +21,18 @@ export class AppSettings {
       server = normalizeServer(raw);
     } catch (_) {
     }
+    const rawTheme = String(await store.get('theme', 'auto'));
+    const rawLanguage = String(await store.get('language', 'system'));
+    const theme = normalizeStoredTheme(rawTheme);
+    const language = normalizeStoredLocale(rawLanguage);
+    if (rawTheme !== theme) {
+      await store.put('theme', theme);
+      await store.flush();
+    }
     return {
       server: server,
-      theme: String(await store.get('theme', 'system')),
-      language: String(await store.get('language', 'system')),
+      theme: theme,
+      language: language,
       consentAt: Number(await store.get('consent_at', 0))
     };
   }

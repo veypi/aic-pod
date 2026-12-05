@@ -2,12 +2,15 @@ import { common } from '@kit.AbilityKit';
 import { AuthManager } from '../shared/AuthManager';
 import { L10n } from '../shared/L10n';
 import { AuthConfig, AuthProvider, emptyAuthConfig, sitePath } from '../shared/Models';
+import { isHuaweiSignInCancelled } from '../shared/HuaweiSignIn';
 import { openExternal } from '../shared/System';
 
 @Component
 export struct LoginView {
   auth?: AuthManager;
   l10n?: L10n;
+  // 语言变化驱动本页重新求值所有文案（含 @Builder 的按值参数）。
+  @Prop language: string = 'system';
   server: string = '';
   consentAt: number = 0;
   onConsent: () => void = (): void => {};
@@ -31,6 +34,8 @@ export struct LoginView {
   @State private legalAgreed: boolean = false;
   @State private busy: boolean = false;
   @State private error: string = '';
+  // 第三方身份已验证、等待登录/注册绑定：非空时进入绑定态 UI。
+  @State private bindingProvider: string = '';
   @State private countdown: number = 0;
   private timer: number = -1;
 
@@ -46,8 +51,29 @@ export struct LoginView {
     }
   }
 
-  private t(key: string): string {
-    return this.l10n?.t(key) ?? key;
+  private t(key: string, argument: string = ''): string {
+    // 传入 @Prop language：语言切换时所有文案节点重新求值。
+    return this.l10n?.t(key, argument, this.language) ?? key;
+  }
+
+  private submitTitle(): string {
+    if (this.bindingProvider.length > 0) {
+      return this.isRegister ? this.t('login.binding_register_submit') : this.t('login.binding_submit');
+    }
+    return this.isRegister ? this.t('login.register') : this.t('login.submit');
+  }
+
+  private switchTitle(): string {
+    if (this.bindingProvider.length > 0) {
+      return this.isRegister ? this.t('login.binding_have_account') : this.t('login.binding_no_account');
+    }
+    return this.isRegister ? this.t('login.have_account') : this.t('login.no_account');
+  }
+
+  private cancelBinding(): void {
+    this.auth?.cancelThirdPartyBinding();
+    this.bindingProvider = '';
+    this.error = '';
   }
 
   private async load(): Promise<void> {
@@ -123,6 +149,7 @@ export struct LoginView {
       }
       this.password = '';
       this.confirmPassword = '';
+      this.bindingProvider = '';
     } catch (error) {
       this.error = this.l10n?.error(error as Object) ?? String(error);
     } finally {
@@ -161,36 +188,81 @@ export struct LoginView {
     this.busy = true;
     this.error = '';
     try {
+      if (provider.flow === 'exchange' && provider.code === 'huawei') {
+        // 原生 Account Kit 换票；身份未绑定时进入绑定态，由后续登录/注册携带 temp_token。
+        if (await this.auth.signInWithHuawei()) {
+          this.bindingProvider = provider.name;
+          this.isRegister = false;
+          this.useCode = false;
+        }
+        return;
+      }
       const url = await this.auth.authorizeThirdParty(provider.code);
       this.onOAuth(url);
     } catch (error) {
+      // 用户主动关闭授权页不是错误，静默返回。
+      if (isHuaweiSignInCancelled(error as Object)) {
+        return;
+      }
       this.error = this.l10n?.error(error as Object) ?? String(error);
     } finally {
       this.busy = false;
     }
   }
 
+  private hasProviderIcon(code: string): boolean {
+    return ['huawei', 'github', 'google', 'apple', 'wechat', 'dingtalk', 'feishu'].includes(code);
+  }
+
+  private providerIcon(code: string): Resource {
+    switch (code) {
+      case 'huawei':
+        return $r('app.media.provider_huawei');
+      case 'github':
+        return $r('app.media.provider_github');
+      case 'google':
+        return $r('app.media.provider_google');
+      case 'apple':
+        return $r('app.media.provider_apple');
+      case 'wechat':
+        return $r('app.media.provider_wechat');
+      case 'dingtalk':
+        return $r('app.media.provider_dingtalk');
+      default:
+        return $r('app.media.provider_feishu');
+    }
+  }
+
+  // 单色品牌图标跟随前景色（深色下反白）；彩色品牌标识保持原色。
+  private monoProviderIcon(code: string): boolean {
+    return code === 'github' || code === 'apple' || code === 'google';
+  }
+
   @Builder
-  InputField(placeholder: string, value: string, password: boolean, onChange: (value: string) => void) {
-    TextInput({ placeholder: placeholder, text: value })
+  InputField(placeholderKey: string, value: string, password: boolean, onChange: (value: string) => void) {
+    TextInput({ placeholder: this.t(placeholderKey), text: value })
       .type(password ? InputType.Password : InputType.Normal)
       .height(46)
+      .fontSize(15)
+      .fontColor($r('app.color.text_primary'))
+      .placeholderColor($r('app.color.text_secondary'))
       .padding({ left: 13, right: 13 })
       .borderRadius(10)
-      .backgroundColor('#FFFFFF')
-      .border({ width: 1, color: '#DEDEDA' })
+      .backgroundColor($r('app.color.surface'))
+      .border({ width: 1, color: $r('app.color.border') })
       .onChange(onChange)
   }
 
   @Builder
   SendButton(type: string, target: string, purpose: string) {
     Button(this.countdown > 0 ? `${this.countdown}s` : this.t('login.send_code'))
-      .width(104)
+      .width(92)
       .height(46)
       .fontSize(13)
-      .fontColor('#242422')
-      .backgroundColor('#FFFFFF')
-      .border({ width: 1, color: '#DEDEDA' })
+      .fontColor(this.countdown > 0 ? $r('app.color.text_secondary') : $r('app.color.text_primary'))
+      .backgroundColor($r('app.color.surface'))
+      .borderRadius(10)
+      .border({ width: 1, color: $r('app.color.border') })
       .enabled(this.countdown === 0)
       .onClick((): void => {
         this.sendCode(type, target, purpose);
@@ -199,10 +271,12 @@ export struct LoginView {
 
   @Builder
   LegalLinks() {
-    Row({ space: 8 }) {
+    Flex({ wrap: FlexWrap.Wrap }) {
       Toggle({ type: ToggleType.Checkbox, isOn: this.legalAgreed })
         .width(20)
         .height(20)
+        .selectedColor($r('app.color.ink'))
+        .margin({ right: 8 })
         .onChange((value: boolean): void => {
           this.legalAgreed = value;
           if (value) {
@@ -211,12 +285,13 @@ export struct LoginView {
         })
       Text(this.t('consent.agree_prefix'))
         .fontSize(12)
-        .fontColor('#666664')
+        .fontColor($r('app.color.text_secondary'))
       if (this.config.termsURL.length > 0) {
         Text(this.t('login.terms'))
           .fontSize(12)
-          .fontColor('#176B57')
-          .decoration({ type: TextDecorationType.Underline })
+          .margin({ left: 4, right: 4 })
+          .fontColor($r('app.color.ink'))
+          .decoration({ type: TextDecorationType.Underline, color: $r('app.color.ink') })
           .onClick((): void => {
             openExternal(this.context, sitePath(this.server, this.config.termsURL))
               .catch((error: Error): void => {
@@ -227,13 +302,15 @@ export struct LoginView {
       if (this.config.termsURL.length > 0 && this.config.privacyURL.length > 0) {
         Text(this.t('consent.and'))
           .fontSize(12)
-          .fontColor('#666664')
+          .margin({ left: 4, right: 4 })
+          .fontColor($r('app.color.text_secondary'))
       }
       if (this.config.privacyURL.length > 0) {
         Text(this.t('login.privacy'))
           .fontSize(12)
-          .fontColor('#176B57')
-          .decoration({ type: TextDecorationType.Underline })
+          .margin({ left: 4, right: 4 })
+          .fontColor($r('app.color.ink'))
+          .decoration({ type: TextDecorationType.Underline, color: $r('app.color.ink') })
           .onClick((): void => {
             openExternal(this.context, sitePath(this.server, this.config.privacyURL))
               .catch((error: Error): void => {
@@ -243,49 +320,94 @@ export struct LoginView {
       }
     }
     .width('100%')
-    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  Segment(titleKey: string, active: boolean, onSelect: () => void) {
+    Button(this.t(titleKey))
+      .layoutWeight(1)
+      .height(32)
+      .padding(0)
+      .borderRadius(7)
+      .fontSize(13)
+      .fontWeight(active ? 600 : 400)
+      .fontColor(active ? $r('app.color.text_primary') : $r('app.color.text_secondary'))
+      .backgroundColor(active ? $r('app.color.surface') : Color.Transparent)
+      .onClick(onSelect)
   }
 
   build() {
-    Scroll() {
-      Column({ space: 18 }) {
-        Row() {
-          Blank()
-          Button(this.t('settings.title'))
-            .height(40)
-            .fontSize(14)
-            .backgroundColor(Color.Transparent)
-            .fontColor('#666664')
-            .accessibilityText(this.t('settings.title'))
-            .onClick(this.onOpenSettings)
+    Column() {
+      Row() {
+        Blank()
+        Button() {
+          SymbolGlyph($r('sys.symbol.gearshape'))
+            .fontSize(20)
+            .fontColor([$r('app.color.text_secondary')])
         }
-        .width('100%')
+        .width(40)
+        .height(40)
+        .padding(0)
+        .backgroundColor(Color.Transparent)
+        .accessibilityText(this.t('settings.title'))
+        .onClick(this.onOpenSettings)
+      }
+      .width('100%')
+      .padding({ top: 8 })
 
-        Column({ space: 10 }) {
+      Scroll() {
+        Column({ space: 22 }) {
+          Column({ space: 10 }) {
           Image($r('app.media.brand_logo'))
             .width(64)
             .height(64)
             .borderRadius(16)
           Text('ivec.ai')
-            .fontSize(24)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#242422')
-          Text(this.t('login.subtitle'))
+            .fontSize(22)
+            .fontWeight(600)
+            .fontColor($r('app.color.text_primary'))
+          Text(this.bindingProvider.length > 0 ? this.t('login.binding_title') : this.t('login.subtitle'))
             .fontSize(13)
-            .fontColor('#666664')
+            .fontColor($r('app.color.text_secondary'))
+          if (this.bindingProvider.length > 0) {
+            Text(this.t('login.binding_subtitle', this.bindingProvider))
+              .fontSize(13)
+              .fontColor($r('app.color.text_secondary'))
+              .textAlign(TextAlign.Center)
+          }
         }
-        .margin({ top: 8, bottom: 4 })
+        .margin({ top: 4 })
 
-        if (this.providers.length > 0 && !this.isRegister) {
+        if (this.providers.length > 0 && !this.isRegister && this.bindingProvider.length === 0) {
           Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center }) {
             ForEach(this.providers, (provider: AuthProvider) => {
-              Button(provider.name)
-                .height(40)
+              Button() {
+                if (this.hasProviderIcon(provider.code)) {
+                  if (this.monoProviderIcon(provider.code)) {
+                    Image(this.providerIcon(provider.code))
+                      .width(22)
+                      .height(22)
+                      .fillColor($r('app.color.text_primary'))
+                  } else {
+                    Image(this.providerIcon(provider.code))
+                      .width(22)
+                      .height(22)
+                  }
+                } else {
+                  Text(provider.name.substring(0, 1).toUpperCase())
+                    .fontSize(15)
+                    .fontWeight(600)
+                    .fontColor($r('app.color.text_primary'))
+                }
+              }
+                .width(44)
+                .height(44)
                 .margin(5)
-                .fontSize(13)
-                .fontColor('#242422')
-                .backgroundColor('#FFFFFF')
-                .border({ width: 1, color: '#DEDEDA' })
+                .padding(0)
+                .borderRadius(22)
+                .backgroundColor(Color.Transparent)
+                .border({ width: 1, color: $r('app.color.border') })
+                .accessibilityText(provider.name)
                 .enabled(!this.busy)
                 .onClick((): void => {
                   this.startOAuth(provider);
@@ -297,83 +419,76 @@ export struct LoginView {
 
         if ((this.config.emailCodeEnabled || this.config.smsCodeEnabled) && !this.isRegister) {
           Row() {
-            Button(this.t('login.password'))
-              .layoutWeight(1)
-              .fontSize(13)
-              .fontColor(!this.useCode ? '#FFFFFF' : '#666664')
-              .backgroundColor(!this.useCode ? '#176B57' : '#E9E9E6')
-              .onClick((): void => {
-                this.useCode = false;
-              })
-            Button(this.t('login.code'))
-              .layoutWeight(1)
-              .fontSize(13)
-              .fontColor(this.useCode ? '#FFFFFF' : '#666664')
-              .backgroundColor(this.useCode ? '#176B57' : '#E9E9E6')
-              .onClick((): void => {
-                this.useCode = true;
-              })
+            this.Segment('login.password', !this.useCode, (): void => {
+              this.useCode = false;
+            })
+            this.Segment('login.code', this.useCode, (): void => {
+              this.useCode = true;
+            })
           }
           .width('100%')
+          .padding(3)
+          .borderRadius(9)
+          .backgroundColor($r('app.color.segment_bg'))
         }
 
         if (this.isRegister) {
-          this.InputField(this.t('login.username_label'), this.username, false,
+          this.InputField('login.username_label', this.username, false,
             (value: string): void => {
               this.username = value;
             })
-          this.InputField(this.t('login.password_value'), this.password, true,
+          this.InputField('login.password_value', this.password, true,
             (value: string): void => {
               this.password = value;
             })
-          this.InputField(this.t('login.confirm_password'), this.confirmPassword, true,
+          this.InputField('login.confirm_password', this.confirmPassword, true,
             (value: string): void => {
               this.confirmPassword = value;
             })
           if (this.config.requireEmail) {
             Row({ space: 8 }) {
-              this.InputField(this.t('login.placeholder_email'), this.email, false,
+              this.InputField('login.placeholder_email', this.email, false,
                 (value: string): void => {
                   this.email = value;
                 })
               this.SendButton('email', this.email, 'register')
             }
-            this.InputField(this.t('login.email_code_label'), this.emailCode, false,
+            this.InputField('login.email_code_label', this.emailCode, false,
               (value: string): void => {
                 this.emailCode = value;
               })
           }
           if (this.config.requirePhone) {
             Row({ space: 8 }) {
-              this.InputField(this.t('login.placeholder_phone'), this.phone, false,
+              this.InputField('login.placeholder_phone', this.phone, false,
                 (value: string): void => {
                   this.phone = value;
                 })
               this.SendButton('sms', this.phone, 'register')
             }
-            this.InputField(this.t('login.phone_code_label'), this.phoneCode, false,
+            this.InputField('login.phone_code_label', this.phoneCode, false,
               (value: string): void => {
                 this.phoneCode = value;
               })
           }
         } else if (this.useCode) {
           Row({ space: 8 }) {
-            this.InputField(this.t('login.target'), this.codeTarget, false,
+            this.InputField('login.target', this.codeTarget, false,
               (value: string): void => {
                 this.codeTarget = value;
               })
             this.SendButton(this.codeTarget.includes('@') ? 'email' : 'sms', this.codeTarget, 'login')
           }
-          this.InputField(this.t('login.code_value'), this.code, false,
+          this.InputField('login.code_value', this.code, false,
             (value: string): void => {
               this.code = value;
             })
         } else {
-          this.InputField(this.t('login.account'), this.username, false,
+          this.InputField('login.account', this.username, false,
             (value: string): void => {
               this.username = value;
             })
-          this.InputField(this.t('login.password_value'), this.password, true,
+          this.InputField('login.password_value', this.password, true,
             (value: string): void => {
               this.password = value;
             })
@@ -384,8 +499,9 @@ export struct LoginView {
             Blank()
             Button(this.t('login.forgot'))
               .backgroundColor(Color.Transparent)
+              .padding(0)
               .fontSize(13)
-              .fontColor('#666664')
+              .fontColor($r('app.color.text_secondary'))
               .onClick((): void => {
                 openExternal(this.context, sitePath(this.server, '/vb/forgot-password'))
                   .catch((error: Error): void => {
@@ -404,38 +520,62 @@ export struct LoginView {
           Text(this.error)
             .width('100%')
             .fontSize(13)
-            .fontColor('#B42318')
+            .fontColor($r('app.color.danger'))
         }
 
-        Button(this.isRegister ? this.t('login.register') : this.t('login.submit'))
-          .width('100%')
-          .height(48)
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.canSubmit() ? '#FFFFFF' : '#888885')
-          .backgroundColor(this.canSubmit() ? '#176B57' : '#DDDDD8')
-          .enabled(this.canSubmit())
-          .onClick((): void => {
-            this.submit();
-          })
+        Button() {
+          Row({ space: 8 }) {
+            if (this.busy) {
+              LoadingProgress()
+                .width(16)
+                .height(16)
+                .color($r('app.color.on_ink'))
+            }
+            Text(this.submitTitle())
+              .fontSize(16)
+              .fontWeight(600)
+              .fontColor(this.canSubmit() ? $r('app.color.on_ink') : $r('app.color.text_secondary'))
+          }
+        }
+        .width('100%')
+        .height(48)
+        .borderRadius(10)
+        .backgroundColor(this.canSubmit() ? $r('app.color.ink') : $r('app.color.disabled_bg'))
+        .enabled(this.canSubmit())
+        .onClick((): void => {
+          this.submit();
+        })
 
-        Button(this.isRegister ? this.t('login.have_account') : this.t('login.no_account'))
+        Button(this.switchTitle())
           .backgroundColor(Color.Transparent)
           .fontSize(13)
-          .fontColor('#666664')
+          .fontColor($r('app.color.text_secondary'))
           .onClick((): void => {
             this.isRegister = !this.isRegister;
             this.useCode = false;
             this.error = '';
           })
+
+        if (this.bindingProvider.length > 0) {
+          Button(this.t('login.binding_cancel'))
+            .backgroundColor(Color.Transparent)
+            .fontSize(13)
+            .fontColor($r('app.color.text_secondary'))
+            .onClick((): void => {
+              this.cancelBinding();
+            })
+        }
       }
-      .constraintSize({ maxWidth: 520 })
+        .constraintSize({ maxWidth: 520 })
+        .width('100%')
+        .padding({ left: 28, right: 28, bottom: 40 })
+      }
+      .layoutWeight(1)
       .width('100%')
-      .padding({ left: 28, right: 28, top: 8, bottom: 40 })
+      .align(Alignment.Center)
     }
-    .align(Alignment.Top)
     .width('100%')
     .height('100%')
-    .backgroundColor('#F7F7F5')
+    .backgroundColor($r('app.color.brand_bg'))
   }
 }
