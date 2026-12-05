@@ -7,6 +7,8 @@
 
 ## 未发布
 
+- **Desktop / iOS / HarmonyOS 设备级主题与界面语言**：三端原生设置与 Web 设置、主题/语言快捷入口读写同一份壳偏好，支持主题 `auto/light/dark` 与语言 `system/zh-CN/en-US`，实际变化后双向同步。`window.aicHost` 在文档开始注入 `preferences` 快照，开放四个 get/set 方法和 changed 事件；非法值拒绝、同值 no-op、写入失败不假成功，切服切账号保留。Desktop 使用原子 JSON 存储与 `nativeTheme`，原生登录/设置同步语言；iOS 统一 PreferenceStore；HarmonyOS 使用 `javaScriptOnDocumentStart`，注入仅匹配受信任平台 origin。**需使用新客户端构建；未做三端真机/实机验收。**
+
 - **Desktop / iOS 原生 page storage（2026-12-05）**：`window.aicHost` 新增独立 `pageStorage` 能力与 `fs` 原语对象，网页 `/fs/page` 逻辑路径不变。Desktop 使用单一设备根 `~/.aic/page_storage/`，iOS 使用 App 沙盒 `Library/Application Support/page_storage/`；均不按服务器或 uid 分目录，切服/切账号不迁移或删除。实现 stat/list/mkdir/create/remove、256KiB 分块读和临时文件事务写；路径限制在专用根内，原生失败不回退 OPFS。Desktop 72 项 node 测试通过；iOS PageStorage 8 项、ServerOrigin 17 项、全量 Swift 类型检查与完整 Debug 构建通过。协议详见 `docs/development/client-bridge.md`。**Desktop 需重新构建并重启，iOS 需安装新构建。**
 
 - **iOS P0 构建与安全闭环（2026-12-05）**：服务器身份统一按完整 origin（scheme + host + effective port）判定；Keychain 登录档案改用完整 origin 键，避免同主机不同端口串号；WKWebView 站内导航与 `aicHost` 共用 origin 规则，桥只接受受信任主框架调用，iframe 不能绕过页面脚本直调原生方法。修复首启协议原先只在登录后展示的问题，现为「同意 → 登录 → 工作区」。新增 `scripts/test-security.sh`，17 项 origin / 档案隔离回归通过；全量 Swift 类型检查、完整 Xcode Debug 模拟器构建、安装启动及干净模拟器首启冒烟通过。登录 / 刷新 / 账户切换全流程和真机验收仍待做。受沙箱限制的 exec 环境会使 Xcode Build Service 在编译前崩溃，完整构建需在非沙箱终端运行。

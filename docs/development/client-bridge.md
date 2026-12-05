@@ -510,6 +510,10 @@ window.aicHost = {
     locale: true,
     accountDelete: true
   },
+  preferences: {               // 文档开始注入的设备偏好快照
+    theme: 'auto' | 'light' | 'dark',
+    locale: 'system' | 'zh-CN' | 'en-US'
+  },
   call(method, params) {},       // Promise
   fs: {},                       // pageStorage=true 时提供 PageFS 原语
   on(event, handler) {},         // 返回 unsubscribe
@@ -520,6 +524,8 @@ window.aicHost = {
 - 网页只通过 `call()` / `on()` 使用原生能力。
 - 无 `window.aicHost` 就是纯浏览器环境，行为保持 Web 路径。
 - 功能判断必须看 `capabilities`，不能靠 UA、URL 或平台名称猜测。
+- `preferences` 只在对应 capability 为 true 时作为权威快照使用；宿主必须在 Web 首帧脚本前同步注入，Web 写入现有 localStorage 镜像后再初始化框架。运行期以 `get` 校准并订阅 changed 事件。
+- 主题和界面语言是设备级偏好，壳是唯一事实源，不按服务器或账号隔离。原生设置、Web 设置和 Web 快捷入口完全等价，全部读写同一份壳偏好；切服切账号不清。
 - 方法名使用 `^[a-z_]+$`；所有方法异步返回 Promise，失败 reject，不静默吞错。
 - 事件名使用点分层级，如 `auth.changed`。
 
@@ -542,8 +548,8 @@ window.aicHost = {
 | `notify` | `{title, body?, id?}` | `{ok}` | 本地通知 |
 | `external_open` | `{url}` | `{ok}` | 打开外部链接或其他 App |
 | `deeplink_open` | `{url}` | `{ok}` | 处理 `ivec://` 深链 |
-| `theme_get` / `theme_set` | `{value?}` | `{value}` | 主题 |
-| `locale_get` / `locale_set` | `{value?}` | `{value}` | 语言 |
+| `theme_get` / `theme_set` | get 无参数；set `{value}` | `{value}` | 主题偏好：`auto/light/dark` |
+| `locale_get` / `locale_set` | get 无参数；set `{value}` | `{value}` | 语言偏好：`system/zh-CN/en-US` |
 | `page_error` | `{message, stack?, url?}` | `{ok}` | 网页错误上报给宿主 |
 
 删除原草案中的 `auth_set_token`：网页不向宿主上传长期 token，宿主也不通过桥把 token 暴露给网页。
@@ -577,11 +583,11 @@ page 是**设备级本地空间**，不按服务器或 uid 隔离，切服/切�
 |---|---|---|
 | `auth.changed` | `{signedIn, user, expiresAt}` | 登录、刷新、登出、账户切换后的状态同步 |
 | `server.changed` | `{server}` | 服务地址变化，网页保存状态后重载 |
-| `theme.changed` | `{value}` | 系统或宿主主题变化 |
-| `locale.changed` | `{value}` | 宿主语言变化 |
+| `theme.changed` | `{value}` | 主题偏好变化；auto 下系统实际深浅色变化不发此事件 |
+| `locale.changed` | `{value}` | 界面语言偏好变化；system 下 Web 自行用 languagechange 重解析 |
 | `navigate` | `{path}` | 深链或通知要求网页跳转 |
 
-`page.error` 不是宿主事件，已改为页面调用 `page_error`。
+`page.error` 不是宿主事件，已改为页面调用 `page_error`。偏好事件只在值实际变化并持久化成功后广播；同值 set 返回当前值但不重复广播。非法值必须 reject。原生 → Web 应用事件时抑制回写，Web 主动修改才调用 set；写入失败恢复到最后权威值并显式提示。
 
 ### 7.4 三端实现映射
 

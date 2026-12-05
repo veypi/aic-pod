@@ -15,9 +15,9 @@
 
 | 端 | 已落地 | 验证状态 | 主要缺口 |
 | --- | --- | --- | --- |
-| iOS | 原生登录 / 注册 / 验证码与第三方授权、Keychain 登录档案、Cookie 镜像、singleflight 刷新、WKWebView 工作区、首启协议、完整设置、退出登录、`aicHost` 认证桥；服务器身份统一按完整 origin 隔离，桥校验主框架与实际调用 origin | 2026-12-05 全量 Swift 类型检查、完整 Xcode Debug 模拟器构建、安装与启动通过；干净模拟器验证首启协议先于登录；17 项 origin / 档案隔离回归通过 | 登录 / 刷新 / 账户切换全流程与真机验收；文件、分享、剪贴板、通知、深链、主题 / 语言桥；TestFlight / App Store 发布收尾 |
+| iOS | 原生登录 / 注册 / 验证码与第三方授权、Keychain 登录档案、Cookie 镜像、singleflight 刷新、WKWebView 工作区、首启协议、完整设置、退出登录、`aicHost` 认证桥；服务器身份统一按完整 origin 隔离，桥校验主框架与实际调用 origin | 2026-12-05 全量 Swift 类型检查、完整 Xcode Debug 模拟器构建、安装与启动通过；干净模拟器验证首启协议先于登录；17 项 origin / 档案隔离回归通过 | 登录 / 刷新 / 账户切换全流程与真机验收；文件、分享、剪贴板、通知、深链；TestFlight / App Store 发布收尾 |
 | Android | Kotlin 原生登录、Keystore 加密登录档案、认证管理器、WebView 工作区、`aicHost` 第一版 | **尚未经过 Gradle 构建验证**，不能视为可运行版本 | 先完成构建；再补协议同意、完整设置、验证码 / 第三方登录及阶段 6 能力 |
-| HarmonyOS | API 26 ArkTS 工程、首启协议、密码 / 验证码 / redirect 第三方登录、Asset Store 档案、Cookie 同步、singleflight 刷新、设置、ArkWeb 工作区与 `aicHost` | 2026-12-05 Debug / Release 未签名 HAP 均复验构建成功，ArkTS 零错误、既有静态检查警告仍在；未做模拟器 / 真机验收 | 阶段 6 能力、signed.app、设备全流程与 AGC 发布 |
+| HarmonyOS | API 26 ArkTS 工程、首启协议、密码 / 验证码 / redirect 第三方登录、Asset Store 档案、Cookie 同步、singleflight 刷新、设置、ArkWeb 工作区与 `aicHost` | 2026-12-05 Debug / Release 未签名 HAP 均复验构建成功，偏好 9 项 node 测试通过；ArkTS 零错误、既有静态检查警告仍在；未做模拟器 / 真机验收 | 阶段 6 能力、signed.app、设备全流程与 AGC 发布 |
 
 iOS 登录态持久化已针对模拟器未签名导致 Keychain `-34018` 的根因完成修复：Debug 恢复 ad-hoc 签名，Debug / Release 共用 entitlements，Keychain 写失败显式报错。Keychain 档案键使用完整 origin，不再混用同主机不同端口。完整构建与首启冒烟不能替代登录全流程和设备验收。
 
@@ -111,7 +111,7 @@ iOS 登录态持久化已针对模拟器未签名导致 Keychain `-34018` 的根
 - 隐私：用户协议、隐私政策。
 - 关于：版本、开源地址、许可证。
 
-工作区仍由平台 Web 提供自己的业务设置；原生设置只管理壳、服务器、账户与系统偏好，不复制平台设置页。
+工作区仍由平台 Web 提供自己的业务设置；原生设置只管理壳、服务器、账户与系统偏好，不复制平台设置页。主题与界面语言例外地同时出现在原生设置、Web 设置和 Web 快捷入口中：这些入口完全等价，读写同一份设备级壳偏好并双向同步，不分“内部值”和“外部值”。
 
 ## 五、统一能力面
 
@@ -123,7 +123,7 @@ iOS 登录态持久化已针对模拟器未签名导致 Keychain `-34018` 的根
 | P0 | 协议同意、设置、服务器地址 | 三端原生流程一致 |
 | P1 | `files_pick` / `files_save` | 会话附件与成果导出，使用系统文件选择器 |
 | P1 | `share` / `clipboard_*` / `external_open` | 系统分享、复制和外部链接 |
-| P1 | `theme_*` / `locale_*` | 原生壳与网页偏好一致 |
+| P1 | `theme_*` / `locale_*` | 原生壳与网页偏好一致；iOS / HarmonyOS 已落地，Android 待跟进 |
 | P2 | `deeplink_open` / `navigate` | 邮件、分享链接唤起指定工作区页面 |
 | P2 | `notify` | 第一版只接本地通知；远程厂商推送另行设计 |
 
