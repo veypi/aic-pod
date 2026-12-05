@@ -11,8 +11,6 @@ import SwiftUI
 @MainActor
 final class SettingsViewModel: ObservableObject {
     @Published var serverText: String
-    @Published var theme: AppTheme
-    @Published var language: AppLanguage
     @Published var errorMessage: String?
     /// 协议地址（后台配置；未配置则不显示对应入口）。
     @Published var termsURL: String?
@@ -25,8 +23,6 @@ final class SettingsViewModel: ObservableObject {
         self.config = config
         self.auth = auth
         serverText = config.server.absoluteString
-        theme = config.theme
-        language = config.language
     }
 
     /// 已登录账号（由原生认证管理器持有）。
@@ -65,14 +61,18 @@ final class SettingsViewModel: ObservableObject {
         errorMessage = nil
     }
 
+    /// 主题：唯一真源在 config，网页改了原生这边也跟着变。
+    var theme: AppTheme { config.theme }
+
+    /// 界面语言：唯一真源在 config，网页改了原生这边也跟着变。
+    var language: AppLanguage { config.language }
+
     func saveTheme(_ value: AppTheme) {
-        theme = value
-        config.theme = value
+        config.setTheme(value)
     }
 
     func saveLanguage(_ value: AppLanguage) {
-        language = value
-        config.language = value
+        config.setLanguage(value)
     }
 
     /// 读取两份协议地址（用户协议 / 隐私政策）。

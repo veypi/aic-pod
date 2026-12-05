@@ -66,7 +66,7 @@ struct BrandThemeModifier: ViewModifier {
 
     private var scheme: ColorScheme? {
         switch theme {
-        case .system: return nil
+        case .auto: return nil
         case .light: return .light
         case .dark: return .dark
         }

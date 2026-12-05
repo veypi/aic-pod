@@ -4,6 +4,7 @@
 #
 # 用法：
 #   bash scripts/build.sh                # 模拟器 Debug 构建
+#   bash scripts/build.sh watch          # watchOS Simulator Debug 构建
 #   bash scripts/build.sh device         # 真机 Release 归档（需签名配置）
 #   bash scripts/build.sh run            # 装到 iPhone 18 Pro 模拟器并启动
 #
@@ -47,6 +48,14 @@ case "${1:-sim}" in
       -archivePath "$root/.build/IvecAI.xcarchive" \
       archive
     ;;
+  watch)
+    xcodebuild -project "$project" -scheme IvecWatch \
+      -sdk watchsimulator \
+      -destination 'generic/platform=watchOS Simulator' \
+      -configuration Debug \
+      -derivedDataPath "$derived" \
+      build
+    ;;
   run)
     xcodebuild -project "$project" -scheme "$scheme" \
       -sdk iphonesimulator \
@@ -60,7 +69,7 @@ case "${1:-sim}" in
     xcrun simctl launch "iPhone 18 Pro" "$bundle"
     ;;
   *)
-    echo "用法: build.sh [sim|device|run]"
+    echo "用法: build.sh [sim|watch|device|run]"
     exit 1
     ;;
 esac

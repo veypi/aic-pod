@@ -8,18 +8,6 @@
 
 import Foundation
 
-/// 桥方法不支持时的错误（明确失败，不静默回退 Web）。
-enum BridgeError: LocalizedError {
-    case unsupported(String)
-
-    var errorDescription: String? {
-        switch self {
-        case let .unsupported(method):
-            return "unsupported aicHost method: \(method)"
-        }
-    }
-}
-
 @MainActor
 final class AppCoordinator: ObservableObject {
     /// 网页要求回到原生登录页（登出后、或网页发现未登录）。
@@ -31,12 +19,21 @@ final class AppCoordinator: ObservableObject {
 
     let auth: AuthManager
     let bridge = AicHostBridge()
+    /// 设备偏好与服务地址的真源（切服切账号都不清偏好）。
+    let config: ServerConfig
+    /// 偏好对外接口：网页与原生设置页共用。
+    let preferences: PreferenceHub
     private let pageStorage = PageStorage()
+    private let watch: WatchConnectivityService
 
-    init(server: URL) {
-        let auth = AuthManager(server: server)
+    init(config: ServerConfig) {
+        let auth = AuthManager(server: config.server)
         self.auth = auth
-        bridge.trustedServer = server
+        self.config = config
+        let hub = PreferenceHub(store: config.preferences)
+        self.preferences = hub
+        watch = WatchConnectivityService(auth: auth)
+        bridge.trustedServer = config.server
         bridge.handler = { [weak self] method, params in
             guard let self else { return [:] }
             AicLog.debug("bridge call \(method)")
@@ -44,8 +41,18 @@ final class AppCoordinator: ObservableObject {
         }
         auth.onStateChange = { [weak self] state in
             self?.bridge.emit("auth.changed", state.dictionary)
+            self?.watch.authStateChanged()
+        }
+        // 偏好只有一条路径：任何来源（原生设置页 / 网页）改了，
+        // 都由这里刷新桥快照并广播事件。
+        bridge.applyPreferences(hub.snapshot)
+        hub.onChange = { [weak self] kind, value in
+            guard let self else { return }
+            self.bridge.applyPreferences(self.preferences.snapshot,
+                                        change: (kind: kind, value: value))
         }
         auth.restore()
+        watch.start()
     }
 
     /// 平台地址变化：换服务器即换登录档案。
@@ -98,6 +105,8 @@ final class AppCoordinator: ObservableObject {
         case "settings_open":
             showsSettings = true
             return ["ok": true]
+        case "theme_get", "theme_set", "locale_get", "locale_set":
+            return try preferences.call(method, params)
         case "page_error":
             pageError = params["message"] as? String
             return ["ok": true]

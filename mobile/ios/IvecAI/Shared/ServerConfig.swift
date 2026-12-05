@@ -2,8 +2,10 @@
 //  ServerConfig.swift
 //  aic-pod · mobile/ios
 //
-//  服务域名、主题、语言等壳侧本地配置。放在 UserDefaults：
+//  服务域名、协议同意等壳侧本地配置。放在 UserDefaults：
 //  这些是「这台设备的偏好」，不是凭据；凭据走 Keychain。
+//
+//  主题与语言在 PreferenceStore（设备级，不按服务器或账号隔离）。
 //
 
 import Foundation
@@ -25,8 +27,6 @@ final class ServerConfig: ObservableObject {
 
     private enum Key {
         static let server = "ivec.server"
-        static let theme = "ivec.theme"
-        static let language = "ivec.language"
         static let consent = "ivec.consent"
     }
 
@@ -35,15 +35,16 @@ final class ServerConfig: ObservableObject {
         didSet { defaults.set(server.absoluteString, forKey: Key.server) }
     }
 
+    /// 设备偏好真源：主题与语言。
+    let preferences: PreferenceStore
+
     /// 主题：跟随系统 / 浅色 / 深色。
-    @Published var theme: AppTheme {
-        didSet { defaults.set(theme.rawValue, forKey: Key.theme) }
-    }
+    /// 写入口只有 setTheme（原生设置页与网页共用）。
+    @Published private(set) var theme: AppTheme
 
     /// 界面语言：跟随系统 / 中文 / English。
-    @Published var language: AppLanguage {
-        didSet { defaults.set(language.rawValue, forKey: Key.language) }
-    }
+    /// 写入口只有 setLanguage。
+    @Published private(set) var language: AppLanguage
 
     /// 首启协议同意状态：记录同意时间与当时的协议清单。
     @Published var consent: ConsentRecord? {
@@ -60,8 +61,7 @@ final class ServerConfig: ObservableObject {
     var resolvedLanguage: AppLanguage {
         switch language {
         case .system:
-            let code = Locale.current.language.languageCode?.identifier ?? "zh"
-            return code == "en" ? .en : .zh
+            return .resolve(systemLanguageCode: Locale.current.language.languageCode?.identifier)
         case .zh: return .zh
         case .en: return .en
         }
@@ -99,8 +99,11 @@ final class ServerConfig: ObservableObject {
 
         let raw = defaults.string(forKey: Key.server) ?? ""
         server = URL(string: raw) ?? AppConfig.defaultServer
-        theme = AppTheme(rawValue: defaults.string(forKey: Key.theme) ?? "") ?? .system
-        language = AppLanguage(rawValue: defaults.string(forKey: Key.language) ?? "") ?? .system
+
+        let store = PreferenceStore(defaults: defaults)
+        preferences = store
+        theme = store.theme
+        language = store.language
 
         if let data = defaults.data(forKey: Key.consent),
            let record = try? JSONDecoder().decode(ConsentRecord.self, from: data) {
@@ -108,46 +111,37 @@ final class ServerConfig: ObservableObject {
         } else {
             consent = nil
         }
+
+        // 偏好真变了才同步给界面：网页改了，原生设置页也跟着变。
+        store.observe { [weak self] kind, _ in
+            guard let self else { return }
+            switch kind {
+            case .theme: self.theme = self.preferences.theme
+            case .locale: self.language = self.preferences.language
+            }
+        }
+    }
+
+    /// 写主题。同值是 no-op（不通知、不广播）。
+    @discardableResult
+    func setTheme(_ value: AppTheme) -> Bool {
+        preferences.setTheme(value)
+    }
+
+    /// 写语言。同值是 no-op（不通知、不广播）。
+    @discardableResult
+    func setLanguage(_ value: AppLanguage) -> Bool {
+        preferences.setLanguage(value)
+    }
+
+    /// 当前偏好快照（注入网页 window.aicHost.preferences 用）。
+    var preferenceSnapshot: PreferenceSnapshot {
+        preferences.snapshot
     }
 
     /// 同意记录：勾选时间 + 当时展示的协议清单（合规留痕的本地一半）。
     struct ConsentRecord: Codable, Equatable {
         var agreedAt: Date
         var documents: [LegalDocument]
-    }
-}
-
-enum AppTheme: String, CaseIterable, Identifiable {
-    case system
-    case light
-    case dark
-
-    var id: String { rawValue }
-
-    /// 展示名（本地化 key）。
-    var titleKey: String {
-        switch self {
-        case .system: return "settings.follow_system"
-        case .light: return "settings.light"
-        case .dark: return "settings.dark"
-        }
-    }
-}
-
-enum AppLanguage: String, CaseIterable, Identifiable {
-    case system
-    /// 语言码与 client-bridge/l10n.json 的键一致。
-    case zh = "zh-CN"
-    case en = "en-US"
-
-    var id: String { rawValue }
-
-    /// 展示名（本地化 key）。
-    var titleKey: String {
-        switch self {
-        case .system: return "settings.follow_system"
-        case .zh: return "settings.chinese"
-        case .en: return "settings.english"
-        }
     }
 }

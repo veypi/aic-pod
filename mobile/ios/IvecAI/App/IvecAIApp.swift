@@ -15,7 +15,7 @@ struct IvecAIApp: App {
     init() {
         let config = ServerConfig.shared
         _config = StateObject(wrappedValue: config)
-        _coordinator = StateObject(wrappedValue: AppCoordinator(server: config.server))
+        _coordinator = StateObject(wrappedValue: AppCoordinator(config: config))
     }
 
     var body: some Scene {

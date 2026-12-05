@@ -38,12 +38,12 @@ struct WebViewContainer: UIViewRepresentable {
 
         let controller = WKUserContentController()
         controller.add(bridge, name: AicHostBridge.messageName)
-        controller.addUserScript(WKUserScript(
-            source: AicHostBridge.script,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true
-        ))
-        controller.addUserScript(WebViewContainer.errorProbeScript)
+        Coordinator.installScripts(controller, preferences: bridge.preferences)
+        // 偏好变了就重装注入脚本：桥脚本带快照，下次 documentStart 必须是新值。
+        bridge.onPreferencesChanged = { [weak controller] snapshot in
+            guard let controller else { return }
+            Coordinator.installScripts(controller, preferences: snapshot)
+        }
         configuration.userContentController = controller
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
@@ -143,6 +143,19 @@ struct WebViewContainer: UIViewRepresentable {
             self.platformServer = platformServer
             self.onLoad = onLoad
             self.onFail = onFail
+        }
+
+        /// 重装注入脚本：桥脚本里带当前偏好快照，
+        /// 偏好变了必须重装，否则下一次 documentStart 注入的是旧值。
+        static func installScripts(_ controller: WKUserContentController,
+                                   preferences: PreferenceSnapshot) {
+            controller.removeAllUserScripts()
+            controller.addUserScript(WKUserScript(
+                source: AicHostBridge.script(preferences: preferences),
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: true
+            ))
+            controller.addUserScript(WebViewContainer.errorProbeScript)
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

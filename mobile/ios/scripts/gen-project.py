@@ -1,18 +1,11 @@
 #!/usr/bin/env python3
-"""
-gen-project.py — 生成 IvecAI.xcodeproj
+"""生成 IvecAI.xcodeproj：iOS App + 单 target watchOS App。
 
-mbp 上没有 xcodegen / tuist，工程文件由本脚本产出（可重复执行，结果稳定）。
-只做一件事：把 IvecAI/ 下的源码与资源写进一个单 target 的 iOS App 工程。
-
-用法：
-    python3 scripts/gen-project.py
-    python3 scripts/gen-project.py --project-name IvecAI --bundle-id com.ivec.ai
+mbp 上不依赖 xcodegen / tuist；源码增删后重复执行即可。
 """
 
 import argparse
 import hashlib
-import os
 import sys
 from pathlib import Path
 
@@ -30,18 +23,12 @@ FILE_TYPES = {
     ".sh": "text.script.sh",
     ".py": "text.script.python",
 }
-
-SOURCE_EXTS = {".swift"}
 RESOURCE_NAMES = {"Assets.xcassets", "PrivacyInfo.xcprivacy"}
-# 字体随包发（三方登录品牌图标用 FA Brands，需在 Info.plist 的 UIAppFonts 声明）。
 RESOURCE_EXTS = {".ttf", ".otf"}
-
-# 仓外共享资源：文案单一真源在 client-bridge/l10n.json（相对工程目录）。
 EXTERNAL_RESOURCES = [("l10n.json", "../../client-bridge/l10n.json")]
 
 
 def uid(*parts: str) -> str:
-    """稳定 UUID：同样的输入永远得到同样的标识（工程文件可重复生成）。"""
     digest = hashlib.sha1("::".join(parts).encode("utf-8")).hexdigest().upper()
     return digest[:24]
 
@@ -51,6 +38,7 @@ class Project:
                  deployment_target: str, marketing_version: str, build_version: str):
         self.root = root
         self.project_name = project_name
+        self.watch_name = "IvecWatch"
         self.bundle_id = bundle_id
         self.team_id = team_id
         self.deployment_target = deployment_target
@@ -59,25 +47,21 @@ class Project:
         self.objects: list[str] = []
         self.file_refs: dict[str, str] = {}
 
-    # ---------- 收集文件 ----------
-    def collect(self) -> tuple[list[Path], list[Path]]:
+    def collect(self, directory: str) -> tuple[list[Path], list[Path]]:
         sources, resources = [], []
-        base = self.root / "IvecAI"
-        for path in sorted(base.rglob("*")):
+        for path in sorted((self.root / directory).rglob("*")):
             if path.name.startswith("."):
                 continue
             if path.is_dir():
-                # xcassets 是目录，但它是资源（会被 actool 编译成 Assets.car）。
                 if path.suffix == ".xcassets":
                     resources.append(path)
                 continue
-            if path.suffix in SOURCE_EXTS:
+            if path.suffix == ".swift":
                 sources.append(path)
             elif path.name in RESOURCE_NAMES or path.suffix in RESOURCE_EXTS:
                 resources.append(path)
         return sources, resources
 
-    # ---------- pbxproj 片段 ----------
     def file_ref(self, path: Path) -> str:
         rel = path.relative_to(self.root)
         key = str(rel)
@@ -86,25 +70,24 @@ class Project:
         ref = uid("fileref", key)
         self.file_refs[key] = ref
         kind = FILE_TYPES.get(path.suffix, "text")
-        name = path.name
         self.objects.append(
-            f'\t\t{ref} /* {name} */ = {{isa = PBXFileReference; '
-            f'lastKnownFileType = {kind}; path = "{name}"; sourceTree = "<group>"; }};'
+            f'\t\t{ref} /* {path.name} */ = {{isa = PBXFileReference; '
+            f'lastKnownFileType = {kind}; path = "{path.name}"; sourceTree = "<group>"; }};'
         )
         return ref
 
-    def build_file(self, path: Path, phase: str) -> str:
-        ref = self.file_ref(path)
-        build = uid("buildfile", phase, str(path.relative_to(self.root)))
+    def build_file(self, ref: str, name: str, target: str, phase: str) -> str:
+        build = uid("buildfile", target, phase, ref)
         self.objects.append(
-            f'\t\t{build} /* {path.name} in {phase} */ = {{isa = PBXBuildFile; '
-            f'fileRef = {ref} /* {path.name} */; }};'
+            f'\t\t{build} /* {name} in {phase} */ = {{isa = PBXBuildFile; '
+            f'fileRef = {ref} /* {name} */; }};'
         )
         return build
 
-    def group_tree(self) -> tuple[str, str]:
-        """建立与磁盘目录一致的 group 树，返回 (mainGroupId, appGroupId)。"""
-        base = self.root / "IvecAI"
+    def path_build(self, path: Path, target: str, phase: str) -> str:
+        return self.build_file(self.file_ref(path), path.name, target, phase)
+
+    def group_tree(self, products: list[str]) -> str:
         groups: dict[str, str] = {}
 
         def group_for(rel_dir: Path) -> str:
@@ -115,135 +98,156 @@ class Project:
             groups[key] = gid
             children: list[str] = []
             for child in sorted((self.root / rel_dir).iterdir()):
+                if child.name.startswith("."):
+                    continue
                 if child.is_dir():
-                    # xcassets 必须是一个资源引用（folder.assetcatalog）：当成普通
-                    # group 的话 Xcode 不会编译出 Assets.car，图标与图片都进不了包。
                     if child.suffix == ".xcassets":
                         children.append(self.file_ref(child))
                     else:
                         children.append(group_for(child.relative_to(self.root)))
-                elif child.is_file() and not child.name.startswith("."):
+                elif child.is_file():
                     children.append(self.file_ref(child))
-            path_attr = f'path = "{rel_dir.name}"; ' if rel_dir != Path(".") else ""
             self.objects.append(
-                f'\t\t{gid} /* {rel_dir.name or "IvecAI"} */ = {{isa = PBXGroup; '
-                f'children = ({", ".join(children)}); {path_attr}sourceTree = "<group>"; }};'
+                f'\t\t{gid} /* {rel_dir.name} */ = {{isa = PBXGroup; '
+                f'children = ({", ".join(children)}); path = "{rel_dir.name}"; sourceTree = "<group>"; }};'
             )
             return gid
 
-        app_group = group_for(base.relative_to(self.root))
-        return app_group, app_group
+        app_group = group_for(Path("IvecAI"))
+        watch_group = group_for(Path("IvecWatch"))
+        shared_group = group_for(Path("Shared"))
+        products_group = uid("group", "Products")
+        self.objects.append(
+            f'\t\t{products_group} /* Products */ = {{isa = PBXGroup; '
+            f'children = ({", ".join(products)}); name = Products; sourceTree = "<group>"; }};'
+        )
+        main_group = uid("group", "main")
+        self.objects.append(
+            f'\t\t{main_group} = {{isa = PBXGroup; '
+            f'children = ({app_group}, {watch_group}, {shared_group}, {products_group}); sourceTree = "<group>"; }};'
+        )
+        return main_group
 
-    # ---------- 仓外共享资源 ----------
-    def external_resources(self) -> list[str]:
-        """把仓外共享文件（如 client-bridge/l10n.json）挂进 Resources 阶段。"""
+    def phase(self, kind: str, name: str, target: str, files: list[str],
+              dst_path: str = "") -> str:
+        phase_id = uid("phase", target, name)
+        extra = ""
+        if kind == "PBXCopyFilesBuildPhase":
+            extra = f'dstPath = "{dst_path}"; dstSubfolderSpec = 16; name = "{name}"; '
+        self.objects.append(
+            f'\t\t{phase_id} /* {name} */ = {{isa = {kind}; {extra}'
+            f'buildActionMask = 2147483647; files = ({", ".join(files)}); '
+            f'runOnlyForDeploymentPostprocessing = 0; }};'
+        )
+        return phase_id
+
+    def external_resources(self, target: str) -> list[str]:
         builds = []
         for name, relative in EXTERNAL_RESOURCES:
             ref = uid("fileref", "external", name)
-            self.objects.append(
-                f'\t\t{ref} /* {name} */ = {{isa = PBXFileReference; '
-                f'lastKnownFileType = text.json; name = "{name}"; path = "{relative}"; '
-                f'sourceTree = SOURCE_ROOT; }};'
-            )
-            build = uid("buildfile", "Resources", "external", name)
-            self.objects.append(
-                f'\t\t{build} /* {name} in Resources */ = {{isa = PBXBuildFile; '
-                f'fileRef = {ref} /* {name} */; }};'
-            )
-            builds.append(build)
+            key = "external/" + name
+            if key not in self.file_refs:
+                self.file_refs[key] = ref
+                self.objects.append(
+                    f'\t\t{ref} /* {name} */ = {{isa = PBXFileReference; '
+                    f'lastKnownFileType = text.json; name = "{name}"; path = "{relative}"; '
+                    f'sourceTree = SOURCE_ROOT; }};'
+                )
+            builds.append(self.build_file(ref, name, target, "Resources"))
         return builds
 
-    # ---------- 主生成 ----------
-    def generate(self) -> str:
-        sources, resources = self.collect()
-        app_group, _ = self.group_tree()
-
-        product_ref = uid("product", self.project_name)
+    def product(self, name: str) -> str:
+        ref = uid("product", name)
         self.objects.append(
-            f'\t\t{product_ref} /* {self.project_name}.app */ = {{isa = PBXFileReference; '
+            f'\t\t{ref} /* {name}.app */ = {{isa = PBXFileReference; '
             f'explicitFileType = wrapper.application; includeInIndex = 0; '
-            f'path = {self.project_name}.app; sourceTree = BUILT_PRODUCTS_DIR; }};'
+            f'path = {name}.app; sourceTree = BUILT_PRODUCTS_DIR; }};'
         )
+        return ref
 
-        main_group = uid("group", "main")
+    def target(self, name: str, product_ref: str, product_type: str,
+               phases: list[str], dependencies: list[str], config_list: str) -> str:
+        target_id = uid("target", name)
         self.objects.append(
-            f'\t\t{main_group} = {{isa = PBXGroup; children = ({app_group}, {product_ref}); '
-            f'sourceTree = "<group>"; }};'
-        )
-
-        source_builds = [self.build_file(p, "Sources") for p in sources]
-        resource_builds = [self.build_file(p, "Resources") for p in resources]
-        resource_builds += self.external_resources()
-
-        sources_phase = uid("phase", "sources")
-        self.objects.append(
-            f'\t\t{sources_phase} /* Sources */ = {{isa = PBXSourcesBuildPhase; '
-            f'buildActionMask = 2147483647; files = ({", ".join(source_builds)}); '
-            f'runOnlyForDeploymentPostprocessing = 0; }};'
-        )
-        resources_phase = uid("phase", "resources")
-        self.objects.append(
-            f'\t\t{resources_phase} /* Resources */ = {{isa = PBXResourcesBuildPhase; '
-            f'buildActionMask = 2147483647; files = ({", ".join(resource_builds)}); '
-            f'runOnlyForDeploymentPostprocessing = 0; }};'
-        )
-        frameworks_phase = uid("phase", "frameworks")
-        self.objects.append(
-            f'\t\t{frameworks_phase} /* Frameworks */ = {{isa = PBXFrameworksBuildPhase; '
-            f'buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; }};'
-        )
-
-        target_id = uid("target", self.project_name)
-        target_config_list = uid("configlist", "target", self.project_name)
-        project_config_list = uid("configlist", "project", self.project_name)
-
-        target = (
-            f'\t\t{target_id} /* {self.project_name} */ = {{\n'
+            f'\t\t{target_id} /* {name} */ = {{\n'
             f'\t\t\tisa = PBXNativeTarget;\n'
-            f'\t\t\tbuildConfigurationList = {target_config_list} /* Build configuration list for PBXNativeTarget "{self.project_name}" */;\n'
-            f'\t\t\tbuildPhases = (\n'
-            f'\t\t\t\t{sources_phase} /* Sources */,\n'
-            f'\t\t\t\t{frameworks_phase} /* Frameworks */,\n'
-            f'\t\t\t\t{resources_phase} /* Resources */,\n'
-            f'\t\t\t);\n'
-            f'\t\t\tbuildRules = (\n\t\t\t);\n'
-            f'\t\t\tdependencies = (\n\t\t\t);\n'
-            f'\t\t\tname = {self.project_name};\n'
-            f'\t\t\tproductName = {self.project_name};\n'
-            f'\t\t\tproductReference = {product_ref} /* {self.project_name}.app */;\n'
-            f'\t\t\tproductType = "com.apple.product-type.application";\n'
+            f'\t\t\tbuildConfigurationList = {config_list} /* Build configuration list for PBXNativeTarget "{name}" */;\n'
+            f'\t\t\tbuildPhases = ({", ".join(phases)});\n'
+            f'\t\t\tbuildRules = ();\n'
+            f'\t\t\tdependencies = ({", ".join(dependencies)});\n'
+            f'\t\t\tname = {name};\n'
+            f'\t\t\tproductName = {name};\n'
+            f'\t\t\tproductReference = {product_ref} /* {name}.app */;\n'
+            f'\t\t\tproductType = "{product_type}";\n'
             '\t\t};'
         )
-        self.objects.append(target)
+        return target_id
 
-        project_id = uid("project", self.project_name)
-        project = (
-            f'\t\t{project_id} /* Project object */ = {{\n'
-            f'\t\t\tisa = PBXProject;\n'
-            f'\t\t\tattributes = {{\n'
-            f'\t\t\t\tBuildIndependentTargetsInParallel = 1;\n'
-            f'\t\t\t\tLastSwiftUpdateCheck = 1600;\n'
-            f'\t\t\t\tLastUpgradeCheck = 1600;\n'
-            f'\t\t\t\tTargetAttributes = {{\n'
-            f'\t\t\t\t\t{target_id} = {{\n\t\t\t\t\t\t\tCreatedOnToolsVersion = 16.0;\n'
-            f'\t\t\t\t\t}};\n'
-            f'\t\t\t\t}};\n'
-            f'\t\t\t}};\n'
-            f'\t\t\tbuildConfigurationList = {project_config_list} /* Build configuration list for PBXProject "{self.project_name}" */;\n'
-            f'\t\t\tcompatibilityVersion = "Xcode 15.0";\n'
-            f'\t\t\tdevelopmentRegion = en;\n'
-            f'\t\t\thasScannedForEncodings = 0;\n'
-            f'\t\t\tknownRegions = (\n\t\t\t\ten,\n\t\t\t\tBase,\n\t\t\t\tzh_CN,\n\t\t\t);\n'
-            f'\t\t\tmainGroup = {main_group};\n'
-            f'\t\t\tproductRefGroup = {main_group} /* Products */;\n'
-            f'\t\t\tprojectDirPath = "";\n'
-            f'\t\t\tprojectRoot = "";\n'
-            f'\t\t\ttargets = (\n\t\t\t\t{target_id} /* {self.project_name} */,\n\t\t\t\t);\n'
-            '\t\t};'
+    def dependency(self, project_id: str, watch_target: str) -> str:
+        proxy = uid("proxy", "watch")
+        dependency = uid("dependency", "watch")
+        self.objects.append(
+            f'\t\t{proxy} = {{isa = PBXContainerItemProxy; containerPortal = {project_id}; '
+            f'proxyType = 1; remoteGlobalIDString = {watch_target}; remoteInfo = {self.watch_name}; }};'
         )
-        self.objects.append(project)
+        self.objects.append(
+            f'\t\t{dependency} = {{isa = PBXTargetDependency; target = {watch_target}; '
+            f'targetProxy = {proxy}; }};'
+        )
+        return dependency
 
-        # ---- 构建设置 ----
+    def configurations(self, scope: str, name: str,
+                       debug: list[tuple[str, str]], release: list[tuple[str, str]]) -> str:
+        ids = []
+        for configuration, settings in (("Debug", debug), ("Release", release)):
+            cid = uid("config", scope, name, configuration)
+            ids.append(cid)
+            body = "\n".join(f'\t\t\t\t{k} = {v};' for k, v in settings)
+            self.objects.append(
+                f'\t\t{cid} /* {configuration} */ = {{isa = XCBuildConfiguration; '
+                f'buildSettings = {{\n{body}\n\t\t\t}}; name = {configuration}; }};'
+            )
+        list_id = uid("configlist", scope, name)
+        self.objects.append(
+            f'\t\t{list_id} /* Build configuration list for {scope} "{name}" */ = {{'
+            f'isa = XCConfigurationList; buildConfigurations = ({ids[0]}, {ids[1]}); '
+            f'defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; }};'
+        )
+        return list_id
+
+    def generate(self) -> str:
+        app_sources, app_resources = self.collect("IvecAI")
+        watch_sources, watch_resources = self.collect("IvecWatch")
+        shared = self.root / "Shared" / "WatchContract.swift"
+        app_sources.append(shared)
+        watch_sources.append(shared)
+        # 复用同一份商店图标与隐私清单，不维护第二份二进制资源。
+        watch_resources += [
+            self.root / "IvecAI" / "Resources" / "Assets.xcassets",
+            self.root / "IvecAI" / "Resources" / "PrivacyInfo.xcprivacy",
+        ]
+
+        app_product = self.product(self.project_name)
+        watch_product = self.product(self.watch_name)
+        main_group = self.group_tree([app_product, watch_product])
+
+        app_phases = [
+            self.phase("PBXSourcesBuildPhase", "Sources", self.project_name,
+                       [self.path_build(p, self.project_name, "Sources") for p in app_sources]),
+            self.phase("PBXFrameworksBuildPhase", "Frameworks", self.project_name, []),
+            self.phase("PBXResourcesBuildPhase", "Resources", self.project_name,
+                       [self.path_build(p, self.project_name, "Resources") for p in app_resources]
+                       + self.external_resources(self.project_name)),
+        ]
+        watch_phases = [
+            self.phase("PBXSourcesBuildPhase", "Sources", self.watch_name,
+                       [self.path_build(p, self.watch_name, "Sources") for p in watch_sources]),
+            self.phase("PBXFrameworksBuildPhase", "Frameworks", self.watch_name, []),
+            self.phase("PBXResourcesBuildPhase", "Resources", self.watch_name,
+                       [self.path_build(p, self.watch_name, "Resources") for p in watch_resources]
+                       + self.external_resources(self.watch_name)),
+        ]
+
         project_common = [
             ("ALWAYS_SEARCH_USER_PATHS", "NO"),
             ("CLANG_ANALYZER_NONNULL", "YES"),
@@ -261,7 +265,7 @@ class Project:
             ("DEBUG_INFORMATION_FORMAT", "dwarf"),
             ("ENABLE_TESTABILITY", "YES"),
             ("GCC_OPTIMIZATION_LEVEL", "0"),
-            ("GCC_PREPROCESSOR_DEFINITIONS", '(\n\t\t\t\t\t"DEBUG=1",\n\t\t\t\t\t"$(inherited)",\n\t\t\t\t)'),
+            ("GCC_PREPROCESSOR_DEFINITIONS", '("DEBUG=1", "$(inherited)")'),
             ("MTL_ENABLE_DEBUG_INFO", "INCLUDE_SOURCE"),
             ("ONLY_ACTIVE_ARCH", "YES"),
             ("SWIFT_ACTIVE_COMPILATION_CONDITIONS", '"DEBUG $(inherited)"'),
@@ -275,82 +279,128 @@ class Project:
             ("SWIFT_OPTIMIZATION_LEVEL", '"-O"'),
             ("VALIDATE_PRODUCT", "YES"),
         ]
-        target_common = [
+        project_config = self.configurations("PBXProject", self.project_name, project_debug, project_release)
+
+        app_common = [
+            ("ASSETCATALOG_COMPILER_APPICON_NAME", "AppIcon"),
+            ("CODE_SIGN_STYLE", "Automatic"),
+            ("CODE_SIGN_ENTITLEMENTS", "IvecAI/IvecAI.entitlements"),
+            ("CURRENT_PROJECT_VERSION", self.build_version),
+            ("DEVELOPMENT_TEAM", self.team_id),
+            ("ENABLE_PREVIEWS", "YES"),
+            ("GENERATE_INFOPLIST_FILE", "NO"),
+            ("INFOPLIST_FILE", "IvecAI/Resources/Info.plist"),
+            ("LD_RUNPATH_SEARCH_PATHS", '("$(inherited)", "@executable_path/Frameworks")'),
+            ("MARKETING_VERSION", self.marketing_version),
+            ("PRODUCT_BUNDLE_IDENTIFIER", self.bundle_id),
+            ("PRODUCT_NAME", '"$(TARGET_NAME)"'),
+            ("SUPPORTED_PLATFORMS", '"iphoneos iphonesimulator"'),
+            ("SWIFT_EMIT_LOC_STRINGS", "YES"),
+            ("TARGETED_DEVICE_FAMILY", '"1,2"'),
+        ]
+        app_debug = app_common + [
+            ("CODE_SIGNING_ALLOWED", "YES"),
+            ("CODE_SIGNING_REQUIRED", "NO"),
+            ("CODE_SIGN_IDENTITY", '"-"'),
+        ]
+        app_config = self.configurations("PBXNativeTarget", self.project_name, app_debug, app_common)
+
+        watch_common = [
             ("ASSETCATALOG_COMPILER_APPICON_NAME", "AppIcon"),
             ("CODE_SIGN_STYLE", "Automatic"),
             ("CURRENT_PROJECT_VERSION", self.build_version),
             ("DEVELOPMENT_TEAM", self.team_id),
             ("ENABLE_PREVIEWS", "YES"),
             ("GENERATE_INFOPLIST_FILE", "NO"),
-            ("INFOPLIST_FILE", "IvecAI/Resources/Info.plist"),
-            ("LD_RUNPATH_SEARCH_PATHS", '(\n\t\t\t\t\t"$(inherited)",\n\t\t\t\t\t"@executable_path/Frameworks",\n\t\t\t\t)'),
+            ("INFOPLIST_FILE", "IvecWatch/Resources/Info.plist"),
+            ("LD_RUNPATH_SEARCH_PATHS", '("$(inherited)", "@executable_path/Frameworks")'),
             ("MARKETING_VERSION", self.marketing_version),
-            ("PRODUCT_BUNDLE_IDENTIFIER", self.bundle_id),
+            ("PRODUCT_BUNDLE_IDENTIFIER", self.bundle_id + ".watch"),
             ("PRODUCT_NAME", '"$(TARGET_NAME)"'),
+            ("SDKROOT", "watchos"),
+            ("SKIP_INSTALL", "NO"),
+            ("SUPPORTED_PLATFORMS", '"watchos watchsimulator"'),
             ("SWIFT_EMIT_LOC_STRINGS", "YES"),
-            ("TARGETED_DEVICE_FAMILY", '"1,2"'),
-            # keychain-access-groups：没有它，SecItem* 一律 -34018
-            # （errSecMissingEntitlement），登录态存不住。Debug 与 Release 都要带：
-            # 模拟器走 ad-hoc 签名（CODE_SIGN_IDENTITY="-"），真机走正式签名，
-            # 两种签名方式都得声明访问组。
-            ("CODE_SIGN_ENTITLEMENTS", "IvecAI/IvecAI.entitlements"),
+            ("TARGETED_DEVICE_FAMILY", "4"),
+            ("WATCH_COMPANION_BUNDLE_IDENTIFIER", self.bundle_id),
+            ("WATCHOS_DEPLOYMENT_TARGET", "10.0"),
         ]
-        target_debug = target_common + [
-            # 模拟器构建必须签名：不签名就没有 keychain-access-groups，
-            # SecItem* 一律 -34018（errSecMissingEntitlement），登录态存不住。
+        watch_debug = watch_common + [
             ("CODE_SIGNING_ALLOWED", "YES"),
             ("CODE_SIGNING_REQUIRED", "NO"),
             ("CODE_SIGN_IDENTITY", '"-"'),
         ]
-        target_release = target_common
+        watch_config = self.configurations("PBXNativeTarget", self.watch_name, watch_debug, watch_common)
 
-        config_ids = {}
-        for scope, name, settings in (
-            ("project", "Debug", project_debug),
-            ("project", "Release", project_release),
-            ("target", "Debug", target_debug),
-            ("target", "Release", target_release),
-        ):
-            cid = uid("config", scope, name)
-            config_ids[(scope, name)] = cid
-            body = "\n".join(f'\t\t\t\t{k} = {v};' for k, v in settings)
-            self.objects.append(
-                f'\t\t{cid} /* {name} */ = {{\n'
-                f'\t\t\tisa = XCBuildConfiguration;\n'
-                f'\t\t\tbuildSettings = {{\n{body}\n\t\t\t}};\n'
-                f'\t\t\tname = {name};\n'
-                '\t\t};'
-            )
-
-        for scope, list_id in (("project", project_config_list), ("target", target_config_list)):
-            debug_id = config_ids[(scope, "Debug")]
-            release_id = config_ids[(scope, "Release")]
-            kind = "PBXProject" if scope == "project" else "PBXNativeTarget"
-            self.objects.append(
-                f'\t\t{list_id} /* Build configuration list for {kind} "{self.project_name}" */ = {{\n'
-                f'\t\t\tisa = XCConfigurationList;\n'
-                f'\t\t\tbuildConfigurations = (\n'
-                f'\t\t\t\t{debug_id} /* Debug */,\n'
-                f'\t\t\t\t{release_id} /* Release */,\n'
-                f'\t\t\t);\n'
-                f'\t\t\tdefaultConfigurationIsVisible = 0;\n'
-                f'\t\t\tdefaultConfigurationName = Release;\n'
-                '\t\t};'
-            )
-
-        body = "\n".join(self.objects)
-        return (
-            "// !$*UTF8*$!\n"
-            "{\n"
-            "\tarchiveVersion = 1;\n"
-            "\tclasses = {\n\t};\n"
-            "\tobjectVersion = 60;\n"
-            "\tobjects = {\n"
-            f"{body}\n"
-            "\t};\n"
-            f"\trootObject = {project_id} /* Project object */;\n"
-            "}\n"
+        watch_target = self.target(
+            # watchOS 9+ 单 target 用普通 application；watchapp2 会触发旧式
+            # CopyAndPreserveArchs，与链接产物冲突。
+            self.watch_name, watch_product, "com.apple.product-type.application",
+            watch_phases, [], watch_config,
         )
+        project_id = uid("project", self.project_name)
+        dependency = self.dependency(project_id, watch_target)
+        embed_build = self.build_file(watch_product, self.watch_name + ".app", self.project_name, "Embed Watch Content")
+        # Watch 应用必须嵌到 IvecAI.app/Watch/ 下（dstPath 留空会拷到 .app 根目录，
+        # 配对后系统找不到 Watch 应用）；phase 也要带 name，Xcode 按名字识别嵌入阶段。
+        app_phases.append(self.phase("PBXCopyFilesBuildPhase", "Embed Watch Content",
+                                     self.project_name, [embed_build],
+                                     dst_path="$(CONTENTS_FOLDER_PATH)/Watch"))
+        app_target = self.target(
+            self.project_name, app_product, "com.apple.product-type.application",
+            app_phases, [dependency], app_config,
+        )
+
+        self.objects.append(
+            f'\t\t{project_id} /* Project object */ = {{\n'
+            f'\t\t\tisa = PBXProject;\n'
+            f'\t\t\tattributes = {{\n'
+            f'\t\t\t\tBuildIndependentTargetsInParallel = 1;\n'
+            f'\t\t\t\tLastSwiftUpdateCheck = 1600;\n'
+            f'\t\t\t\tLastUpgradeCheck = 1600;\n'
+            f'\t\t\t\tTargetAttributes = {{\n'
+            f'\t\t\t\t\t{app_target} = {{CreatedOnToolsVersion = 16.0;}};\n'
+            f'\t\t\t\t\t{watch_target} = {{CreatedOnToolsVersion = 16.0;}};\n'
+            f'\t\t\t\t}};\n'
+            f'\t\t\t}};\n'
+            f'\t\t\tbuildConfigurationList = {project_config};\n'
+            f'\t\t\tcompatibilityVersion = "Xcode 15.0";\n'
+            f'\t\t\tdevelopmentRegion = en;\n'
+            f'\t\t\thasScannedForEncodings = 0;\n'
+            f'\t\t\tknownRegions = (en, Base, zh_CN);\n'
+            f'\t\t\tmainGroup = {main_group};\n'
+            f'\t\t\tproductRefGroup = {main_group};\n'
+            f'\t\t\tprojectDirPath = "";\n'
+            f'\t\t\tprojectRoot = "";\n'
+            f'\t\t\ttargets = ({app_target}, {watch_target});\n'
+            '\t\t};'
+        )
+        return (
+            "// !$*UTF8*$!\n{\n\tarchiveVersion = 1;\n\tclasses = {};\n"
+            "\tobjectVersion = 60;\n\tobjects = {\n"
+            + "\n".join(self.objects)
+            + f"\n\t}};\n\trootObject = {project_id} /* Project object */;\n}}\n"
+        )
+
+
+SCHEME_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
+<Scheme LastUpgradeVersion = "1600" version = "1.7">
+   <BuildAction parallelizeBuildables = "YES" buildImplicitDependencies = "YES">
+      <BuildActionEntries>
+         <BuildActionEntry buildForTesting = "YES" buildForRunning = "YES" buildForProfiling = "YES" buildForArchiving = "YES" buildForAnalyzing = "YES">
+            <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "{target}" BuildableName = "{product}" BlueprintName = "{name}" ReferencedContainer = "container:IvecAI.xcodeproj" />
+         </BuildActionEntry>
+      </BuildActionEntries>
+   </BuildAction>
+   <TestAction buildConfiguration = "Debug" selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB" shouldUseLaunchSchemeArgsEnv = "YES"><Testables /></TestAction>
+   <LaunchAction buildConfiguration = "Debug" selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB" launchStyle = "0" useCustomWorkingDirectory = "NO" ignoresPersistentStateOnLaunch = "NO" debugDocumentVersioning = "YES" debugServiceExtension = "internal" allowLocationSimulation = "YES">
+      <BuildableProductRunnable runnableDebuggingMode = "0"><BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "{target}" BuildableName = "{product}" BlueprintName = "{name}" ReferencedContainer = "container:IvecAI.xcodeproj" /></BuildableProductRunnable>
+   </LaunchAction>
+   <ProfileAction buildConfiguration = "Release" shouldUseLaunchSchemeArgsEnv = "YES" savedToolIdentifier = "" useCustomWorkingDirectory = "NO" debugDocumentVersioning = "YES"><BuildableProductRunnable runnableDebuggingMode = "0"><BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "{target}" BuildableName = "{product}" BlueprintName = "{name}" ReferencedContainer = "container:IvecAI.xcodeproj" /></BuildableProductRunnable></ProfileAction>
+   <AnalyzeAction buildConfiguration = "Debug" />
+   <ArchiveAction buildConfiguration = "Release" revealArchiveInOrganizer = "YES" />
+</Scheme>
+"""
 
 
 def main() -> int:
@@ -364,80 +414,23 @@ def main() -> int:
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parent.parent
-    project = Project(
+    content = Project(
         root, args.project_name, args.bundle_id, args.team_id,
         args.deployment_target, args.marketing_version, args.build_version,
-    )
-    content = project.generate()
-
+    ).generate()
     out_dir = root / f"{args.project_name}.xcodeproj"
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "project.pbxproj").write_text(content, encoding="utf-8")
 
-    # Xcode 识别工程所需的最小 xcscheme（共享 scheme，方便命令行 -scheme 选中）
     schemes_dir = out_dir / "xcshareddata" / "xcschemes"
     schemes_dir.mkdir(parents=True, exist_ok=True)
-    (schemes_dir / f"{args.project_name}.xcscheme").write_text(
-        SCHEME_TEMPLATE.format(
-            name=args.project_name,
-            target=uid("target", args.project_name),
-            project=uid("project", args.project_name),
-            product=f"{args.project_name}.app",
-        ),
-        encoding="utf-8",
-    )
-
+    for name in (args.project_name, "IvecWatch"):
+        (schemes_dir / f"{name}.xcscheme").write_text(
+            SCHEME_TEMPLATE.format(name=name, target=uid("target", name), product=f"{name}.app"),
+            encoding="utf-8",
+        )
     print(f"generated {out_dir}/project.pbxproj")
     return 0
-
-
-SCHEME_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
-<Scheme LastUpgradeVersion = "1600" version = "1.7">
-   <BuildAction parallelizeBuildables = "YES" buildImplicitDependencies = "YES">
-      <BuildActionEntries>
-         <BuildActionEntry buildForTesting = "YES" buildForRunning = "YES" buildForProfiling = "YES" buildForArchiving = "YES" buildForAnalyzing = "YES">
-            <BuildableReference
-               BuildableIdentifier = "primary"
-               BlueprintIdentifier = "{target}"
-               BuildableName = "{product}"
-               BlueprintName = "{name}"
-               ReferencedContainer = "container:{name}.xcodeproj">
-            </BuildableReference>
-         </BuildActionEntry>
-      </BuildActionEntries>
-   </BuildAction>
-   <TestAction buildConfiguration = "Debug" selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB" shouldUseLaunchSchemeArgsEnv = "YES">
-      <Testables>
-      </Testables>
-   </TestAction>
-   <LaunchAction buildConfiguration = "Debug" selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB" launchStyle = "0" useCustomWorkingDirectory = "NO" ignoresPersistentStateOnLaunch = "NO" debugDocumentVersioning = "YES" debugServiceExtension = "internal" allowLocationSimulation = "YES">
-      <BuildableProductRunnable runnableDebuggingMode = "0">
-         <BuildableReference
-            BuildableIdentifier = "primary"
-            BlueprintIdentifier = "{target}"
-            BuildableName = "{product}"
-            BlueprintName = "{name}"
-            ReferencedContainer = "container:{name}.xcodeproj">
-         </BuildableReference>
-      </BuildableProductRunnable>
-   </LaunchAction>
-   <ProfileAction buildConfiguration = "Release" shouldUseLaunchSchemeArgsEnv = "YES" savedToolIdentifier = "" useCustomWorkingDirectory = "NO" debugDocumentVersioning = "YES">
-      <BuildableProductRunnable runnableDebuggingMode = "0">
-         <BuildableReference
-            BuildableIdentifier = "primary"
-            BlueprintIdentifier = "{target}"
-            BuildableName = "{product}"
-            BlueprintName = "{name}"
-            ReferencedContainer = "container:{name}.xcodeproj">
-         </BuildableReference>
-      </BuildableProductRunnable>
-   </ProfileAction>
-   <AnalyzeAction buildConfiguration = "Debug">
-   </AnalyzeAction>
-   <ArchiveAction buildConfiguration = "Release" revealArchiveInOrganizer = "YES">
-   </ArchiveAction>
-</Scheme>
-"""
 
 
 if __name__ == "__main__":

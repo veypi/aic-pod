@@ -26,8 +26,33 @@ final class AicHostBridge: NSObject, WKScriptMessageHandler {
     /// 承载页面的 WebView（回执与事件都走它）。
     weak var webView: WKWebView?
 
+    /// 当前设备偏好快照（壳是唯一事实源）。
+    /// 注入脚本用它，页面也能直接读 window.aicHost.preferences。
+    private(set) var preferences: PreferenceSnapshot = .default
+
+    /// 偏好变化后的回调：重新挂注入脚本（保证下次 documentStart 拿到新快照）。
+    var onPreferencesChanged: ((PreferenceSnapshot) -> Void)?
+
+    /// 应用新的偏好快照：刷新注入脚本、同步当前页面、广播变化事件。
+    ///
+    /// - Parameters:
+    ///   - snapshot: 新的完整快照。
+    ///   - change: 本次变化的维度与新值；nil 表示只是对齐快照（不广播）。
+    func applyPreferences(_ snapshot: PreferenceSnapshot,
+                          change: (kind: PreferenceKind, value: String)? = nil) {
+        preferences = snapshot
+        onPreferencesChanged?(snapshot)
+        evaluate("window.__aicHostSetPreferences(\(snapshot.jsonLiteral))")
+        if let change {
+            emit(change.kind.eventName, ["value": change.value])
+        }
+    }
+
     /// 注入页面的桥脚本（documentStart 执行）。
-    static let script = """
+    /// 偏好快照写进脚本：页面启动即拿到当前值，不靠异步补写。
+    static func script(preferences: PreferenceSnapshot) -> String {
+        let snapshot = preferences.jsonLiteral
+        return """
     (function () {
       if (window.aicHost && window.aicHost.version === 1) return;
       var pending = {};
@@ -69,9 +94,16 @@ final class AicHostBridge: NSObject, WKScriptMessageHandler {
         });
       };
 
+      window.__aicHostSetPreferences = function (prefs) {
+        if (!window.aicHost || !prefs) return;
+        if (typeof prefs.theme === 'string') window.aicHost.preferences.theme = prefs.theme;
+        if (typeof prefs.locale === 'string') window.aicHost.preferences.locale = prefs.locale;
+      };
+
       window.aicHost = {
         version: 1,
         platform: 'ios',
+        preferences: \(snapshot),
         capabilities: {
           auth: true,
           accountDelete: true,
@@ -83,8 +115,8 @@ final class AicHostBridge: NSObject, WKScriptMessageHandler {
           notify: false,
           external: false,
           deeplink: false,
-          theme: false,
-          locale: false
+          theme: true,
+          locale: true
         },
         call: function (method, params) { return post(method, params); },
         fs: {
@@ -119,6 +151,7 @@ final class AicHostBridge: NSObject, WKScriptMessageHandler {
       };
     })();
     """
+    }
 
     func userContentController(_ userContentController: WKUserContentController,
                                didReceive message: WKScriptMessage) {
