@@ -11,15 +11,21 @@
     数据全部经本地受限 Electron 桥：配置子命令、日志与原生 Session Host 管理。
     Web token 与 Host 连接秘密由主进程另行加密管理，不进入此页面。
     页面由 main.js 的 app://aic 协议提供（真实 origin，localStorage 可用）。
-    主题：跟随系统 prefers-color-scheme（html[data-theme] + color-scheme 同时生效，
-    原生控件 placeholder/滚动条/下拉 不会在深色下变成黑字）。
+    主题/界面语言：主进程是唯一事实源（device 级 preferences.json）；
+    本页读到的偏好立即生效，并回写到平台页（双向同步）。
+    主题三态：跟随系统用 prefers-color-scheme，显式值直接落 html[data-theme]
+    （color-scheme 同时生效，原生控件 placeholder/滚动条/下拉不会在深色下变成黑字）。
   -->
   <script>
     (() => {
+      // 首屏兜底：偏好到达前按系统主题渲染，避免闪白。
       const mq = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)')
-      const apply = () => { document.documentElement.dataset.theme = mq && mq.matches ? 'dark' : 'light' }
-      apply()
-      if (mq && mq.addEventListener) mq.addEventListener('change', apply)
+      const system = () => (mq && mq.matches ? 'dark' : 'light')
+      document.documentElement.dataset.theme = system()
+      window.__applyTheme = (value) => {
+        document.documentElement.dataset.theme = value === 'light' || value === 'dark' ? value : system()
+      }
+      if (mq && mq.addEventListener) mq.addEventListener('change', () => window.__applyTheme(window.__themePref || 'auto'))
     })()
   </script>
   <style>
@@ -239,7 +245,7 @@
       font-weight: 500;
       cursor: pointer;
       white-space: nowrap;
-      transition: background .12s ease, border-color .12s ease, color .12s ease
+      transition: background .12s ease, color .12s ease
     }
 
     button:hover {
@@ -345,7 +351,6 @@
       display: flex;
       align-items: center;
       gap: 8px;
-      padding: 2px 0;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 11.5px
     }
@@ -400,23 +405,39 @@
       <span id="msg"></span>
     </div>
 
-    <div class="sec">账户</div>
+    <div class="sec" id="secAccount">账户</div>
     <div class="row"><span id="account" class="hint" style="margin:0;flex:1">检查中…</span><button id="btnSignOut" class="mini ghost" hidden>退出登录</button></div>
 
-    <div class="sec">连接</div>
-    <label class="f"><span>平台地址 <em>host</em></span><input id="host" placeholder="https://ivec-ai.com"></label>
-    <p class="hint">Host 凭证由原生登录自动创建并安全保存，无需手工绑定设备 key。修改平台地址会退出当前连接并返回原生登录页。</p>
+    <div class="sec" id="secAppearance">外观</div>
+    <label class="f"><span id="lblTheme">主题</span>
+      <select id="themeSelect">
+        <option value="auto">跟随系统</option>
+        <option value="light">浅色</option>
+        <option value="dark">深色</option>
+      </select>
+    </label>
+    <label class="f"><span id="lblLocale">界面语言</span>
+      <select id="localeSelect">
+        <option value="system">跟随系统</option>
+        <option value="zh-CN">中文</option>
+        <option value="en-US">English</option>
+      </select>
+    </label>
 
-    <div class="sec">运行</div>
-    <label class="f"><span>工作目录 <em>work_dir</em></span><input id="work_dir"
+    <div class="sec" id="secConnection">连接</div>
+    <label class="f"><span id="lblHost">平台地址 <em>host</em></span><input id="host" placeholder="https://ivec-ai.com"></label>
+    <p class="hint" id="hintHost">Host 凭证由原生登录自动创建并安全保存，无需手工绑定设备 key。修改平台地址会退出当前连接并返回原生登录页。</p>
+
+    <div class="sec" id="secRuntime">运行</div>
+    <label class="f"><span id="lblWorkDir">工作目录 <em>work_dir</em></span><input id="work_dir"
         placeholder="留空 = 系统临时目录"></label>
-    <label class="f"><span>后台超时 <em>exec_timeout</em></span><input id="exec_timeout"
+    <label class="f"><span id="lblExecTimeout">后台超时 <em>exec_timeout</em></span><input id="exec_timeout"
         placeholder="留空 = 30m（如 30s / 5m / 1h）"></label>
-    <label class="f"><span>默认打开地址 <em>home_path</em></span><input id="home_path"
+    <label class="f"><span id="lblHomePath">默认打开地址 <em>home_path</em></span><input id="home_path"
         placeholder="留空 = /（如 /、/a）"></label>
 
-    <div class="sec">访问授权</div>
-    <p class="hint">有序规则表：按书写顺序逐条匹配，最先命中者胜；未命中走 policy 兜底（deny=仅规则放行，open=除 deny 行外全放）。会话 temp grant 排最前；内建凭证 deny 排在你的规则之后、可被覆盖；permanent grant 插入表头。「添加」的新行同样插入表头（优先级最高），被前序规则压住的行会就地标注。保存后重启后端子进程生效。</p>
+    <div class="sec" id="secGrants">访问授权</div>
+    <p class="hint" id="hintGrants">有序规则表：按书写顺序逐条匹配，最先命中者胜；未命中走 policy 兜底（deny=仅规则放行，open=除 deny 行外全放）。会话 temp grant 排最前；内建凭证 deny 排在你的规则之后、可被覆盖；permanent grant 插入表头。「添加」的新行同样插入表头（优先级最高），被前序规则压住的行会就地标注。保存后重启后端子进程生效。</p>
     <div id="auth"></div>
   </main>
 
@@ -437,12 +458,22 @@
       check_host: (host) => call('check_host', { host }),
       start: () => call('start', {}),
       stop: () => call('stop', {}),
+      // 偏好（主题 / 界面语言）：主进程是唯一事实源。
+      get_preferences: () => call('get_preferences'),
+      set_theme: (value) => call('set_theme', { value }),
+      set_locale: (value) => call('set_locale', { value }),
+      get_texts: () => call('get_texts'),
     }
 
     const $ = (id) => document.getElementById(id)
     const pane = $('pane')
     const msgEl = $('msg')
     const saveBtn = $('btnSave')
+
+    // ---- 文案（主进程下发；界面语言切换后整页重绘） ----
+    let texts = {}
+    const t = (key) => (texts && texts[key]) || key
+    const fill = (key, value) => t(key).replace('%@', value == null ? '' : String(value))
 
     const setMsg = (text, kind) => {
       msgEl.textContent = text
@@ -457,9 +488,9 @@
     // 表单字段 + 三域授权（policy/deny/allow）全量快照；列表编辑器的「新增输入框」不计入。
     const FIELDS = ['host', 'work_dir', 'exec_timeout', 'home_path']
     const domains = [
-      { key: 'fs', name: '文件 (fs)', ph: '如 deny:~/**/*.pem、rw:~/.cache/**' },
-      { key: 'net', name: '网络 (net)', ph: '如 allow:example.com:443、deny:169.254.169.254:*' },
-      { key: 'ssh', name: 'SSH (ssh)', ph: '如 allow:github.com:22' },
+      { key: 'fs', name: 'settings.domain_fs', ph: 'settings.ph_fs' },
+      { key: 'net', name: 'settings.domain_net', ph: 'settings.ph_net' },
+      { key: 'ssh', name: 'settings.domain_ssh', ph: 'settings.ph_ssh' },
     ]
     const auth = {
       fs: { policy: 'deny', rules: [] },
@@ -516,39 +547,39 @@
       wrap.className = 'alist'
       const lbl = document.createElement('div')
       lbl.className = 'lbl'
-      lbl.textContent = `${title} (${d.key}_rules)`
+      lbl.textContent = `${t(title)} (${d.key}_rules)`
       wrap.appendChild(lbl)
       const ul = document.createElement('div')
       ul.className = 'entries'
       rules.forEach((item, i) => {
         const row = document.createElement('div')
         row.className = 'entry'
-        const t = document.createElement('span')
-        t.textContent = item
+        const sp = document.createElement('span')
+        sp.textContent = item
         const up = document.createElement('button')
         up.className = 'x'
         up.textContent = '↑'
-        up.title = '上移'
+        up.title = t('settings.move_up')
         up.disabled = i === 0
         up.onclick = () => { rules.splice(i - 1, 0, rules.splice(i, 1)[0]); renderAuth() }
         const down = document.createElement('button')
         down.className = 'x'
         down.textContent = '↓'
-        down.title = '下移'
+        down.title = t('settings.move_down')
         down.disabled = i === rules.length - 1
         down.onclick = () => { rules.splice(i + 1, 0, rules.splice(i, 1)[0]); renderAuth() }
         const del = document.createElement('button')
         del.className = 'x'
         del.textContent = '×'
-        del.title = '删除（grant --permanent 产物删行即撤销）'
+        del.title = t('settings.delete_hint')
         del.onclick = () => { rules.splice(i, 1); renderAuth() }
-        row.appendChild(t)
+        row.appendChild(sp)
         const shadow = shadowedBy(d.key, rules, i)
         if (shadow) {
           const n = document.createElement('span')
           n.className = 'note'
-          n.textContent = `被第 ${shadow} 行覆盖`
-          n.title = '前面的规则先命中（最先命中者胜），本行不会生效'
+          n.textContent = fill('settings.shadowed', shadow)
+          n.title = t('settings.shadowed_hint')
           row.appendChild(n)
         }
         row.appendChild(up)
@@ -560,11 +591,11 @@
       const row = document.createElement('div')
       row.className = 'row'
       const inp = document.createElement('input')
-      inp.placeholder = d.ph
+      inp.placeholder = t(d.ph)
       inp.dataset.transient = '1' // 新增输入框不算「改动」
       const add = document.createElement('button')
       add.className = 'mini ghost'
-      add.textContent = '添加'
+      add.textContent = t('settings.add')
       const doAdd = () => {
         const v = inp.value.trim()
         if (!v || rules.includes(v)) return
@@ -591,12 +622,12 @@
         head.className = 'dhead'
         const name = document.createElement('span')
         name.className = 'dname'
-        name.textContent = d.name
+        name.textContent = t(d.name)
         const sel = document.createElement('select')
         for (const v of ['deny', 'open']) {
           const op = document.createElement('option')
           op.value = v
-          op.textContent = v === 'deny' ? 'deny（仅规则放行）' : 'open（除 deny 行全放）'
+          op.textContent = v === 'deny' ? t('settings.policy_deny') : t('settings.policy_open')
           sel.appendChild(op)
         }
         sel.value = st.policy
@@ -604,7 +635,7 @@
         head.appendChild(name)
         head.appendChild(sel)
         box.appendChild(head)
-        box.appendChild(listEl(d, st, '规则'))
+        box.appendChild(listEl(d, st, 'settings.rules'))
         root.appendChild(box)
       }
       refreshDirty()
@@ -618,16 +649,18 @@
     }
 
     // 状态栏三态：已连接（真实连接，Go state.json 上报）/ 未连接+原因 / 重试中。
+    let statusLoaded = false
     const renderStatus = (s) => {
+      statusLoaded = true
       const short = s.host_id ? s.host_id.slice(0, 8) : ''
       if (!s.running) {
-        setStatus(false, '未连接' + (short ? ' · ' + short : ''), '后端未运行或未绑定凭证')
+        setStatus(false, t('settings.state_disconnected') + (short ? ' · ' + short : ''), t('settings.state_not_running'))
       } else if (s.connected) {
-        setStatus(true, '已连接 ' + short + (s.version ? ' · ' + s.version : ''),
-          '已连接' + (s.host_id ? ' ' + s.host_id : '') + (s.hostname ? ' @' + s.hostname : '') + (s.version ? ' · ' + s.version : ''))
+        setStatus(true, t('settings.connected') + ' ' + short + (s.version ? ' · ' + s.version : ''),
+          t('settings.connected') + (s.host_id ? ' ' + s.host_id : '') + (s.hostname ? ' @' + s.hostname : '') + (s.version ? ' · ' + s.version : ''))
       } else {
-        setStatus(false, '未连接' + (s.retrying ? '（重试中）' : '') + (short ? ' · ' + short : ''),
-          s.last_error ? '未连接: ' + s.last_error : '未连接（等待连接）')
+        setStatus(false, t('settings.state_retrying') + (short ? ' · ' + short : ''),
+          s.last_error ? t('settings.state_disconnected') + ': ' + s.last_error : t('settings.state_waiting'))
       }
     }
 
@@ -637,7 +670,7 @@
         renderStatus(s)
         return s
       } catch (e) {
-        setStatus(false, '状态获取失败', '状态获取失败: ' + e.message)
+        setStatus(false, t('settings.state_failed'), t('settings.state_failed') + ': ' + e.message)
         return null
       }
     }
@@ -656,24 +689,85 @@
 
     const connFailMsg = (s, fallback) => {
       const err = (s && s.last_error) || ''
-      if (/authoriz|authentic/i.test(err)) return '登录或 Host 凭证已失效，请回到原生登录页重新登录'
-      return err ? '未连接: ' + err : fallback
+      if (/authoriz|authentic/i.test(err)) return t('settings.host_expired')
+      return err ? t('settings.state_disconnected') + ': ' + err : fallback
     }
 
     const refreshAccount = async () => {
       try {
         const value = await $pod.get_auth_state()
         $('account').textContent = value.signedIn
-          ? (value.user?.nickname || value.user?.username || value.user?.id || '已登录') + (value.host_id ? ' · ' + value.host_id : '')
-          : '未登录'
+          ? (value.user?.nickname || value.user?.username || value.user?.id || t('settings.signed_in')) + (value.host_id ? ' · ' + value.host_id : '')
+          : t('settings.not_signed_in')
         $('btnSignOut').hidden = !value.signedIn
       } catch (e) {
-        $('account').textContent = '状态获取失败: ' + e.message
+        $('account').textContent = t('settings.state_failed') + ': ' + e.message
         $('btnSignOut').hidden = true
       }
     }
 
+    // ---- 偏好（主题 / 界面语言）----
+    // 主进程是唯一事实源：这里只负责呈现与回写，改动即刻生效并广播。
+    const applyTheme = (value) => {
+      window.__themePref = value
+      if (window.__applyTheme) window.__applyTheme(value)
+    }
+
+    const applyTexts = (value, locale) => {
+      texts = value || {}
+      document.documentElement.lang = locale || 'zh-CN'
+      document.title = t('settings.title')
+      $('status').title = t('settings.status_hint')
+      if (!statusLoaded) $('stext').textContent = t('settings.checking')
+      $('btnSave').textContent = t('settings.save')
+      $('btnReconnect').textContent = t('settings.reconnect')
+      $('secAccount').textContent = t('settings.account')
+      $('secAppearance').textContent = t('settings.appearance')
+      $('secConnection').textContent = t('settings.connection')
+      $('secRuntime').textContent = t('settings.section_runtime')
+      $('secGrants').textContent = t('settings.section_grants')
+      $('lblTheme').textContent = t('settings.theme')
+      $('lblLocale').textContent = t('settings.language')
+      $('lblHost').innerHTML = t('settings.platform_address') + ' <em>host</em>'
+      $('hintHost').textContent = t('settings.server_hint')
+      $('lblWorkDir').innerHTML = t('settings.work_dir') + ' <em>work_dir</em>'
+      $('lblExecTimeout').innerHTML = t('settings.exec_timeout') + ' <em>exec_timeout</em>'
+      $('lblHomePath').innerHTML = t('settings.home_path') + ' <em>home_path</em>'
+      $('hintGrants').textContent = t('settings.grants_hint')
+      $('work_dir').placeholder = t('settings.work_dir_ph')
+      $('exec_timeout').placeholder = t('settings.exec_timeout_ph')
+      $('home_path').placeholder = t('settings.home_path_ph')
+      $('btnSignOut').textContent = t('settings.sign_out')
+      const themeSel = $('themeSelect')
+      themeSel.options[0].textContent = t('settings.follow_system')
+      themeSel.options[1].textContent = t('settings.light')
+      themeSel.options[2].textContent = t('settings.dark')
+      const localeSel = $('localeSelect')
+      localeSel.options[0].textContent = t('settings.follow_system')
+      localeSel.options[1].textContent = t('settings.chinese')
+      localeSel.options[2].textContent = t('settings.english')
+    }
+
+    const renderPreferences = (prefs) => {
+      const value = prefs || {}
+      if (value.theme) applyTheme(value.theme)
+      if (value.locale) lastLocalePref = value.locale
+      if ($('themeSelect')) $('themeSelect').value = value.theme || 'auto'
+      if ($('localeSelect')) $('localeSelect').value = value.locale || 'system'
+    }
+
+    const loadTexts = async () => {
+      try {
+        const result = await $pod.get_texts()
+        applyTexts(result.texts, result.locale)
+        return result
+      } catch (e) {
+        return null
+      }
+    }
+
     const boot = async () => {
+      await loadTexts()
       try {
         const cfg = await $pod.get_config()
         $('host').value = cfg.host || ''
@@ -686,7 +780,11 @@
         }
         renderAuth()
         markClean() // 载入完成 = 无改动（保存按钮此时隐藏）
-      } catch (e) { setMsg('加载失败: ' + e.message, 'err') }
+      } catch (e) { setMsg(t('settings.load_failed') + ': ' + e.message, 'err') }
+      try {
+        const prefs = await $pod.get_preferences()
+        renderPreferences(prefs)
+      } catch (e) { /* 偏好取不到：保持默认呈现 */ }
       refreshStatus()
       refreshAccount()
     }
@@ -708,10 +806,10 @@
           body[d.key + '_rules'] = auth[d.key].rules
         }
         const result = await $pod.set_config(body)
-        setMsg(result.server_changed ? '地址已保存，请重新登录' : '已保存 · 已重连', 'ok')
+        setMsg(result.server_changed ? t('settings.saved_relogin') : t('settings.saved'), 'ok')
         markClean()
       } catch (e) {
-        setMsg(isNetErr(e) ? '设置桥暂不可用（后端可能正在重启），请重试' : '保存失败: ' + e.message, 'err')
+        setMsg(isNetErr(e) ? t('settings.bridge_retry') : t('settings.save_failed') + ': ' + e.message, 'err')
         saveBtn.disabled = false
       }
       refreshStatus()
@@ -722,9 +820,9 @@
       $('btnSignOut').disabled = true
       try {
         await $pod.sign_out()
-        setMsg('已退出登录', 'ok')
+        setMsg(t('settings.signed_out'), 'ok')
       } catch (e) {
-        setMsg('退出失败: ' + e.message, 'err')
+        setMsg(t('settings.sign_out_failed') + ': ' + e.message, 'err')
       } finally {
         $('btnSignOut').disabled = false
         refreshAccount()
@@ -735,27 +833,69 @@
     const reconnect = async () => {
       const btn = $('btnReconnect')
       btn.disabled = true
-      setMsg('重连中…')
+      setMsg(t('settings.reconnecting'))
       try {
         await $pod.stop()
         await $pod.start()
       } catch (e) {
-        setMsg('重连失败: ' + e.message, 'err')
+        setMsg(t('settings.reconnect_failed') + ': ' + e.message, 'err')
         btn.disabled = false
         refreshStatus()
         return
       }
       const s = await waitConnected(20000)
-      if (s && s.connected) setMsg('已重连', 'ok')
-      else setMsg(connFailMsg(s, '重连未成功（后端未连上平台）'), 'err')
+      if (s && s.connected) setMsg(t('settings.reconnected'), 'ok')
+      else setMsg(connFailMsg(s, t('settings.reconnect_failed')), 'err')
       btn.disabled = false
       refreshStatus()
+    }
+
+    // 主题 / 界面语言：写回主进程（唯一事实源），成功后本地立即生效。
+    $('themeSelect').onchange = async (e) => {
+      const value = e.target.value
+      try {
+        const result = await $pod.set_theme(value)
+        applyTheme(result.value)
+      } catch (err) {
+        setMsg(t('settings.operation_failed') + ': ' + err.message, 'err')
+        renderPreferences(await $pod.get_preferences().catch(() => ({})))
+      }
+    }
+
+    $('localeSelect').onchange = async (e) => {
+      const value = e.target.value
+      try {
+        await $pod.set_locale(value)
+        await loadTexts()
+        renderAuth()
+        refreshStatus()
+        refreshAccount()
+      } catch (err) {
+        setMsg(t('settings.operation_failed') + ': ' + err.message, 'err')
+        renderPreferences(await $pod.get_preferences().catch(() => ({})))
+      }
+    }
+
+    // 平台页改了偏好 → 主进程下发 → 本页同步（双向同步的另一半）。
+    let lastLocalePref = ''
+    if (window.aicDesktop && window.aicDesktop.onPreferences) {
+      window.aicDesktop.onPreferences(async (prefs) => {
+        const value = prefs || {}
+        const localeChanged = value.locale && value.locale !== lastLocalePref
+        renderPreferences(value)
+        if (localeChanged) {
+          await loadTexts()
+          renderAuth()
+          refreshStatus()
+          refreshAccount()
+        }
+      })
     }
 
     saveBtn.onclick = save
     $('btnReconnect').onclick = reconnect
 
-    if (!bridge) setMsg('设置桥不可用（请在 ivec 中打开设置）', 'err')
+    if (!bridge) setMsg(t('settings.bridge_unavailable'), 'err')
     boot()
   </script>
 </body>

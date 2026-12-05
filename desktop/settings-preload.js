@@ -12,4 +12,11 @@ contextBridge.exposeInMainWorld('aicDesktop', {
   checkPlatform: (host) => ipcRenderer.invoke('platform:check', host),
   // 主窗口跳转平台 {url}（设置视图保留，不关闭）
   openPlatform: (url) => ipcRenderer.invoke('platform:open', url),
+  // 偏好变化（主题 / 界面语言）：主进程是唯一事实源，改动即时下发。
+  onPreferences: (handler) => {
+    if (typeof handler !== 'function') throw new TypeError('handler must be a function')
+    const listener = (_event, value) => handler(value || {})
+    ipcRenderer.on('preferences:changed', listener)
+    return () => ipcRenderer.removeListener('preferences:changed', listener)
+  },
 })

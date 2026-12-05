@@ -11,6 +11,7 @@ files:
   - backend-startup.cjs
   - backend.cjs
   - host-state.cjs
+  - preferences.cjs
   - platform-hosts.cjs
   - settings-protocol.cjs
   - auth-cookies.cjs

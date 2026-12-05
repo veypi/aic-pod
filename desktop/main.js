@@ -31,6 +31,7 @@ const {
   globalShortcut,
   protocol,
   safeStorage,
+  nativeTheme,
 } = require("electron");
 const { spawn, execFileSync } = require("child_process");
 const { waitForStartup } = require("./backend-startup.cjs");
@@ -49,6 +50,7 @@ const { createNativeApp } = require("./native-app.cjs");
 const { attachSessionRPC } = require("./session-rpc.cjs");
 const { normalizeServer } = require("./auth-cookies.cjs");
 const { createPageStorage } = require("./page-storage.cjs");
+const { Preferences, resolveLocale } = require("./preferences.cjs");
 const fs = require("fs");
 const net = require("net");
 const os = require("os");
@@ -192,6 +194,128 @@ let platformProbing = false; // 复查探测进行中（防并发探测）
 let platformRetryMs = platformRetryMin; // 当前复查间隔（10s 起步，×2 退避到 30s）
 let nativeApp = null; // 原生认证状态与 Session Host 生命周期的唯一所有者
 let sessionRPC = null; // 当前 Go 子进程的私有 stdio 控制通道
+
+// ---- 设备级偏好（主题 / 界面语言）：主进程是唯一事实源 ----
+// 原生设置窗、托盘快捷入口、平台页（aicHost）读写同一份，改动双向同步。
+// 偏好按设备存放（userData 内），不按服务器/账号分目录。
+let preferences = null; // Preferences 实例（懒加载）
+let clientBridgeL10n = null; // client-bridge 文案表（登录页用）
+let desktopL10n = null; // 桌面设置页文案表（settings-ui/l10n.json）
+
+function preferencesStore() {
+  if (!preferences) {
+    preferences = new Preferences({
+      file: path.join(app.getPath("userData"), "preferences.json"),
+    });
+    applyThemePreference(preferences.get().theme);
+  }
+  return preferences;
+}
+
+function currentPreferences() {
+  return preferencesStore().get();
+}
+
+// locale=system 时跟随系统语言；显式值固定。
+function effectiveLocale(pref) {
+  const value = pref || currentPreferences();
+  return resolveLocale(value.locale, app.getLocale());
+}
+
+// theme 三态：auto 跟随系统，light/dark 固定。
+// 失败必须暴露（不得静默吞错：偏好与实际生效不一致时用户会看到错主题）。
+function applyThemePreference(theme) {
+  const source = theme === "auto" ? "system" : theme;
+  try {
+    nativeTheme.themeSource = source;
+  } catch (error) {
+    throw new Error(
+      "应用主题失败（" + theme + "）：" + ((error && error.message) || String(error)),
+    );
+  }
+}
+
+function loadClientBridgeL10n() {
+  if (!clientBridgeL10n) {
+    const file = isDev
+      ? path.join(__dirname, "..", "client-bridge", "l10n.json")
+      : path.join(process.resourcesPath, "client-bridge", "l10n.json");
+    clientBridgeL10n = JSON.parse(fs.readFileSync(file, "utf8"));
+  }
+  return clientBridgeL10n;
+}
+
+// 桌面设置页文案（独立于 client-bridge：那边是平台页文案，键名会撞）。
+function loadDesktopL10n() {
+  if (!desktopL10n) {
+    desktopL10n = JSON.parse(
+      fs.readFileSync(path.join(__dirname, "settings-ui", "l10n.json"), "utf8"),
+    );
+  }
+  return desktopL10n;
+}
+
+// 桌面设置页文案：公共键（标题/账户/外观/主题/语言/已连接…）复用 client-bridge，
+// 桌面自有的键（运行/授权规则/状态文案）放在 settings-ui/l10n.json；同名以桌面为准。
+function desktopTexts() {
+  const shared = loadClientBridgeL10n();
+  const own = loadDesktopL10n();
+  const locale = effectiveLocale();
+  const base = shared[locale] || shared["en-US"] || {};
+  const extra = own[locale] || own["en-US"] || {};
+  return { ...base, ...extra };
+}
+
+// 偏好变了：平台页收事件，原生界面直接换文案/主题。
+function broadcastPreferences(prefs, changedKey) {
+  if (platformView && !platformView.webContents.isDestroyed()) {
+    const event = changedKey === "theme" ? "theme.changed" : "locale.changed";
+    platformView.webContents.send("aic-host:event", {
+      event,
+      payload: { value: prefs[changedKey] },
+    });
+  }
+  if (settingsWin && !settingsWin.isDestroyed()) {
+    settingsWin.webContents.send("preferences:changed", {
+      theme: prefs.theme,
+      locale: prefs.locale,
+    });
+  }
+  if (loginWin && !loginWin.isDestroyed()) {
+    const table = loadClientBridgeL10n();
+    const locale = effectiveLocale(prefs);
+    loginWin.webContents.send("native:preferences", {
+      theme: prefs.theme,
+      locale,
+      texts: table[locale] || table["en-US"] || {},
+    });
+  }
+  refreshTrayMenu();
+}
+
+// 写入偏好：非法值 reject（Preferences.set 抛错）；同值 no-op（不写盘不广播）。
+// 主题应用失败 → 回滚到上一个权威值并抛错（不假成功）。
+function setPreference(key, value) {
+  const store = preferencesStore();
+  const before = store.get();
+  const result = store.set({ [key]: value });
+  if (!result.changed) return { value: result.value[key] };
+  if (key === "theme") {
+    try {
+      applyThemePreference(result.value.theme);
+    } catch (error) {
+      store.set({ theme: before.theme });
+      try {
+        applyThemePreference(before.theme);
+      } catch (rollbackError) {
+        throw new Error(error.message + "；回滚主题同样失败：" + rollbackError.message);
+      }
+      throw error;
+    }
+  }
+  broadcastPreferences(result.value, key);
+  return { value: result.value[key] };
+}
 
 const backendCtl = createBackend({
   spawn,
@@ -339,6 +463,8 @@ if (process.platform === "darwin" && app.dock) {
 }
 
 async function start() {
+  // 偏好先落定：主题要在窗口创建前生效（避免首帧闪烁）。
+  preferencesStore();
   createMainWindow(() => {
     platformView?.webContents.loadFile(path.join(__dirname, "loading.html"));
   });
@@ -506,22 +632,14 @@ async function waitForNativeConnected(timeoutMs) {
   }
 }
 
-let clientBridgeL10n = null;
+
 function nativeLoginTexts() {
-  if (!clientBridgeL10n) {
-    const file = isDev
-      ? path.join(__dirname, "..", "client-bridge", "l10n.json")
-      : path.join(process.resourcesPath, "client-bridge", "l10n.json");
-    clientBridgeL10n = JSON.parse(fs.readFileSync(file, "utf8"));
-  }
-  const locale = String(app.getLocale() || "")
-    .toLowerCase()
-    .startsWith("zh")
-    ? "zh-CN"
-    : "en-US";
+  const table = loadClientBridgeL10n();
+  const locale = effectiveLocale();
   return {
     locale,
-    texts: clientBridgeL10n[locale] || clientBridgeL10n["en-US"],
+    theme: currentPreferences().theme,
+    texts: table[locale] || table["en-US"],
   };
 }
 
@@ -1102,6 +1220,13 @@ function registerIpc() {
     e.returnValue = hostPolicy.all();
   });
 
+  // 偏好快照（remote-preload 顶层 sendSync）：页面脚本执行前拿到 theme/locale。
+  ipcMain.on("preferences:snapshot", (e) => {
+    e.returnValue = hostPolicy.isPlatformFrame(e)
+      ? currentPreferences()
+      : { theme: "auto", locale: "system" };
+  });
+
   // Desktop 自有管理面。平台页使用 remote-preload 的固定方法；设置窗是本地受信任页。
   ipcMain.handle("local:api", async (event, name, args) => {
     if (
@@ -1159,6 +1284,14 @@ function registerIpc() {
       case "sign_out":
         if (!nativeApp) throw new Error("native session is not ready");
         return await nativeApp.signOut({ remote: true });
+      case "get_preferences":
+        return currentPreferences();
+      case "get_texts":
+        return { locale: effectiveLocale(), texts: desktopTexts() };
+      case "set_theme":
+        return setPreference("theme", a.value);
+      case "set_locale":
+        return setPreference("locale", a.value);
       default:
         throw new Error("invalid method");
     }
@@ -1290,13 +1423,21 @@ function registerIpc() {
 
   // 三端统一 App 桥。当前启用认证、客户端设置与外链；其他能力由 preload 明确声明为 false。
   ipcMain.handle("aic-host:call", async (event, method, args) => {
-    if (
-      !hostPolicy.isPlatformFrame(event) ||
-      !samePlatform(event.senderFrame.url) ||
-      !nativeApp
-    )
+    if (!hostPolicy.isPlatformFrame(event) || !samePlatform(event.senderFrame.url))
       throw new Error("forbidden");
     const a = args || {};
+    // 设备级偏好（主题 / 界面语言）：不依赖登录态，随时可用。
+    switch (method) {
+      case "theme_get":
+        return { value: currentPreferences().theme };
+      case "theme_set":
+        return setPreference("theme", a.value);
+      case "locale_get":
+        return { value: currentPreferences().locale };
+      case "locale_set":
+        return setPreference("locale", a.value);
+    }
+    if (!nativeApp) throw new Error("forbidden");
     switch (method) {
       case "app_info":
         return {
@@ -1643,24 +1784,75 @@ function setStep(text) {
 }
 
 // ---- 托盘：win 右下角 / mac 菜单栏 ----
+// 托盘里的「外观」快捷入口与设置窗、平台页读写同一份偏好（主进程唯一事实源）。
+const trayThemeLabels = { auto: "跟随系统", light: "浅色", dark: "深色" };
+const trayLocaleLabels = { system: "跟随系统", "zh-CN": "中文", "en-US": "English" };
+
+function trayPreferenceMenu() {
+  const prefs = currentPreferences();
+  const themeItems = Object.keys(trayThemeLabels).map((value) => ({
+    label: trayThemeLabels[value],
+    type: "radio",
+    checked: prefs.theme === value,
+    click: () => {
+      try {
+        setPreference("theme", value);
+      } catch (e) {
+        console.error("[tray] set theme failed:", e.message);
+      }
+    },
+  }));
+  const localeItems = Object.keys(trayLocaleLabels).map((value) => ({
+    label: trayLocaleLabels[value],
+    type: "radio",
+    checked: prefs.locale === value,
+    click: () => {
+      try {
+        setPreference("locale", value);
+      } catch (e) {
+        console.error("[tray] set locale failed:", e.message);
+      }
+    },
+  }));
+  return [
+    { label: "外观", submenu: [
+      { label: "主题", submenu: themeItems },
+      { label: "界面语言", submenu: localeItems },
+    ] },
+  ];
+}
+
+function buildTrayTemplate() {
+  return [
+    { label: "打开", click: () => focusMain() },
+    { label: "设置", click: () => openSettings() },
+    ...trayPreferenceMenu(),
+    { label: "打开配置目录", click: () => openConfigDir() },
+    { type: "separator" },
+    {
+      label: "退出",
+      click: () => {
+        quitting = true;
+        app.quit();
+      },
+    },
+  ];
+}
+
+// 偏好变化后重建托盘菜单：勾选状态必须跟事实源一致。
+function refreshTrayMenu() {
+  if (!tray) return;
+  try {
+    tray.setContextMenu(Menu.buildFromTemplate(buildTrayTemplate()));
+  } catch (e) {
+    console.error("[tray] refresh failed:", e.message);
+  }
+}
+
 function createTray() {
   tray = new Tray(trayIcon);
   tray.setToolTip("ivec");
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: "打开", click: () => focusMain() },
-      { label: "设置", click: () => openSettings() },
-      { label: "打开配置目录", click: () => openConfigDir() },
-      { type: "separator" },
-      {
-        label: "退出",
-        click: () => {
-          quitting = true;
-          app.quit();
-        },
-      },
-    ]),
-  );
+  tray.setContextMenu(Menu.buildFromTemplate(buildTrayTemplate()));
   tray.on("click", () => focusMain());
 }
 

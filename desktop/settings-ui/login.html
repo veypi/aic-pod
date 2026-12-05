@@ -8,7 +8,9 @@
   <style>
     /* 窗口本身就是登录面板：直接平铺，不再外套一层卡片。 */
     :root { color-scheme: light; --bg:#f1f8ff; --card:#fff; --fill:rgba(20,32,51,.06); --fg:#142033; --muted:#6d7787; --line:#dfe4ec; --brand:#245fd1; --danger:#c73535; --ok:#2f9e5f; }
-    @media (prefers-color-scheme:dark) { :root { color-scheme:dark; --bg:#11141a; --card:#1b1f27; --fill:rgba(255,255,255,.08); --fg:#edf1f7; --muted:#9aa4b2; --line:#323844; --brand:#8aafff; --danger:#ff9696; --ok:#4ecb80; } }
+    /* 主题三态：auto 跟随系统，light/dark 由主进程偏好显式指定（data-theme）。 */
+    @media (prefers-color-scheme:dark) { html:not([data-theme="light"]) { color-scheme:dark; --bg:#11141a; --card:#1b1f27; --fill:rgba(255,255,255,.08); --fg:#edf1f7; --muted:#9aa4b2; --line:#323844; --brand:#8aafff; --danger:#ff9696; --ok:#4ecb80; } }
+    html[data-theme="dark"] { color-scheme:dark; --bg:#11141a; --card:#1b1f27; --fill:rgba(255,255,255,.08); --fg:#edf1f7; --muted:#9aa4b2; --line:#323844; --brand:#8aafff; --danger:#ff9696; --ok:#4ecb80; }
     * { box-sizing:border-box }
     /* 三方品牌图标：Font Awesome Free 6.7.2 品牌字形（Icons CC BY 4.0 / Fonts SIL OFL 1.1）。
        只搬必要字形与码点，不引整套 FA CSS。 */
@@ -274,6 +276,12 @@
   let busy = false
   let countdown = 0
   const cooling = new Set()
+  // 主题三态：auto 跟随系统（不写 data-theme），light/dark 显式。
+  const applyTheme = (value) => {
+    const root = document.documentElement
+    if (value === 'light' || value === 'dark') root.dataset.theme = value
+    else delete root.dataset.theme
+  }
   const t = key => texts[key] || key
   const fill = (text, value) => String(text).replace('%@', value == null ? '' : String(value))
   const error = value => { $('error').textContent = value || '' }
@@ -457,6 +465,7 @@
       state = result.state
       texts = result.texts || {}
       document.documentElement.lang = result.locale || 'zh-CN'
+      applyTheme(result.theme || 'auto')
       render()
       // 配置拉不到（断网/平台不可达）：表单照常渲染，只是登录方式按降级配置
       // 呈现，并给出可重试入口——不能因为一次网络失败就交出一页空壳。
@@ -548,6 +557,15 @@
     } finally { setBusy(false) }
   }
   window.aicNative.onSync(() => bootstrap())
+  // 偏好变化（主题 / 界面语言）：主进程下发新文案，立即整页切换，不等重登。
+  if (window.aicNative.onPreferences) {
+    window.aicNative.onPreferences((prefs) => {
+      applyTheme(prefs.theme || 'auto')
+      if (prefs.texts) texts = prefs.texts
+      if (prefs.locale) document.documentElement.lang = prefs.locale
+      render()
+    })
+  }
   bootstrap()
 })()
 </script>

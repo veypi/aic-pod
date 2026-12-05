@@ -12,6 +12,13 @@ if (location.protocol === 'app:' && location.hostname === 'aic' && location.path
     },
     // 自绘窗口按钮（登录窗无系统标题栏）：主进程只认 minimise / close。
     windowAction: action => ipcRenderer.invoke('native:window', String(action || '')),
+    // 偏好变化（主题 / 界面语言）：主进程下发新文案，登录页立即整页切换。
+    onPreferences: handler => {
+      if (typeof handler !== 'function') throw new TypeError('handler must be a function')
+      const listener = (_event, value) => handler(value || {})
+      ipcRenderer.on('native:preferences', listener)
+      return () => ipcRenderer.removeListener('native:preferences', listener)
+    },
   }
   try {
     contextBridge.exposeInMainWorld('aicNative', api)

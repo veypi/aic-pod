@@ -10,6 +10,14 @@ try {
 
 if (allowedHosts.includes(location.host)) {
   const listeners = new Map()
+  // 偏好快照：页面脚本执行前同步取一次（主进程是唯一事实源）。
+  let preferences = { theme: 'auto', locale: 'system' }
+  try {
+    const snapshot = ipcRenderer.sendSync('preferences:snapshot')
+    if (snapshot && typeof snapshot.theme === 'string' && typeof snapshot.locale === 'string') {
+      preferences = { theme: snapshot.theme, locale: snapshot.locale }
+    }
+  } catch (_) { /* 忽略 */ }
   const onBridgeEvent = (_event, message) => {
     const handlers = listeners.get(message?.event)
     if (!handlers) return
@@ -32,10 +40,12 @@ if (allowedHosts.includes(location.host)) {
       notify: false,
       external: true,
       deeplink: false,
-      theme: false,
-      locale: false,
+      theme: true,
+      locale: true,
       accountDelete: false,
     },
+    // 设备级偏好快照（theme / locale）。实际变化走 theme.changed / locale.changed 事件。
+    preferences,
     call: (method, params) => ipcRenderer.invoke('aic-host:call', method, params === undefined ? null : params),
     fs: {
       stat: path => pageFSCall('stat', [path]),
