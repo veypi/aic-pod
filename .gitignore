@@ -68,4 +68,6 @@ mobile/harmonyos/entry/oh_modules/
 mobile/ios/*.p12
 mobile/ios/*.cer
 mobile/ios/*.mobileprovision
+# Xcode 构建产物
+mobile/ios/build/
 mobile/signing.env
