@@ -219,6 +219,12 @@ export class AuthManager {
     }
   }
 
+  /** 只清本机登录态（凭据、cookie、状态），不请求服务端：
+   *  服务器不可达时用它，避免登出被断网卡住。 */
+  async signOutLocally(): Promise<void> {
+    await this.clearLocal();
+  }
+
   async deleteAccount(codeType: string = '', code: string = ''): Promise<void> {
     if (this.credentials === null) {
       throw new AuthError('未登录，无法执行该操作。', 0, 0, true);

@@ -154,6 +154,18 @@ struct Index {
     return { theme: this.theme, locale: this.language };
   }
 
+  // 工作区加载失败时的退出登录：服务器不可达，不等服务端吊销，直接清本机登录态回登录页。
+  private signOut(): void {
+    this.auth.signOutLocally()
+      .then((): void => {
+        this.requiresLogin = true;
+        this.pageError = '';
+      })
+      .catch((error: Error): void => {
+        this.pageError = this.l10n.error(error as Object);
+      });
+  }
+
   // 偏好落库成功后才改状态、刷新原生界面并广播；失败只报错，不假装成功。
   private async applyPreferences(next: ShellPreferences): Promise<void> {
     const current = this.preferences();
@@ -273,6 +285,9 @@ struct Index {
             },
             onOpenLogin: (): void => {
               this.requiresLogin = true;
+            },
+            onSignOut: (): void => {
+              this.signOut();
             },
             onPageError: (message: string): void => {
               this.pageError = message;

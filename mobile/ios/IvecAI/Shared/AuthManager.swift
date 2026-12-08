@@ -435,6 +435,12 @@ final class AuthManager: ObservableObject {
         clearLocal()
     }
 
+    /// 只清本机登录态（凭据、cookie、状态），不请求服务端：
+    /// 服务器不可达时用它，避免登出被断网卡住。
+    func signOutLocally() async {
+        clearLocal()
+    }
+
     /// 注销账号：服务端删除账号，本机凭据一并清掉。
     /// 邮件或短信服务启用时，调用方必须传入 delete_account 用途的验证码。
     func deleteAccount(codeType: String? = nil, code: String? = nil) async throws {

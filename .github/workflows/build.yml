@@ -249,13 +249,17 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+      - name: Generate checksums
+        run: |
+          # 延迟公证的 app zip 只是中间产物，不能进 Release；对应 DMG 由 finalize 补传。
+          rm -f artifacts/notary-pending-*
+          # 校验和清单：install.sh 下载 CLI 后按文件名取行比对（清单取不到只警告）。
+          (cd artifacts && sha256sum * > sha256sums.txt)
       - name: Publish Release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version || github.ref_name }}
         run: |
-          # 延迟公证的 app zip 只是中间产物，不能进 Release；对应 DMG 由 finalize 补传。
-          rm -f artifacts/notary-pending-*
           if gh release view "$VERSION" >/dev/null 2>&1; then
             echo "Release $VERSION 已存在：请换版本号，或先删掉该 Release 再跑" >&2
             exit 1

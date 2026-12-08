@@ -15,17 +15,20 @@ struct WebViewContainer: UIViewRepresentable {
     let auth: AuthManager
     /// 宿主桥（window.aicHost）。
     let bridge: AicHostBridge
+    /// 每次自增都强制重新加载当前地址（重试、切服）。
+    let reloadToken: Int
+    /// 页面开始加载（遮罩与超时计时从这里起算）。
+    var onStart: () -> Void = {}
     /// 页面加载完成（遮罩应撤掉）。
     var onLoad: () -> Void = {}
     /// 页面加载失败。
     var onFail: (String) -> Void = { _ in }
-    /// 页面里的 JS 报错。
-    var onPageError: (String) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
             bridge: bridge,
             platformServer: auth.server,
+            onStart: onStart,
             onLoad: onLoad,
             onFail: onFail
         )
@@ -78,6 +81,7 @@ struct WebViewContainer: UIViewRepresentable {
         // 先登记目标 URL，避免它在 cookie 就绪前额外发起一次无会话加载，
         // 否则网页 401 → auth_open_login → 原生壳刚登录又被弹回登录页。
         context.coordinator.lastLoadedURL = url
+        context.coordinator.lastToken = reloadToken
         let cookies = auth.sessionCookies
         if cookies.isEmpty {
             webView.load(URLRequest(url: url))
@@ -97,9 +101,10 @@ struct WebViewContainer: UIViewRepresentable {
     func updateUIView(_ webView: WKWebView, context: Context) {
         // SwiftUI 复用 Coordinator；切服后必须同步最新 origin。
         context.coordinator.platformServer = auth.server
-        // 地址变了才重新加载，避免每次 SwiftUI 更新都刷新页面。
-        if webView.url != url, context.coordinator.lastLoadedURL != url {
+        // 地址或重载信号变了才重新加载，避免每次 SwiftUI 更新都刷新页面。
+        if context.coordinator.lastLoadedURL != url || context.coordinator.lastToken != reloadToken {
             context.coordinator.lastLoadedURL = url
+            context.coordinator.lastToken = reloadToken
             webView.load(URLRequest(url: url))
         }
     }
@@ -133,14 +138,18 @@ struct WebViewContainer: UIViewRepresentable {
         let bridge: AicHostBridge
         /// 平台 origin：只有同源页面留在壳内，站外链接交给系统。
         var platformServer: URL
+        let onStart: () -> Void
         let onLoad: () -> Void
         let onFail: (String) -> Void
         var lastLoadedURL: URL?
+        var lastToken = 0
 
         init(bridge: AicHostBridge, platformServer: URL,
-             onLoad: @escaping () -> Void = {}, onFail: @escaping (String) -> Void = { _ in }) {
+             onStart: @escaping () -> Void = {}, onLoad: @escaping () -> Void = {},
+             onFail: @escaping (String) -> Void = { _ in }) {
             self.bridge = bridge
             self.platformServer = platformServer
+            self.onStart = onStart
             self.onLoad = onLoad
             self.onFail = onFail
         }
@@ -156,6 +165,10 @@ struct WebViewContainer: UIViewRepresentable {
                 forMainFrameOnly: true
             ))
             controller.addUserScript(WebViewContainer.errorProbeScript)
+        }
+
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            onStart()
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

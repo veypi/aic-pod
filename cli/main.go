@@ -1,7 +1,7 @@
 // AIC CLI — 部署在 PC (Windows/macOS/Linux) 上的 host agent，通过 NATS 连接 AIC 平台。
 //
 // 主命令即运行（`aic`）；子命令：`config get|set`（读写本机设置，JSON 走 stdin/stdout）、
-// `bind` / `unbind`（绑定凭证走 stdin）、`wake`（唤醒桌宠/pet 页录音，仅 desktop 形态，
+// `bind` / `unbind`（绑定凭证走 stdin）、`version`（打印客户端版本）、`wake`（唤醒桌宠/pet 页录音，仅 desktop 形态，
 // 经 Electron 本地指令通道转发 pet:cmd 事件，效果等同 pet 页左键单击）。
 // 临时参数走 flag（AutoRegister），永久生效用户直接改配置文件
 // （$HOME/.aic/config.yaml，cli/desktop 共享，cfg 包）。
@@ -73,6 +73,10 @@ func main() {
 	cfgCmd.SubCommand("set", "apply settings JSON from stdin to config.yaml").Command = func() error { return runConfigSet() }
 	cmd.SubCommand("bind", "save the platform credential from stdin to config.yaml").Command = func() error { return runBind() }
 	cmd.SubCommand("unbind", "clear the platform credential").Command = func() error { return runUnbind() }
+	cmd.SubCommand("version", "print the client version").Command = func() error {
+		fmt.Println(cfg.Version)
+		return nil
+	}
 	cmd.SubCommand("desktop-host", "run a Desktop host over private stdio control").Command = func() error { return runDesktopHost() }
 
 	// 主命令：连接运行（host 会话）

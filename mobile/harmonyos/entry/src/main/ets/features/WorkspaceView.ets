@@ -7,6 +7,9 @@ import { ShellPreferences, PreferencesHost } from '../shared/Preferences';
 import { openExternal } from '../shared/System';
 import { L10n } from '../shared/L10n';
 
+// 加载超时：到这个时间还没加载完，就按「连不上服务器」处理，不让遮罩永久挂着。
+const LOAD_TIMEOUT_MS: number = 20000;
+
 @Component
 export struct WorkspaceView {
   auth?: AuthManager;
@@ -16,6 +19,8 @@ export struct WorkspaceView {
   @Prop locale: string = 'system';
   onOpenSettings: () => void = (): void => {};
   onOpenLogin: () => void = (): void => {};
+  // 回到原生登录页（加载失败面板的出口）。
+  onSignOut: () => void = (): void => {};
   onPageError: (message: string) => void = (_message: string): void => {};
   onPreference: (kind: string, value: string) => Promise<string> = async (_kind: string, _value: string): Promise<string> => {
     throw new Error('原生偏好设置不可用。');
@@ -24,6 +29,7 @@ export struct WorkspaceView {
   private controller: webview.WebviewController = new webview.WebviewController();
   private bridge: AicHostBridge = new AicHostBridge(this.controller);
   private context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+  private loadTimer: number = -1;
   @State private loaded: boolean = false;
   @State private loadError: string = '';
 
@@ -48,15 +54,42 @@ export struct WorkspaceView {
       this.controller.runJavaScript(`window.__aicHostApplyPreferences(${preferences})`)
         .catch((): void => {});
     };
+    this.beginLoading();
   }
 
   aboutToDisappear(): void {
+    this.clearLoadTimer();
     HostEventBus.emit = (_event: string, _payload: string): void => {};
     HostEventBus.applyPreferences = (_preferences: string): void => {};
     try {
       this.controller.deleteJavaScriptRegister('aicHostNative');
     } catch (_) {
     }
+  }
+
+  // 进入加载态并重启超时计时；任何一次加载结束都清掉它。
+  private beginLoading(): void {
+    this.loaded = false;
+    this.loadError = '';
+    this.clearLoadTimer();
+    this.loadTimer = setTimeout((): void => {
+      this.loadTimer = -1;
+      this.loadError = this.t('native.network_error');
+      this.loaded = true;
+    }, LOAD_TIMEOUT_MS);
+  }
+
+  private clearLoadTimer(): void {
+    if (this.loadTimer !== -1) {
+      clearTimeout(this.loadTimer);
+      this.loadTimer = -1;
+    }
+  }
+
+  // 重试：重新加载工作区地址（失败页本身没有可刷新的内容）。
+  private retry(): void {
+    this.beginLoading();
+    this.controller.loadUrl(sitePath(this.server, WORKSPACE_PATH));
   }
 
   build() {
@@ -80,16 +113,16 @@ export struct WorkspaceView {
           permission: this.bridge.permission(this.server)
         })
         .onPageBegin((event) => {
-          this.loaded = false;
-          this.loadError = '';
+          this.beginLoading();
           if (sameOrigin(event.url, this.server)) {
             this.controller.runJavaScript(this.bridge.script()).catch((): void => {});
           }
         })
         .onPageEnd((event) => {
+          this.clearLoadTimer();
+          this.loaded = true;
           if (sameOrigin(event.url, this.server)) {
             this.controller.runJavaScript(this.bridge.script()).catch((): void => {});
-            this.loaded = true;
           }
         })
         .onOverrideUrlLoading((request) => {
@@ -107,6 +140,7 @@ export struct WorkspaceView {
         })
         .onErrorReceive((event) => {
           if (event.request.isMainFrame()) {
+            this.clearLoadTimer();
             this.loadError = event.error.getErrorInfo();
             this.loaded = true;
           }
@@ -116,6 +150,7 @@ export struct WorkspaceView {
         // 网页首帧绘制前不露白：底色与平台 --bg-color 一致。
         .backgroundColor($r('app.color.brand_bg'))
 
+      // 加载中：遮罩上留设置入口，不让用户在没有网页菜单时无路可走。
       if (!this.loaded) {
         Column({ space: 12 }) {
           LoadingProgress()
@@ -125,14 +160,21 @@ export struct WorkspaceView {
           Text(this.t('workspace.loading'))
             .fontSize(14)
             .fontColor($r('app.color.text_secondary'))
+          Button(this.t('workspace.settings'))
+            .height(36)
+            .fontSize(14)
+            .fontColor($r('app.color.text_secondary'))
+            .backgroundColor(Color.Transparent)
+            .onClick(this.onOpenSettings)
         }
         .width('100%')
         .height('100%')
         .justifyContent(FlexAlign.Center)
         .backgroundColor($r('app.color.brand_bg'))
       }
+      // 加载失败：重试为主操作，设置与退出登录为出口。
       if (this.loadError.length > 0) {
-        Column({ space: 16 }) {
+        Column({ space: 8 }) {
           Text(this.t('workspace.load_failed'))
             .fontSize(20)
             .fontWeight(600)
@@ -142,15 +184,28 @@ export struct WorkspaceView {
             .fontColor($r('app.color.text_secondary'))
             .textAlign(TextAlign.Center)
           Button(this.t('common.retry'))
+            .width(180)
             .height(44)
             .borderRadius(10)
+            .fontSize(14)
             .fontColor($r('app.color.on_ink'))
             .backgroundColor($r('app.color.ink'))
+            .margin({ top: 8 })
             .onClick((): void => {
-              this.loadError = '';
-              this.loaded = false;
-              this.controller.refresh();
+              this.retry();
             })
+          Button(this.t('workspace.settings'))
+            .height(36)
+            .fontSize(14)
+            .fontColor($r('app.color.text_secondary'))
+            .backgroundColor(Color.Transparent)
+            .onClick(this.onOpenSettings)
+          Button(this.t('settings.sign_out'))
+            .height(36)
+            .fontSize(14)
+            .fontColor($r('app.color.text_secondary'))
+            .backgroundColor(Color.Transparent)
+            .onClick(this.onSignOut)
         }
         .padding(28)
         .width('100%')

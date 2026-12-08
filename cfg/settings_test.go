@@ -91,3 +91,44 @@ func TestApplyLandsDespiteBrokenFile(t *testing.T) {
 		})
 	}
 }
+
+// TestApplyPartialKeepsWorkDirAndTimeout：部分提交（只给 host）不得清空
+// work_dir 与 exec_timeout——install.sh 这类调用方只写显式给出的项，
+// 旧实现无条件覆盖会把工作目录与超时回落成默认。
+func TestApplyPartialKeepsWorkDirAndTimeout(t *testing.T) {
+	dir := isolateConfigDir(t)
+	work := filepath.Join(dir, "work")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeRawConfig(t, "host: https://old.example\nwork_dir: "+work+"\nexec_timeout: 45m\n")
+
+	if err := (&SettingsUpdate{Host: "https://ivec-ai.com"}).Apply(); err != nil {
+		t.Fatal(err)
+	}
+	o, err := LoadFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Host != "https://ivec-ai.com" {
+		t.Fatalf("host = %q, want the submitted value", o.Host)
+	}
+	if o.WorkDir != work {
+		t.Fatalf("work_dir = %q, want unchanged %q", o.WorkDir, work)
+	}
+	if o.ExecTimeout != "45m" {
+		t.Fatalf("exec_timeout = %q, want unchanged 45m", o.ExecTimeout)
+	}
+
+	// 显式给值时照常覆盖。
+	if err := (&SettingsUpdate{WorkDir: work, ExecTimeout: "10m"}).Apply(); err != nil {
+		t.Fatal(err)
+	}
+	o, err = LoadFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.WorkDir != work || o.ExecTimeout != "10m" {
+		t.Fatalf("explicit values must land: work_dir=%q exec_timeout=%q", o.WorkDir, o.ExecTimeout)
+	}
+}

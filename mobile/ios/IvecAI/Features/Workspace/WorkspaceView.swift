@@ -3,7 +3,8 @@
 //  aic-pod · mobile/ios
 //
 //  工作区：平台会话页面由 WKWebView 承载，原生不覆盖底部导航。
-//  客户端设置由平台用户菜单经 aicHost.settings_open 打开。
+//  加载中与加载失败都留原生出口（设置 / 退出登录）：
+//  服务器不可达时网页加载不出来，网页里的设置入口也就不存在。
 //
 
 import SwiftUI
@@ -11,6 +12,10 @@ import SwiftUI
 struct WorkspaceView: View {
     @ObservedObject var model: WorkspaceViewModel
     @ObservedObject var config: ServerConfig
+    /// 打开原生设置（改服务器地址）。
+    var onOpenSettings: () -> Void = {}
+    /// 回到原生登录页。
+    var onSignOut: () -> Void = {}
 
     var body: some View {
         content
@@ -23,42 +28,78 @@ struct WorkspaceView: View {
                 url: model.workspaceURL,
                 auth: model.auth,
                 bridge: model.bridge,
+                reloadToken: model.reloadToken,
+                onStart: {
+                    Task { @MainActor in model.loadStarted() }
+                },
                 onLoad: {
                     Task { @MainActor in model.loadFinished() }
                 },
                 onFail: { message in
                     Task { @MainActor in model.loadFailed(message) }
-                },
-                onPageError: { message in
-                    Task { @MainActor in model.pageError(message) }
                 }
             )
             if model.isLoading {
-                ProgressView()
-                    .controlSize(.large)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.brandBackground.opacity(0.85))
+                loadingOverlay
             }
             if let error = model.loadError {
-                VStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .font(.system(size: 26))
-                        .foregroundStyle(.secondary)
-                    Text(error)
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                    Button {
-                        model.reload()
-                    } label: {
-                        Text(config.t("common.retry"))
-                            .font(.system(size: 14, weight: .medium))
-                    }
-                }
-                .padding(20)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color.brandBackground)
+                failurePanel(error)
             }
+        }
+    }
+
+    /// 加载中：遮罩上留设置入口，不让用户在没有网页菜单时无路可走。
+    private var loadingOverlay: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+                .controlSize(.large)
+            Text(config.t("workspace.loading"))
+                .font(.system(size: 14))
+                .foregroundStyle(Color.brandSecondary)
+            secondaryButton(config.t("workspace.settings"), action: onOpenSettings)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.brandBackground.opacity(0.85))
+    }
+
+    /// 加载失败：重试为主操作，设置与退出登录为出口。
+    private func failurePanel(_ error: String) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 26))
+                .foregroundStyle(Color.brandSecondary)
+            Text(config.t("workspace.load_failed"))
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Color.brandPrimary)
+            Text(error)
+                .font(.system(size: 13))
+                .foregroundStyle(Color.brandSecondary)
+                .multilineTextAlignment(.center)
+            Button {
+                model.reload()
+            } label: {
+                Text(config.t("common.retry"))
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Brand.onInk)
+                    .frame(width: 180, height: 44)
+                    .background(Brand.ink)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+            .padding(.top, 8)
+            secondaryButton(config.t("workspace.settings"), action: onOpenSettings)
+            secondaryButton(config.t("settings.sign_out"), action: onSignOut)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.brandBackground)
+    }
+
+    private func secondaryButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 14))
+                .foregroundStyle(Color.brandSecondary)
+                .frame(height: 36)
         }
     }
 }

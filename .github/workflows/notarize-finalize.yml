@@ -111,3 +111,17 @@ jobs:
           for asset in dist/aic-desktop-*; do
             gh release upload "$TAG" "$asset" --clobber
           done
+      - name: Refresh checksums
+        # 补传的 DMG 让 build 工作流生成的 sha256sums.txt 失真（哈希对不上或缺文件），
+        # 按 Release 当前资产整体重算（install.sh 只取 CLI 那一行，但清单要保持真实）。
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -e
+          dir="$RUNNER_TEMP/release-assets"
+          rm -rf "$dir" && mkdir -p "$dir"
+          gh release download "$TAG" -D "$dir" --clobber
+          rm -f "$dir/sha256sums.txt"
+          (cd "$dir" && shasum -a 256 * > sha256sums.txt)
+          gh release upload "$TAG" "$dir/sha256sums.txt" --clobber

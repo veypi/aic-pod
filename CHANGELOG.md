@@ -5,6 +5,22 @@
 `desktop/package.json` 由 `make desktop-version` 从 `git describe` 自动同步。
 更早版本见 GitHub Releases。
 
+## v0.12.0（2026-12-08）
+
+- **本次 Release 同时包含 v0.11.3 未推送的 13 个提交**：会话制凭证退役（`s1.` CONNECT envelope 删除、设备凭证统一）、iOS Apple 登录与 Watch 附属端、鸿蒙华为账号登录、三端设备级主题与界面语言、Desktop / iOS 原生 page storage。**含破坏性变更，服务端需 aic ≥ v0.20.1（Session Host 已退役）；旧 pod 的 session 模式已无服务端支持。**
+
+- **设置面部分提交不再清空 work_dir / exec_timeout（2026-12-06）**：`SettingsUpdate.Apply()` 原先对这两个字段无条件覆盖（其它字段都是「空 / nil = 不改」），只提交 `host` 之类的部分 JSON 会把工作目录与 exec 超时回落成默认。改为空串 = 不改，显式给值照常覆盖；桌面设置窗发全量 JSON，行为不变。回归 `cfg.TestApplyPartialKeepsWorkDirAndTimeout`。
+
+- **CLI 新增 `aic version` 子命令（2026-12-06）**：打印客户端版本（原先版本只在启动日志里）。一键部署脚本用它做下载自检与结果回显。
+
+- **Release 增加 `sha256sums.txt`（2026-12-06）**：`build.yml` 的 release job 对全部资产生成 sha256 清单；`notarize-finalize` 补传 DMG 后按 Release 当前资产整体重算（否则清单对补传的包失真）。一键部署脚本（`https://ivec.ai/install.sh`，源码在 aic 仓 `ui/install.sh`）下载 CLI 后按文件名取行校验。
+
+- **iOS / HarmonyOS 工作区加载态统一（2026-12-06）**：服务器不可达时网页加载不出来，网页里的设置入口也不存在，所以壳自己留出口。三态两端一致：加载中（进度 + 打开原生设置）、加载失败（重试为主操作，设置 / 退出登录为出口）、就绪（撤遮罩由网页接管）。加载超时 20 秒，按「连不上服务器」处理（原因 `native.network_error`），页面开始 / 结束 / 出错都会重置或清掉计时，不允许遮罩无限期挂着；重试是重新加载工作区地址而非刷新失败页；失败面板的「退出登录」只清本机登录态（`signOutLocally`），不等服务端吊销；页面内 JS 报错不阻塞工作区，改用顶部可关闭的错误条。设计与口径见 `docs/development/mobile.md`「工作区加载态」。**未做真机 / 模拟器验收。**
+
+- **依赖升级（2026-12-06）**：`go.sum` 去掉 aic-skills v0.4.9 与 vigo v0.8.3 的旧条目（对齐 aic-skills v0.4.10、vigo v0.8.4）。
+
+- **文档：交互层与执行层分层设计稿（2026-12-06）**：新增 `docs/architecture/interaction-exec.md`，状态「尚未实现」，只记录已定结论，不含实现。
+
 ## v0.11.3（2026-12-06）
 
 - **破坏性：会话制凭证退役，统一为 vbase 静态 / 派生设备凭证（2026-12-05）**：删除 `protocol/session_cred.go`（`s1.` CONNECT envelope）与 `libs/host/session_config.go`；Pod 只认 vbase 设备凭证 `<host_id>.<四段 credential>`，新增 `libs/host/identity.go`（第 4 段 `client_secret` 只在本地派生 K_tool / RTC 票据，绝不出设备；HTTP Bearer 用前 3 段 JWT）。CLI 子命令 `desktop-session` 更名 `desktop-host`，桌面端 `session-rpc.cjs` 更名 `host-rpc.cjs`；桌面端自有落盘目录改为 `~/.aic/desktop`（与 pod 的 config / state / log 同级）。移动端（Android / HarmonyOS / iOS）认证同步改造。**需升级到本版客户端；服务端需 aic v0.20.1（Session Host 已退役）。**

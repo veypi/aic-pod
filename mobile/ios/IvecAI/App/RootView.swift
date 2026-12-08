@@ -37,8 +37,33 @@ struct RootView: View {
                 )
                 .disabled(!consented)
             } else {
-                WorkspaceView(model: workspace, config: config)
-                    .disabled(!consented)
+                WorkspaceView(
+                    model: workspace,
+                    config: config,
+                    onOpenSettings: { coordinator.showsSettings = true },
+                    onSignOut: { Task { await coordinator.signOutLocally() } }
+                )
+                .disabled(!consented)
+            }
+
+            // 网页里的 JS 报错：顶部可关闭的错误条，不打断工作区。
+            if let message = coordinator.pageError {
+                HStack(spacing: 12) {
+                    Text(message)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.brandPrimary)
+                        .lineLimit(3)
+                    Button(config.t("common.close")) {
+                        coordinator.pageError = nil
+                    }
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.brandSecondary)
+                }
+                .padding(12)
+                .background(Color.brandSurface)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .padding(.horizontal, 16)
+                .frame(maxHeight: .infinity, alignment: .top)
             }
 
             // 首启协议先于登录与工作区；未同意时两层原生界面都不可操作。

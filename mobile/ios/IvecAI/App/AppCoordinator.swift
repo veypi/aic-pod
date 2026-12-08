@@ -14,7 +14,7 @@ final class AppCoordinator: ObservableObject {
     @Published var requiresNativeLogin = false
     /// 原生设置弹层：登录页与平台用户菜单共用同一个入口。
     @Published var showsSettings = false
-    /// 网页上报的错误（工作区展示）。
+    /// 网页上报的错误（顶部错误条展示）。
     @Published var pageError: String?
 
     let auth: AuthManager
@@ -65,6 +65,13 @@ final class AppCoordinator: ObservableObject {
     /// 登录成功后回到工作区。
     func didSignIn() {
         requiresNativeLogin = false
+        pageError = nil
+    }
+
+    /// 工作区加载失败时的退出登录：服务器不可达，不等服务端吊销，直接清本机登录态回登录页。
+    func signOutLocally() async {
+        await auth.signOutLocally()
+        requiresNativeLogin = true
         pageError = nil
     }
 

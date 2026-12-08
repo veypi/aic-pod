@@ -63,6 +63,8 @@ func SettingsSnapshot() *SettingsView {
 // （permanent grant 直接追加在 rules 表尾，无独立键）。policy 空串 = 不改；
 // 列表 nil = 不改（保持现状），非 nil（含空数组）= 整体替换——空数组即清空，
 // 也是撤销 grant --permanent 条目的出口（删行即撤销）。
+// host / work_dir / exec_timeout 空串 = 不改（部分提交只写要改的项）；home_path
+// 空串 = 恢复默认首页 "/"。
 type SettingsUpdate struct {
 	Host    string `json:"host"`
 	WorkDir string `json:"work_dir"`
@@ -135,8 +137,8 @@ func (u *SettingsUpdate) Apply() error {
 	}
 	// work_dir：~ 展开 + 归一绝对路径 + 有效性校验，落盘即真实路径
 	//（Go exec 不做 shell 展开，设置面填 ~/test 会因路径不存在导致所有 exec 失败）
-	wd := strings.TrimSpace(u.WorkDir)
-	if wd != "" {
+	// 空串 = 不改（部分提交不得清空已有工作目录）。
+	if wd := strings.TrimSpace(u.WorkDir); wd != "" {
 		wd = ExpandHome(wd)
 		abs, err := filepath.Abs(wd)
 		if err != nil {
@@ -146,9 +148,8 @@ func (u *SettingsUpdate) Apply() error {
 		if err != nil || !st.IsDir() {
 			return &InvalidArg{Field: "work_dir", Reason: "not a directory: " + abs}
 		}
-		wd = abs
+		fileCfg.WorkDir = abs
 	}
-	fileCfg.WorkDir = wd
 	if u.IndexDisabled != nil {
 		fileCfg.IndexDisabled = *u.IndexDisabled
 	}
@@ -182,7 +183,10 @@ func (u *SettingsUpdate) Apply() error {
 		}
 		fileCfg.WalkMaxDepth = *u.WalkMaxDepth
 	}
-	fileCfg.ExecTimeout = strings.TrimSpace(u.ExecTimeout)
+	// 空串 = 不改（部分提交不得把 exec_timeout 回落成默认）。
+	if et := strings.TrimSpace(u.ExecTimeout); et != "" {
+		fileCfg.ExecTimeout = et
+	}
 	u.applyAuth(fileCfg)
 	// home_path：必须以单个 / 开头（// 开头是协议相对 URL，拼接后会跳转到别的站点，拒绝）
 	if hp := strings.TrimSpace(u.HomePath); hp != "" {
