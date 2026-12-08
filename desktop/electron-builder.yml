@@ -20,7 +20,8 @@ files:
   - native-app.cjs
   - electron-cookies.cjs
   - device-identity.cjs
-  - session-rpc.cjs
+  - host-rpc.cjs
+  - page-storage.cjs
   - loading.html
   - remote-preload.js
   - login-preload.js

@@ -21,6 +21,8 @@
 
 - **文档：交互层与执行层分层设计稿（2026-12-06）**：新增 `docs/architecture/interaction-exec.md`，状态「尚未实现」，只记录已定结论，不含实现。
 
+- **桌面端打包白名单修正（2026-12-08）**：`electron-builder.yml` 的 files 列表仍写着改名前的 `session-rpc.cjs`，且漏了新增的 `page-storage.cjs`——两者都被 `main.js` 直接 require，打包后 `check-asar` 校验失败（三个桌面作业全挂）。已改为 `host-rpc.cjs` + `page-storage.cjs`。
+
 ## v0.11.3（2026-12-06）
 
 - **破坏性：会话制凭证退役，统一为 vbase 静态 / 派生设备凭证（2026-12-05）**：删除 `protocol/session_cred.go`（`s1.` CONNECT envelope）与 `libs/host/session_config.go`；Pod 只认 vbase 设备凭证 `<host_id>.<四段 credential>`，新增 `libs/host/identity.go`（第 4 段 `client_secret` 只在本地派生 K_tool / RTC 票据，绝不出设备；HTTP Bearer 用前 3 段 JWT）。CLI 子命令 `desktop-session` 更名 `desktop-host`，桌面端 `session-rpc.cjs` 更名 `host-rpc.cjs`；桌面端自有落盘目录改为 `~/.aic/desktop`（与 pod 的 config / state / log 同级）。移动端（Android / HarmonyOS / iOS）认证同步改造。**需升级到本版客户端；服务端需 aic v0.20.1（Session Host 已退役）。**
