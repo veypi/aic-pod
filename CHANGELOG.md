@@ -7,6 +7,8 @@
 
 ## 未发布
 
+- **exec 注入平台会话身份（2026-12-10）**：设备端 exec 每次执行注入 `AIC_USERID`（平台用户 id）与 `AIC_SESSIONID`（会话 id），与 cloud 端同名同义。取值来自已认证信封（`Caller.Subject` / `Caller.Origin`）——不经脚本参数，脚本改不了自己的归属。`AIC_` 前缀避开设备本机同名变量；本机若已有同名变量，以平台值为准。回归：`libs/host/unified_test.go` 的 `TestExecSessionIdentityEnv`。
+
 - **进程内递归走查可取消 + 走查闸门（2026-12-08）**：桌面端 `aic-backend` 长期 900%+ CPU 的事故根因——exec 的 vsh 内建命令与 fs 工具都在 pod 进程内跑，`rg` / `grep -r` / `find` / `du` 的遍历与读取循环从不查询 `ctx`，`bg kill` 报 `kill-unresponsive`、进程仍占满约 10 核；且走查大量分配内存，GC 把所有核铺满。修复：①vsh 共享文件访问助手与各走查器循环查询 `ctx`（`vsh` 侧改动）；②fsx `rgSearch` 逐文件查 `ctx`；③新增走查策略（`commands.WalkPolicy`）：拒绝以家目录及其祖先为根的走查、并发走查上限 2（排队 30s 超时报错，嵌套不死锁），fs rg 与 exec 共用；④重活观测：fs rg 扫描 ≥ 2000 文件或 ≥ 5s 记一行；exec 跑 ≥ 10s 记一行（脚本开头 + 耗时）——实现收到共享的 `libs/execution`（`EngineConfig.HeavyRunLogDuration` + `Logf`），设备端与 cloud 共用一份实现。回归：vsh `internal/builtins/walk_policy_test.go`、pod `libs/fsx/walk_policy_test.go` 与 `libs/host/walk_policy_test.go`。
 
 ## v0.12.1（2026-12-10）

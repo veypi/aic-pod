@@ -43,6 +43,8 @@ stdio 服务懒启动并复用一个 SDK session。进程由 vbox 负责；manag
 
 exec 只接受完整 vsh 脚本；命令面 = vsh 默认 registry（`sed`/`grep`/`cut`/`sort` 等内建）+ 三个 contrib 命令（`jq`、`awk`、`html-to-markdown`）+ 本端平台命令（`commands`/`ssh`/`scp`/`sftp`/`grant`/`bg`/`pull`/`push`/`open`）+ 已登记的服务根命令（技能包安装的服务与 `commands add` 添加的服务；`<alias>` 无参列工具目录，`<alias> <tool> --help` 看参数表）。cloud（aic）与设备共用同一核心命令集（同一 `execution.NewRegistry()`）；`commands` 指令只展示平台自定义指令与已登记服务，常见命令不重复列出。（2026-10-12：`skill` 命令在设备端退役——包/文件拉取改用 `pull`，走 /fs/cloud HTTP 面。）
 
+设备端每次 exec 注入平台会话身份：`AIC_USERID`（平台用户 id）与 `AIC_SESSIONID`（会话 id），与 cloud 端同名同义。取值来自已认证信封（`Caller.Subject` / `Caller.Origin`），不经脚本参数——脚本改不了自己的归属。`AIC_` 前缀避开设备本机同名变量；本机若已有同名变量，以平台值为准。
+
 ## 结果与边界
 
 原生 RTC 请求与 NATS 消息上限 1 MiB。RTC 工具响应不超过 16 KiB 时为 JSON 文本，更大的响应使用 4 字节大端总长度头和连续的 16 KiB 二进制片段，完整 JSON 上限 16 MiB；并发响应按整包串行发送，认证文本不参与二进制重组。前端有界重组并校验 UTF-8，未完成响应超时或连接关闭时释放缓存；发送失败关闭连接，使待处理请求立即失败。此能力需前端与 Pod 同步升级。

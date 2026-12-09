@@ -55,6 +55,26 @@ func TestExecNativeEnvironment(t *testing.T) {
 	}
 }
 
+// host 端会话身份注入：AIC_USERID / AIC_SESSIONID 来自已认证信封
+// （caller.Subject / caller.Origin），脚本可见且不可被脚本改写归属。
+func TestExecSessionIdentityEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses /bin/sh as an external probe")
+	}
+	saved := cfg.Global
+	cfg.Global = cfg.NewOptions()
+	t.Cleanup(func() { cfg.Global = saved })
+	c, _ := testClient(t)
+	r := callTool(t, c, context.Background(), testCaller(), execRequest(`printf '%s %s' "$AIC_USERID" "$AIC_SESSIONID"`, 30000))
+	res := decoded[protocol.Output](t, r.Result)
+	if res.Attrs["exit_code"] != "0" {
+		t.Fatalf("exec: %+v", r)
+	}
+	if res.Content != "owner s1" {
+		t.Fatalf("identity env = %q, want %q", res.Content, "owner s1")
+	}
+}
+
 func testClient(t *testing.T) (*Client, string) {
 	t.Helper()
 	// 隔离设备状态目录，测试不得写开发者的真实 HOME。

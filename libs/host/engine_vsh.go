@@ -276,6 +276,12 @@ func (c *Client) execScript(ctx context.Context, caller protocol.Caller, reqID s
 	if home, herr := os.UserHomeDir(); herr == nil {
 		env["HOME"] = hostCanonical(home)
 	}
+	// 平台会话身份（与 cloud 端同名同义）：AIC_USERID = 用户 id，
+	// AIC_SESSIONID = 会话 id。两者都取自已认证信封（Caller.Subject/Origin），
+	// 不由脚本参数携带——脚本改不了自己的归属。带 AIC_ 前缀避开本机同名变量；
+	// 本机若已有同名变量，以这里的平台值为准。
+	env["AIC_USERID"] = caller.Subject
+	env["AIC_SESSIONID"] = caller.Origin
 	var stdin io.Reader
 	if p.Stdin != "" {
 		stdin = strings.NewReader(p.Stdin)
