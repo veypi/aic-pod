@@ -1,7 +1,7 @@
 {
   "name": "aic-desktop",
   "productName": "ivec",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "description": "ivec — Electron shell + Go backend (host agent)",
   "main": "main.js",
   "private": true,

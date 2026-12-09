@@ -84,6 +84,8 @@ func (c *Client) handleFS(ctx context.Context, caller protocol.Caller, in *proto
 			FileIndex:   c.index,
 			Rules:       c.options().WalkRules,
 			Gate:        c.fsGate(caller.Origin),
+			WalkPolicy:  c.walkPolicy,
+			Logf:        c.logf,
 		}
 		result, err := fsx.RunAction(ctx, env, in.Action, in.Args)
 		// FS 层失败按需归类（not_found / permission_denied / filesystem_error），

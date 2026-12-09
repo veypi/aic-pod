@@ -58,6 +58,16 @@ type Outcome struct {
 	Task Task
 }
 
+// scriptHead 取脚本开头若干字符作日志（按 rune 截断，不切半个字）。
+func scriptHead(script string) string {
+	const maxRunes = 120
+	runes := []rune(script)
+	if len(runes) <= maxRunes {
+		return string(runes)
+	}
+	return string(runes[:maxRunes]) + "…"
+}
+
 // Execute 运行脚本（后台墙钟）并前台等待 wait；到期仍未完成时：
 //   - adoptOnTimeout=true（NATS/AI）：把同一记录标记 bg（不重启、不重放、
 //     不换日志），容量不足则取消本次执行并返回容量错误；
@@ -89,6 +99,11 @@ func Execute(ctx context.Context, eng *Engine, req ExecRequest, wait time.Durati
 			} else {
 				res.ExitCode = 124
 			}
+		}
+		// 重活观测：执行真正结束时才知道实际时长（后台执行尤其如此）。
+		// pod 日志原先不含 exec 内容，高 CPU 事故无法定位到具体调用。
+		if eng.cfg.HeavyRunLogDuration > 0 && eng.cfg.Logf != nil && res != nil && res.Duration >= eng.cfg.HeavyRunLogDuration {
+			eng.cfg.Logf("exec: ran %s (script=%q)", res.Duration.Round(time.Millisecond), scriptHead(req.Script))
 		}
 		if onDone != nil {
 			onDone(res)

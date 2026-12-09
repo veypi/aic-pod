@@ -7,6 +7,7 @@ package fsx
 // 开放（读默认放行由规则表保证）；write/edit 出区由 Gate 拒绝并引导 grant fs。
 
 import (
+	"context"
 	"path"
 	"runtime"
 	"strings"
@@ -44,6 +45,37 @@ type Env struct {
 	// 它同时约束 fsx 的走查与设备端常驻索引（后者由 indexer 读同一份配置），
 	// 两侧口径必须一致：否则索引候选集会漏掉走查会搜到的文件。
 	Rules walkrules.Config
+	// WalkPolicy 约束递归走查（rg 内容搜索与文件列举）：拒绝过宽的根、
+	// 限制并发名额。nil = 不限制。
+	WalkPolicy *commands.WalkPolicy
+	// Logf 接收重活观测行（扫描文件数或耗时超阈值）；nil = 不记录。
+	Logf func(format string, args ...any)
+}
+
+// acquireWalk 在递归走查前应用 WalkPolicy：拒绝过宽的根、申请并发名额。
+// 单文件目标不受约束，直接放行。返回的 release 必须调用。
+func (e *Env) acquireWalk(ctx context.Context, abs string) (func(), error) {
+	noop := func() {}
+	if e.WalkPolicy == nil {
+		return noop, nil
+	}
+	if info, err := e.FS.Stat(abs); err == nil && !info.IsDir() {
+		return noop, nil
+	}
+	if e.WalkPolicy.Denies(abs) {
+		return nil, fsErr("rg", "refusing to walk %s: too broad for this host; narrow the path", abs)
+	}
+	if e.WalkPolicy.Gate == nil {
+		return noop, nil
+	}
+	release, err := e.WalkPolicy.Gate(ctx)
+	if err != nil {
+		return nil, fsErr("rg", "%v", err)
+	}
+	if release == nil {
+		return noop, nil
+	}
+	return release, nil
 }
 
 // walkRules 返回归一化后的遍历规则（零值 → 库内缺省）。

@@ -5,6 +5,19 @@
 `desktop/package.json` 由 `make desktop-version` 从 `git describe` 自动同步。
 更早版本见 GitHub Releases。
 
+## 未发布
+
+- **进程内递归走查可取消 + 走查闸门（2026-12-08）**：桌面端 `aic-backend` 长期 900%+ CPU 的事故根因——exec 的 vsh 内建命令与 fs 工具都在 pod 进程内跑，`rg` / `grep -r` / `find` / `du` 的遍历与读取循环从不查询 `ctx`，`bg kill` 报 `kill-unresponsive`、进程仍占满约 10 核；且走查大量分配内存，GC 把所有核铺满。修复：①vsh 共享文件访问助手与各走查器循环查询 `ctx`（`vsh` 侧改动）；②fsx `rgSearch` 逐文件查 `ctx`；③新增走查策略（`commands.WalkPolicy`）：拒绝以家目录及其祖先为根的走查、并发走查上限 2（排队 30s 超时报错，嵌套不死锁），fs rg 与 exec 共用；④重活观测：fs rg 扫描 ≥ 2000 文件或 ≥ 5s 记一行；exec 跑 ≥ 10s 记一行（脚本开头 + 耗时）——实现收到共享的 `libs/execution`（`EngineConfig.HeavyRunLogDuration` + `Logf`），设备端与 cloud 共用一份实现。回归：vsh `internal/builtins/walk_policy_test.go`、pod `libs/fsx/walk_policy_test.go` 与 `libs/host/walk_policy_test.go`。
+
+## v0.12.1（2026-12-10）
+
+- **构建统一静态链接（`CGO_ENABLED=0`）**：linux-amd64 产物此前是在 ubuntu runner 上**原生**编译，CGO 默认开 → 动态链接 glibc 且要求 **GLIBC_2.34**，CentOS 7（glibc 2.17）等老系统根本跑不起来；而同一批的 linux-arm64 因为是交叉编译反而是静态的——同一 release 里两种链接方式。现在 Makefile 统一 `CGO_ENABLED=0`，**所有平台产物（CLI、桌面端后端、预装包设备程序）纯静态**，不绑定 glibc 版本。代价是 Go 走纯 Go DNS 解析器（读 `/etc/resolv.conf` + `/etc/hosts`，不走 NSS 模块）——对设备场景无影响。CI 加一道闸：linux 产物若检出动态链接则直接失败，防回退。
+- **依赖升级 vsh v0.3.7**：**递归走查响应取消**——`rg` / `grep -r` / `find` / `du` / `chmod -R` 等走查此前只在命令入口拿 `ctx`，遍历与读取循环里从不查询，cancel / 超时 / 断连对大目录完全失效（2026-12-08 实测：整家目录 `rg` 在 `bg kill` 之后仍占满约 10 核，任务状态 `kill-unresponsive`）。现在共享文件访问助手与各走查器的递归入口、条目循环都查询 `ctx`，取消后立即返回。另新增走查策略注入点（`commands.WalkPolicy`）。
+- **依赖升级 vigo v0.8.5**：**5xx 响应不再泄露内部细节**——`Error.WithError` 附加的内部原因（SQL / 驱动错误 / 内部标识）此前直接进响应体，服务端异常时等于把内部结构回显给调用方；现在内部细节只进日志，响应体走 `Error.Public()`（5xx 只给固定文案，4xx 附加说明保留）。
+
+- **递归走查闸门（2026-12-10）**：进程内递归走查（`fs rg` 与 `exec` 的 `rg` / `grep -r` / `find` / `du`）会在 pod 进程内读遍整棵子树并大量分配，GC 能把 pod 自己的 CPU 铺满所有核（2026-12-08 实测：4 条并发整家目录搜索 ≈ 10 核，`aic-backend` 911%）。现在接入 vsh 的走查策略：拒绝以**家目录及其祖先**为根的走查（子目录不受影响），并发走查数封顶 2，排队超过 30s 直接报错而不是无限等。
+- **重活观测日志（2026-12-10）**：pod 日志原先不含 exec / fs 的具体内容，高 CPU 事故无法定位到是哪次调用。现在 `exec` 运行超过 10s 记一行（耗时 + 脚本开头 120 字符），`fs rg` 扫描文件数超 2000 或耗时超 5s 也记一行。
+
 ## v0.12.0（2026-12-08）
 
 - **本次 Release 同时包含 v0.11.3 未推送的 13 个提交**：会话制凭证退役（`s1.` CONNECT envelope 删除、设备凭证统一）、iOS Apple 登录与 Watch 附属端、鸿蒙华为账号登录、三端设备级主题与界面语言、Desktop / iOS 原生 page storage。**含破坏性变更，服务端需 aic ≥ v0.20.1（Session Host 已退役）；旧 pod 的 session 模式已无服务端支持。**

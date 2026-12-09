@@ -35,6 +35,13 @@ VERSION    ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "
 # Windows 资源版本号：纯数字点分（go-winres 不接受 dirty 后缀）
 WIN_VERSION := $(shell echo $(VERSION) | sed 's/^v//; s/-.*//')
 LDFLAGS    := -s -w -X github.com/veypi/aic-pod/cfg.Version=$(VERSION)
+# CGO_ENABLED=0：产物纯静态，不绑定 glibc 版本。
+# 起因（2026-12-10）：linux-amd64 在 ubuntu runner 上原生编译，CGO 默认开 → 动态链接 glibc
+# 且要求 GLIBC_2.34；CentOS 7（glibc 2.17）根本跑不起来，而 linux-arm64 因为是交叉编译
+# 反而是静态的——同一批产物链接方式不一致。统一关 CGO 后所有平台产物都可直接跑。
+# 代价：Go 走纯 Go DNS 解析器（读 /etc/resolv.conf + /etc/hosts，不走 NSS 模块）——
+# 对设备场景无影响（Docker 内嵌 DNS、/etc/hosts 都是标准 DNS/hosts 源）。
+export CGO_ENABLED := 0
 
 
 .PHONY: build cli-all desktop-all release clean help \

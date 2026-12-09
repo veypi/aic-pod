@@ -99,9 +99,15 @@ type EngineConfig struct {
 	BaseEnv      map[string]string
 	FileCommands commands.FileCommandResolver
 	FileIndex    commands.FileIndex
-	ExecPolicy   ExecPolicy
+	// WalkPolicy 约束进程内递归走查（rg / grep -r / find / du / chmod -R）：
+	// 拒绝过宽的根、限制并发。nil = 不限制。
+	WalkPolicy *commands.WalkPolicy
+	ExecPolicy ExecPolicy
 	// Logf 可选日志。
 	Logf func(format string, args ...any)
+	// HeavyRunLogDuration：执行时长超过该阈值时记一行日志（耗时 + 脚本开头）。
+	// 0 = 不记。后台执行的实际时长只有执行结束时才知道，故记在收尾处。
+	HeavyRunLogDuration time.Duration
 }
 
 // ExecPolicy 是调用方提供的统一命令准入实现。
@@ -176,6 +182,9 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 	}
 	if cfg.Network != nil {
 		opts = append(opts, vshcore.WithNetworkClient(cfg.Network))
+	}
+	if cfg.WalkPolicy != nil {
+		opts = append(opts, vshcore.WithWalkPolicy(cfg.WalkPolicy))
 	}
 	rt, err := vshcore.New(opts...)
 	if err != nil {

@@ -32,6 +32,7 @@ import (
 
 	"github.com/veypi/aic-pod/libs/rtc"
 	"github.com/veypi/vbox"
+	"github.com/veypi/vsh/commands"
 )
 
 // Options 客户端配置。
@@ -108,6 +109,8 @@ type Client struct {
 	index   *indexer.Service
 	rtcSvc  *rtc.Service // hosts_rtc/3 直连服务
 	logf    func(string, ...any)
+	// walkPolicy 是进程内递归走查的闸门（fs rg 与 exec 共用）。
+	walkPolicy *commands.WalkPolicy
 }
 
 // defaultWorkDir 缺省工作区 = ~/aic（2026-09-28 拍板；历史缺省为系统临时
@@ -149,11 +152,12 @@ func New(opts Options) *Client {
 	// 单个配置域无效只使该域 fail-closed，不阻断连接或其他域。
 	perms, err := newPermissionState(opts.WorkDir, cfg.Global)
 	c := &Client{
-		opts:   opts,
-		replay: &replayCache{store: map[string]time.Time{}},
-		procs:  procs,
-		perms:  perms,
-		logf:   logf,
+		opts:       opts,
+		replay:     &replayCache{store: map[string]time.Time{}},
+		procs:      procs,
+		perms:      perms,
+		logf:       logf,
+		walkPolicy: newWalkPolicy(),
 	}
 	// 常驻索引的根就是 work_dir（设备工作区）：用户不该为索引配路径——
 	// 搜什么就在工作区里搜。索引只是 rg 的候选加速器，不影响结果。

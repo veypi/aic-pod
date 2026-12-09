@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -60,6 +61,13 @@ const rgMaxLimit = 200
 
 // rgMaxContext 是 context 参数上限（等价 grep -C 的 N）。
 const rgMaxContext = 10
+
+// 重活观测阈值：扫描文件数或耗时超限即记一行日志。pod 日志原先不含 exec/fs
+// 内容，高 CPU 事故无法定位到具体调用（2026-12-08 桌面端 911% 事故）。
+const (
+	rgHeavyScanFiles    = 2000
+	rgHeavyScanDuration = 5 * time.Second
+)
 
 // clampInt 把 v 钳制到 [lo, hi]。
 func clampInt(v, lo, hi int) int {
@@ -224,6 +232,17 @@ func fsRg(ctx context.Context, env *Env, p *fsParams) (*Result, error) {
 		target = p.Path
 	}
 
+	// 递归走查闸门（拒绝过宽的根 / 并发名额）——内容搜索与文件列举共用。
+	walkAbs, err := env.Resolve(target)
+	if err != nil {
+		return nil, fsOpErr("rg", err)
+	}
+	release, err := env.acquireWalk(ctx, walkAbs)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	// pattern 缺省 = 列举模式：纯文件列举（字节序，limit 上限）
 	if p.Pattern == "" {
 		if rgCtx > 0 {
@@ -283,7 +302,19 @@ func fsRg(ctx context.Context, env *Env, p *fsParams) (*Result, error) {
 			return rgWalkDepthRules(ctx, env, abs, p.Glob, p.All, yield, 0, 0, env.walkRules(), &skips)
 		}
 	}
-	res, err := rgSearch(env, abs, files, re, limit, rgCtx, includeMinified, &skips)
+	scanned := 0
+	inner := files
+	files = func(yield func(string) bool) error {
+		return inner(func(f string) bool {
+			scanned++
+			return yield(f)
+		})
+	}
+	started := time.Now()
+	res, err := rgSearch(ctx, env, abs, files, re, limit, rgCtx, includeMinified, &skips)
+	if env.Logf != nil && (scanned >= rgHeavyScanFiles || time.Since(started) >= rgHeavyScanDuration) {
+		env.Logf("fs rg: scanned %d files in %s (path=%s)", scanned, time.Since(started).Round(time.Millisecond), abs)
+	}
 	clampNote(res, "limit", p.Limit, limit)
 	clampNote(res, "context", p.Context, rgCtx)
 	return res, err
@@ -639,7 +670,7 @@ func rgEmit(next func() (int, string, bool), re *regexp.Regexp, rgCtx, maxRows i
 // rgSearch 实现内容搜索：文件按需到达，逐文件扫描+上下文展开，全局 limit 截断。
 // includeMinified=false 时 minified 文件（isMinified）跳过并写入正文 note
 // （all=true 收录；显式单文件路径恒 includeMinified=true）。
-func rgSearch(env *Env, abs string, files rgFileIter, re *regexp.Regexp, limit, rgCtx int, includeMinified bool, skips *[]walkrules.Skip) (*Result, error) {
+func rgSearch(ctx context.Context, env *Env, abs string, files rgFileIter, re *regexp.Regexp, limit, rgCtx int, includeMinified bool, skips *[]walkrules.Skip) (*Result, error) {
 	r := newResult()
 	// 预留最大 note 空间：内容写满即截断，收尾（数组闭合+可选 note）恒可写
 	jb := newRGJSONBuf(rgNoteMax)
@@ -649,7 +680,12 @@ func rgSearch(env *Env, abs string, files rgFileIter, re *regexp.Regexp, limit, 
 	clipped := false
 	skipped := 0
 	firstFile := true
+	var cancelErr error
 	walkErr := files(func(f string) bool {
+		if err := ctx.Err(); err != nil {
+			cancelErr = err
+			return false
+		}
 		if contentRows >= limit {
 			truncated = true
 			return false
@@ -721,6 +757,9 @@ func rgSearch(env *Env, abs string, files rgFileIter, re *regexp.Regexp, limit, 
 		}
 		return true
 	})
+	if cancelErr != nil {
+		return nil, fsOpErr("rg", cancelErr)
+	}
 	if walkErr != nil {
 		if !errors.Is(walkErr, errRgStop) {
 			return nil, fsOpErr("rg", walkErr)

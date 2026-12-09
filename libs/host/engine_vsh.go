@@ -135,7 +135,11 @@ func (c *Client) buildVSHEngine(reg *commands.Registry) (*execution.Engine, erro
 		},
 		FileCommands: commands.FileCommandResolverFunc(c.resolveFileCommand),
 		FileIndex:    c.index,
+		WalkPolicy:   c.walkPolicy,
 		ExecPolicy:   c,
+		Logf:         c.logf,
+		// 重活观测：跑超过 10s 的执行记一行（设备日志原先不含 exec 内容）。
+		HeavyRunLogDuration: heavyExecLogDuration,
 	})
 	if err != nil {
 		return nil, err
@@ -308,8 +312,7 @@ func (c *Client) execScript(ctx context.Context, caller protocol.Caller, reqID s
 	attrs := map[string]string{}
 	if outcome.Result != nil {
 		maps.Copy(attrs, outcome.Result.Attrs)
-	}
-	// spillLogs 在执行晚于响应返回的分支强制落盘并挂出日志地址（响应发出
+	} // spillLogs 在执行晚于响应返回的分支强制落盘并挂出日志地址（响应发出
 	// 后执行仍可能续写——路径必须先存在且持续可写）。
 	spillLogs := func() {
 		_ = logs.SpillAll()
