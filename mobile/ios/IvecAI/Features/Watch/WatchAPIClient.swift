@@ -70,7 +70,7 @@ final class WatchAPIClient {
         var result: [WatchAgentRecord] = []
         while true {
             let response: AgentListResponse = try await request(
-                path: "/api/agents?page=\(page)&size=100", method: "GET"
+                path: "/api/ai/agents?page=\(page)&size=100", method: "GET"
             )
             result += response.items.compactMap { item in
                 guard item.status.isEmpty || item.status == "active" else { return nil }
@@ -90,7 +90,7 @@ final class WatchAPIClient {
         if let cachedSessionID {
             do {
                 let existing: RealtimeResponse = try await request(
-                    path: "/api/sessions/\(cachedSessionID)/realtime/config", method: "GET"
+                    path: "/api/ai/sessions/\(cachedSessionID)/realtime/config", method: "GET"
                 )
                 if existing.agentID == agentID {
                     return try await normalize(existing, model: model)
@@ -101,7 +101,7 @@ final class WatchAPIClient {
         }
         var body: [String: Any] = ["agent_id": agentID, "driver": "chat", "auto_tts": true]
         if !model.isEmpty { body["model"] = model }
-        let created: RealtimeResponse = try await request(path: "/api/sessions/realtime", method: "POST", body: body)
+        let created: RealtimeResponse = try await request(path: "/api/ai/sessions/realtime", method: "POST", body: body)
         return try await normalize(created, model: model)
     }
 
@@ -119,7 +119,7 @@ final class WatchAPIClient {
         if !model.isEmpty && input.model != model { updates["model"] = model }
         if updates.isEmpty { return input }
         return try await request(
-            path: "/api/sessions/\(input.id)/realtime/config", method: "PATCH", body: updates
+            path: "/api/ai/sessions/\(input.id)/realtime/config", method: "PATCH", body: updates
         )
     }
 

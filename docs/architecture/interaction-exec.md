@@ -53,7 +53,7 @@ aic-pod/
 | 前端 | 凭据 | 可访问面 |
 | --- | --- | --- |
 | 桌面版 GUI / 移动端 | 会话凭据（登录态） | 全部平台能力 |
-| CLI 交互层（`aic` / `aic agent`） | **设备凭据**（`config.yaml` 的 `key`，前 3 段 JWT 当 Bearer） | **仅 AI 能力**：`/api/agents`、`/api/sessions`、`/api/proxy`；其余一律不开放 |
+| CLI 交互层（`aic` / `aic agent`） | **设备凭据**（`config.yaml` 的 `key`，前 3 段 JWT 当 Bearer） | **仅 AI 能力**：`/api/ai/agents`、`/api/ai/sessions`、`/api/llm_proxy`；其余一律不开放 |
 | 执行层（pod） | 同一份设备凭据 | NATS + 现有 HTTP 面（`/skills/cloud/` 等） |
 
 - 设备凭证来源两种：从登录会话 `POST /api/nc/ensure` 派生，或设备页手工创建的静态凭证（`aic bind`）。
@@ -62,9 +62,7 @@ aic-pod/
 
 ### 3.1 平台侧依赖（设备凭证的 AI 能力面）
 
-现状（2026-12-06 核实）：**设备凭证进不了 `/api` 全树** —— `/api` 根路由统一 `Use(cfg.Auth.RequireLogin(), …)`，而 `RequireLogin` 只接受用户登录会话（`api/skills/auth.go` 注释：会把设备 key 一律挡在资源面之外；`fs/scope_gate.go` 同义）；设备 key 签发（`libs/host/device_key.go` 的 `NewDeviceKey` / `NewDerivedDeviceKey`）**不带任何 Policies**。
-
-**权限机制不在本设计内**：新的权限系统正在实施，本设计不预设 permission code / policies 细节，只要求结果满足 —— 设备凭证可访问 `/api/agents`、`/api/sessions`、`/api/proxy`，且不得触达账号 / 支付 / 设置 / 管理面。CLI 交互层遇到 403 时明确提示「设备凭证尚未开通 AI 能力接口」。
+平台契约（2026-12-10 实施）：设备凭证动态生成 `ai:{user_id}:6` 与 `infer:{user_id}:2` policies，可访问 `/api/ai/**` 与 `/api/llm_proxy/**`，且不得触达账号 / 支付 / 设置 / 管理面。`aic:llm_proxy` 是独立的纯推理凭证，只有 `infer:{user_id}:2`，不能进入 AI 业务面。CLI 交互层遇到 403 时明确提示「设备凭证尚未开通 AI 能力接口」。
 
 ## 4. 桌面版与 CLI 的关系：同一个安装
 

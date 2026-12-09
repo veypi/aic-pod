@@ -340,7 +340,7 @@ final class WatchRealtimeController: ObservableObject {
               var components = URLComponents(url: server, resolvingAgainstBaseURL: false),
               let scheme = server.scheme else { throw RealtimeSocketError.closed }
         components.scheme = scheme == "https" ? "wss" : "ws"
-        components.path = "/api/sessions/\(start.sessionID)/realtime"
+        components.path = "/api/ai/sessions/\(start.sessionID)/realtime"
         components.query = nil
         guard let url = components.url else { throw RealtimeSocketError.closed }
         return url
