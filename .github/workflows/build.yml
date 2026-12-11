@@ -215,10 +215,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # CLI 是纯 Go 产物，跨平台目标全部在 ubuntu runner 上交叉编译：
+          # darwin 目标不签名、不依赖 macOS 工具链，无须占用 macOS runner。
+          # （曾用 macos-15 runner 单独出 darwin CLI，因 macOS arm64 runner 容量
+          #  紧张，job 长时间排不到 runner 被 GitHub 取消，连带拖垮整个发布。）
           - os: ubuntu-latest
-            targets: cli-linux-amd64 cli-linux-arm64
-          - os: macos-15
-            targets: cli-darwin-arm64 cli-darwin-amd64
+            targets: cli-linux-amd64 cli-linux-arm64 cli-darwin-arm64 cli-darwin-amd64
           - os: windows-latest
             targets: cli-windows-amd64
     steps:
