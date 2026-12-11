@@ -5,6 +5,18 @@
 `desktop/package.json` 由 `make desktop-version` 从 `git describe` 自动同步。
 更早版本见 GitHub Releases。
 
+## v0.12.3（2026-12-12）
+
+- **fs rg 切换为 vsh 内建 rg 执行（2026-12-12）**：删除 `exec/fsx/rg.go` 原有的独立走查/扫描实现，搜索与列举统一在 vsh rg 上运行（`--json` message 流，列举为扩展 path message）；新增 `gbfs_adapter.go` 把 `env.FS`（hostfs View / 云端 UFS）适配为只读 gbfs 文件系统，授权边界不变。fs 侧只保留参数映射、结构化输出与预算、跳过留痕聚合：limit/128KB 预算到达即取消 vsh 侧走查与流水扫描。新行为：支持 .gitignore/.ignore（含多仓嵌套）、>16MB 文件不读内容（note 计数）、glob 支持 `**`；limit 提前终止为「有界领先」（走查最多领先一个扫描窗口 + ReadDir 预取），`rg_test.go` 的提前终止用例相应改为断言「100 目录的树不做全树走查」。实测全树（/Users/veypi/ivec）内容搜索 localFS 10.47s → 2.55s。
+
+- **依赖升级 vsh v0.3.8**：`rg --json` 从兼容桩变为真实实现（begin/match/context/end message 流 + `{"type":"skip"}` 扩展消息），候选文件先嗅探后全读（64KB 采样判二进制、`--max-filesize`、`--skip-minified`），走查逐目录识别 `.git` 边界使多仓工作区各仓 `.gitignore` 生效；rg 并发化（`--threads`/`-j`、`--max-depth`、`--ignore-dir`、`--max-dir-entries`，顺序与并行输出逐字节一致且可提前终止）；移除 rg 文件索引能力（`commands.FileIndex` / `WithFileIndex`）；非交互输出默认剥离 ANSI 转义序列（`Config.PreserveANSI` 可保留）。
+
+- **依赖升级 vigo v0.8.5**：公开错误文案与内部原因分离——`Error.Message` 只承载可公开内容，`WithError` 保存的内部 cause 仅进日志与 `Unwrap` 错误链；删除 `Error.Public()` 及按 4xx/5xx 推断公开策略。
+
+- **依赖升级 aic-skills v0.4.12**：`office_studio` 接入 CSV（打开 / 编辑 / 保存 `.csv`，与 xlsx 同一套编辑器契约）。
+
+- **CI 三处修复**：①Linux 静态链接校验路径改为 `resources/cli/aic`（v0.12.2 目录搬迁后随包路径变更）；②`cli-install.test.cjs` 的 macOS cua-driver 软链断言前归一化路径分隔符（Windows runner 上 `path.join` 产反斜杠，原断言只在 mac/linux 通过）；③darwin CLI 改在 ubuntu runner 上交叉编译（macOS arm64 runner 容量紧张，cli job 曾排队 15 分钟拿不到 runner 被取消，连带拖垮发布）。
+
 ## v0.12.2（2026-12-11）
 
 - **常驻索引整体移除（2026-12-11）**：删除 `exec/indexer`、文件名/内容候选索引、watcher、内容提取及全部预算/降级/恢复逻辑，`index_disabled`、`index_max_bytes` 与相关配置 API 一并移除；`fsx` 与 `vsh` 的内容搜索和文件列举统一实时走查。保留 `walkrules`、走查取消/并发限制和 3GiB 通用堆软上限，删除仅索引使用的 `fsnotify` / `fsevents` 依赖。

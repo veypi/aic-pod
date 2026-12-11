@@ -6,7 +6,9 @@ package fsx
 
 import (
 	"io/fs"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/veypi/aic-pod/core/protocol"
@@ -63,50 +65,53 @@ func TestRgClampsContextAndLimit(t *testing.T) {
 
 type readDirCountFS struct {
 	ufs.FS
+	mu    sync.Mutex
 	reads map[string]int
 }
 
+// ReadDir 会被 vsh rg 的预取池并发调用 → 计数必须加锁。
 func (f *readDirCountFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	f.mu.Lock()
 	f.reads[name]++
+	f.mu.Unlock()
 	return f.FS.ReadDir(name)
 }
 
+// TestRgStopsWalkingAtLimit 锁定「达到 limit 后不做全树走查」。
+// 2026-12-12 起 rg 由 vsh 内建执行：走查是流水的，扫描消费侧取消时走查最多
+// 领先一个有界窗口（jobs 缓冲 + 扫描窗口 + ReadDir 预取），因此断言从
+// 「某目录绝对不被读」改为「100 个目录的树只被读一小部分」。
 func TestRgStopsWalkingAtLimit(t *testing.T) {
-	t.Run("content", func(t *testing.T) {
-		env := newTestEnv(t)
-		runWrite(t, env, "/a/hit.txt", "match\n")
-		runWrite(t, env, "/z/unreached.txt", "match\n")
-		counter := &readDirCountFS{FS: env.FS, reads: map[string]int{}}
-		env.FS = counter
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{name: "content", args: map[string]any{"action": "rg", "path": "/", "pattern": "match", "limit": 1}},
+		{name: "file list", args: map[string]any{"action": "rg", "path": "/", "limit": 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newTestEnv(t)
+			for i := 0; i < 100; i++ {
+				runWrite(t, env, "/d"+strconv.Itoa(i)+"/f.txt", "match\n")
+			}
+			counter := &readDirCountFS{FS: env.FS, reads: map[string]int{}}
+			env.FS = counter
 
-		r := runFS(t, env, map[string]any{
-			"action": "rg", "path": "/", "pattern": "match", "limit": 1,
+			r := runFS(t, env, tc.args)
+			if r.Attrs["truncated"] != "true" {
+				t.Fatalf("limit 结果不正确: %v", r.Attrs)
+			}
+			total := 0
+			counter.mu.Lock()
+			for _, n := range counter.reads {
+				total += n
+			}
+			counter.mu.Unlock()
+			if total > 60 {
+				t.Fatalf("达到 limit 后仍走查了整棵树: ReadDir 总数 = %d（100 个目录）", total)
+			}
 		})
-		if r.Attrs["truncated"] != "true" {
-			t.Fatalf("limit 结果不正确: %v", r.Attrs)
-		}
-		if counter.reads["/z"] != 0 {
-			t.Fatal("达到 limit 后仍遍历了后续目录")
-		}
-	})
-
-	t.Run("file list", func(t *testing.T) {
-		env := newTestEnv(t)
-		runWrite(t, env, "/a/first.txt", "first\n")
-		runWrite(t, env, "/z/unreached.txt", "second\n")
-		counter := &readDirCountFS{FS: env.FS, reads: map[string]int{}}
-		env.FS = counter
-
-		r := runFS(t, env, map[string]any{
-			"action": "rg", "path": "/", "limit": 1,
-		})
-		if r.Attrs["truncated"] != "true" {
-			t.Fatalf("limit 结果不正确: %v", r.Attrs)
-		}
-		if counter.reads["/z"] != 0 {
-			t.Fatal("文件列举达到 limit 后仍遍历了后续目录")
-		}
-	})
+	}
 }
 
 type readDirErrorFS struct {
