@@ -5,76 +5,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/veypi/aic-pod/core/protocol"
-	"github.com/veypi/aic-pod/exec/indexer"
 	"github.com/veypi/aic-pod/exec/walkrules"
-	"github.com/veypi/vsh/commands"
 )
-
-// TestIndexAndWalkShareSkipRules 锁住「走查与索引同一套规则」。
-//
-// 两侧口径必须一致：索引的候选集若是走查集的子集，用索引加速时就会漏结果
-// （2026-11-29 实测：vhtml/dist 里 3 个文件因两侧口径不一致而漏掉）。
-func TestIndexAndWalkShareSkipRules(t *testing.T) {
-	root := t.TempDir()
-	write := func(rel, content string) {
-		name := filepath.Join(root, rel)
-		os.MkdirAll(filepath.Dir(name), 0o755)
-		os.WriteFile(name, []byte(content), 0o644)
-	}
-	write("visible.txt", "needle\n")
-	write("node_modules/pkg.txt", "needle\n")
-	write("dist/kept.txt", "needle\n")
-	write(".hidden/h.txt", "needle\n")
-
-	rules := walkrules.Config{}.Normalize()
-	s, err := indexer.New(indexer.Config{Roots: []string{root}, Rules: rules})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	canonical := root
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		paths, ok := s.Candidates(context.Background(), commands.FileIndexQuery{Root: canonical})
-		if ok && slices.Contains(paths, canonical+"/visible.txt") {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	paths, ok := s.Candidates(context.Background(), commands.FileIndexQuery{Root: canonical})
-	if !ok {
-		t.Fatal("index must serve the query")
-	}
-	// 与走查同口径：node_modules 与隐藏目录不进候选；dist 进候选。
-	if slices.Contains(paths, canonical+"/node_modules/pkg.txt") {
-		t.Fatalf("ignore-dir entered candidates: %v", paths)
-	}
-	if slices.Contains(paths, canonical+"/.hidden/h.txt") {
-		t.Fatalf("hidden dir entered candidates: %v", paths)
-	}
-	if !slices.Contains(paths, canonical+"/dist/kept.txt") {
-		t.Fatalf("dist must stay searchable: %v", paths)
-	}
-	// 跳过记录：搜索结果要能留痕（用户得知道「那里没搜」）。
-	skipped := s.SkippedDirs(canonical)
-	reasons := map[walkrules.Reason]int{}
-	for _, skip := range skipped {
-		reasons[skip.Reason]++
-	}
-	if reasons[walkrules.ReasonHidden] == 0 {
-		t.Fatalf("hidden skip not recorded: %+v", skipped)
-	}
-	if reasons[walkrules.ReasonIgnoreDir] == 0 {
-		t.Fatalf("ignore-dir skip not recorded: %+v", skipped)
-	}
-}
 
 //  1. 隐藏目录（.xxx）
 //  2. 自定义忽略目录（node_modules/…；**不含** dist——用户的同名业务目录
@@ -112,7 +49,7 @@ func TestWalkRulesSkipAndNote(t *testing.T) {
 
 	t.Setenv("HOME", t.TempDir())
 	c := New(Options{
-		Key: "host_1.1.secret.owner", WorkDir: root, NoSandbox: true, IndexDisabled: true,
+		Key: "host_1.1.secret.owner", WorkDir: root, NoSandbox: true,
 		WalkRules: walkrules.Config{MaxChildren: 50, MaxDepth: 3},
 	})
 	c.hostID = "host_1"

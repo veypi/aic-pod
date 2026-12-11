@@ -9,7 +9,7 @@
 //	core/creds     凭据：设备凭据（执行层与 CLI 交互层共用）
 //	exec/          执行层：pod（装配）、host（设备运行时）、execution（vsh 执行编排）、
 //	              fsx（fs 工具层）、hostfs（文件数据面）、mcpx（MCP 连接）、vtools（服务登记）、
-//	              rtc、indexer、gitx、sshx、imageutil、walkrules
+//	              rtc、gitx、sshx、imageutil、walkrules
 //	interact/      交互层内核：会话客户端 + SSE + 终端 REPL（与执行层正交）
 //	cmd/aic/       命令行入口（aic）：交互层（REPL）+ 生命周期命令 + 设置面
 //	desktop/       Electron 壳（main.js + preload.js）：Chromium 窗口 + Go 后端子进程
@@ -36,7 +36,7 @@ import (
 // 40GB 的 swap 全耗尽，桌面客户端乃至整机卡死。设软上限后，堆逼近
 // 上限时 Go 会更积极地 GC（而不是无限增长把整机拖垮）。
 //
-// 内容索引移除后仍保留这一保险丝，覆盖命令表、MCP 连接、执行缓冲与
+// 索引移除后仍保留这一保险丝，覆盖命令表、MCP 连接、执行缓冲与
 // GC 余量。上限是软限：堆逼近时 Go 更积极地 GC，不是硬杀。
 const MemoryLimit = 3 << 30
 

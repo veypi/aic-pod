@@ -33,7 +33,7 @@ aic-pod/
   exec/                 执行层（可选）：设备执行面
     pod/                host 会话装配与 wake（原根包 init.go / wake.go）
     host/               总装配、身份、权限快照、命令注册、调度
-    execution/ fsx/ hostfs/ mcpx/ vtools/ rtc/ indexer/ gitx/ sshx/ imageutil/ walkrules/
+    execution/ fsx/ hostfs/ mcpx/ vtools/ rtc/ gitx/ sshx/ imageutil/ walkrules/
   interact/             交互层内核：会话客户端 + SSE + 终端 REPL（不含本地执行与命令转发）
   cmd/aic/              唯一 Go 二进制：交互层入口 + 生命周期命令 + 设置面
   desktop/              Electron 壳（GUI 交互层），spawn `aic start -foreground`

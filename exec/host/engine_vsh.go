@@ -134,7 +134,6 @@ func (c *Client) buildVSHEngine(reg *commands.Registry) (*execution.Engine, erro
 			Discoverable: c.hostDiscoverable,
 		},
 		FileCommands: commands.FileCommandResolverFunc(c.resolveFileCommand),
-		FileIndex:    c.index,
 		WalkPolicy:   c.walkPolicy,
 		ExecPolicy:   c,
 		Logf:         c.logf,

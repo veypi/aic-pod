@@ -12,8 +12,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/veypi/aic-pod/exec/walkrules"
 	"github.com/veypi/aic-pod/core/protocol"
+	"github.com/veypi/aic-pod/exec/walkrules"
 	"github.com/veypi/vigo/contrib/ufs"
 	"github.com/veypi/vsh/commands"
 )
@@ -34,16 +34,11 @@ type Env struct {
 	// VirtualRoot 为 true 时 FS 根 "/" 是虚拟挂载列表（host windows 盘符根，
 	// ls/rg 根目录特判）；cloud 恒 false。
 	VirtualRoot bool
-	// FileIndex 是 host 可选的常驻 rg 候选索引；nil 保持实时遍历。
-	FileIndex commands.FileIndex
 	// Resolve 把调用路径归一为 FS 内绝对路径（jail 由调用方实现：
 	// 越界返回错误）；nil = 词法绝对化（相对 → Workdir 下）。
 	ResolveFunc func(p string) (string, error)
-	// Rules 是目录遍历/索引的跳过规则（libs/walkrules 的三条：隐藏目录、
-	// 自定义忽略目录、规模限制）。零值 = 用库内缺省。
-	//
-	// 它同时约束 fsx 的走查与设备端常驻索引（后者由 indexer 读同一份配置），
-	// 两侧口径必须一致：否则索引候选集会漏掉走查会搜到的文件。
+	// Rules 是目录遍历的跳过规则（隐藏目录、自定义忽略目录、规模限制）。
+	// 零值 = 用库内缺省。
 	Rules walkrules.Config
 	// WalkPolicy 约束递归走查（rg 内容搜索与文件列举）：拒绝过宽的根、
 	// 限制并发名额。nil = 不限制。

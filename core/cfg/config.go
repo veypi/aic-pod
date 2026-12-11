@@ -24,7 +24,7 @@ const DefaultHost = "https://ivec-ai.com"
 
 // Version 客户端版本：Makefile -X github.com/veypi/aic-pod/core/cfg.Version 注入 git
 // 版本，未注入时以此兑底。发版只改本变量；desktop 版本由构建同步。
-var Version = "v0.12.1"
+var Version = "v0.12.2"
 
 // DeviceType 客户端类型（cli/desktop），启动时固定（desktop main 覆盖为 "desktop"）。
 var DeviceType = "cli"
@@ -84,16 +84,15 @@ type Options struct {
 	Host          string                      `json:"host" yaml:"host" default:"https://ivec-ai.com" desc:"platform address (NATS endpoint inferred)"`
 	Key           string                      `json:"key" yaml:"key" desc:"device credential <host_id>.<vbase credential> (from platform device page)"`
 	WorkDir       string                      `json:"work_dir" yaml:"work_dir" desc:"working directory for exec (default: ~/aic)"`
-	IndexDisabled bool                        `json:"index_disabled" yaml:"index_disabled" desc:"disable the resident filename index (file listing always walks live; default false)"`
-	// WalkIgnoreDirs 是目录遍历/索引的「自定义忽略目录」清单（规则 2）。
+	// WalkIgnoreDirs 是目录遍历的「自定义忽略目录」清单（规则 2）。
 	// nil = 用库内缺省（node_modules/vendor/…，刻意不含 dist/build/
 	// target/coverage——那些名字常是用户自己的业务目录）。
-	WalkIgnoreDirs []string `json:"walk_ignore_dirs" yaml:"walk_ignore_dirs" desc:"directory names skipped by fs rg/ls and the resident index (empty = built-in defaults)"`
+	WalkIgnoreDirs []string `json:"walk_ignore_dirs" yaml:"walk_ignore_dirs" desc:"directory names skipped by fs rg/ls (empty = built-in defaults)"`
 	// WalkMaxChildren 是规模限制的广度上限（规则 3）：目录直接子节点数
-	// 超过它就停止递归与索引。0 = 用缺省 500。
-	WalkMaxChildren int `json:"walk_max_children" yaml:"walk_max_children" default:"500" desc:"max direct children per directory (fs rg/ls + index); 0 = default 500"`
+	// 超过它就停止递归。0 = 用缺省 500。
+	WalkMaxChildren int `json:"walk_max_children" yaml:"walk_max_children" default:"500" desc:"max direct children per directory (fs rg/ls); 0 = default 500"`
 	// WalkMaxDepth 是规模限制的深度上限（规则 3）：0 = 用缺省 10。
-	WalkMaxDepth int    `json:"walk_max_depth" yaml:"walk_max_depth" default:"10" desc:"max recursion depth (fs rg/ls + index); 0 = default 10"`
+	WalkMaxDepth int    `json:"walk_max_depth" yaml:"walk_max_depth" default:"10" desc:"max recursion depth (fs rg/ls); 0 = default 10"`
 	ExecTimeout  string `json:"exec_timeout" yaml:"exec_timeout" default:"30m" desc:"exec background timeout"`
 	// HomePath 默认打开地址（desktop 启动/托盘打开时加载 host+HomePath）：
 	// 必须为 / 开头的路径（如 /、/a、/agents），默认 /。

@@ -98,7 +98,6 @@ type EngineConfig struct {
 	// 不跨 exec 持久，ExecRequest.Env 覆盖同名键）。
 	BaseEnv      map[string]string
 	FileCommands commands.FileCommandResolver
-	FileIndex    commands.FileIndex
 	// WalkPolicy 约束进程内递归走查（rg / grep -r / find / du / chmod -R）：
 	// 拒绝过宽的根、限制并发。nil = 不限制。
 	WalkPolicy *commands.WalkPolicy
@@ -176,7 +175,6 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 		vshcore.WithPolicy(pol),
 		vshcore.WithBaseEnv(cfg.BaseEnv),
 		vshcore.WithFileCommandResolver(cfg.FileCommands),
-		vshcore.WithFileIndex(cfg.FileIndex),
 		vshcore.WithFileSystem(vshcore.CustomFileSystem(factory, "/")),
 		vshcore.WithTracing(vshcore.TraceConfig{Mode: vshcore.TraceRedacted}),
 	}

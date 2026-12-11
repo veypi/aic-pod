@@ -14,12 +14,11 @@ import (
 
 // SettingsView 是设置面读视图（含 key——设置窗口需显示当前凭证；仅本机同用户进程可见）。
 type SettingsView struct {
-	Version       string `json:"version"`
-	Host          string `json:"host"`
-	Key           string `json:"key"`
-	WorkDir       string `json:"work_dir"`
-	IndexDisabled bool   `json:"index_disabled"`
-	// Walk* 是目录遍历/索引的三条跳过规则的旋钮（见 walkrules）。
+	Version string `json:"version"`
+	Host    string `json:"host"`
+	Key     string `json:"key"`
+	WorkDir string `json:"work_dir"`
+	// Walk* 是目录遍历的三条跳过规则的旋钮（见 walkrules）。
 	WalkIgnoreDirs  []string `json:"walk_ignore_dirs"`
 	WalkMaxChildren int      `json:"walk_max_children"`
 	WalkMaxDepth    int      `json:"walk_max_depth"`
@@ -42,7 +41,6 @@ func SettingsSnapshot() *SettingsView {
 	o := Global
 	return &SettingsView{Version: Version,
 		Host: o.Host, Key: o.Key, WorkDir: o.WorkDir,
-		IndexDisabled:  o.IndexDisabled,
 		WalkIgnoreDirs: o.WalkIgnoreDirs, WalkMaxChildren: o.WalkMaxChildren, WalkMaxDepth: o.WalkMaxDepth,
 		ExecTimeout: o.ExecTimeout,
 		HomePath:    o.NormalizedHomePath(),
@@ -66,9 +64,6 @@ func SettingsSnapshot() *SettingsView {
 type SettingsUpdate struct {
 	Host    string `json:"host"`
 	WorkDir string `json:"work_dir"`
-	// IndexDisabled 是常驻索引总开关（true = 不建索引，rg 每次实时走盘）。
-	// nil = 不改。
-	IndexDisabled *bool `json:"index_disabled"`
 	// WalkIgnoreDirs 是自定义忽略目录清单（整体替换；nil = 不改）。
 	// WalkMaxChildren / WalkMaxDepth 是规模限制（nil = 不改；0 = 恢复缺省）。
 	WalkIgnoreDirs  *[]string `json:"walk_ignore_dirs"`
@@ -144,9 +139,6 @@ func (u *SettingsUpdate) Apply() error {
 			return &InvalidArg{Field: "work_dir", Reason: "not a directory: " + abs}
 		}
 		fileCfg.WorkDir = abs
-	}
-	if u.IndexDisabled != nil {
-		fileCfg.IndexDisabled = *u.IndexDisabled
 	}
 	if u.WalkIgnoreDirs != nil {
 		dirs := make([]string, 0, len(*u.WalkIgnoreDirs))

@@ -507,10 +507,6 @@ func rgFiles(ctx context.Context, env *Env, target string, globs []string, hidde
 		files := rgFileIter(func(yield func(string) bool) error {
 			return rgWalkDepthRules(ctx, env, abs, globs, hidden, yield, depth, 0, env.walkRules(), &skips)
 		})
-		if indexed, ok := rgIndexedFiles(ctx, env, abs, globs, hidden, depth, &skips); ok {
-			files = indexed
-			skips = append(skips, indexSkippedDirs(env, abs)...)
-		}
 		if err := files(yield); err != nil {
 			if !errors.Is(err, errRgStop) {
 				return nil, fsOpErr("rg", err)

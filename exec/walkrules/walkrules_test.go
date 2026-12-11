@@ -2,24 +2,6 @@ package walkrules
 
 import "testing"
 
-func TestDepthAllowedIsRelativeToSearchRoot(t *testing.T) {
-	c := Config{MaxDepth: 3}.Normalize()
-	cases := []struct {
-		rel  string
-		want bool
-	}{
-		{"a.txt", true},
-		{"a/b.txt", true},
-		{"a/b/c/d.txt", true},    // 所在目录第 3 层 → 在限内
-		{"a/b/c/d/e.txt", false}, // 所在目录第 4 层 → 超限
-	}
-	for _, tc := range cases {
-		if got := c.DepthAllowed(tc.rel); got != tc.want {
-			t.Fatalf("DepthAllowed(%q) = %v, want %v", tc.rel, got, tc.want)
-		}
-	}
-}
-
 // TestDirDecisions 规则 1/2/3 的判定与优先级。
 func TestDirDecisions(t *testing.T) {
 	c := Config{IgnoreDirs: []string{"node_modules"}, MaxChildren: 100, MaxDepth: 10}.Normalize()

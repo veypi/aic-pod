@@ -81,7 +81,6 @@ func (c *Client) handleFS(ctx context.Context, caller protocol.Caller, in *proto
 			Workdir:     filepath.ToSlash(c.options().WorkDir),
 			ImageData:   true, // host 端图片经 image_data 返回（§2.2）
 			VirtualRoot: runtime.GOOS == "windows",
-			FileIndex:   c.index,
 			Rules:       c.options().WalkRules,
 			Gate:        c.fsGate(caller.Origin),
 			WalkPolicy:  c.walkPolicy,

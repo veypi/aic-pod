@@ -26,7 +26,6 @@ import (
 	"github.com/veypi/aic-pod/exec/fsx"
 	"github.com/veypi/aic-pod/exec/gitx"
 	"github.com/veypi/aic-pod/exec/hostfs"
-	"github.com/veypi/aic-pod/exec/indexer"
 	"github.com/veypi/aic-pod/exec/sshx"
 	"github.com/veypi/aic-pod/exec/walkrules"
 
@@ -43,12 +42,8 @@ type Options struct {
 	Host          string // 平台地址（如 https://ivec-ai.com，可带路径前缀），NATS 端点据此推断
 	Key           string // 静态设备凭证复合串 <36位host_id>.<四段credential>
 	WorkDir       string // exec/fs 缺省工作区（§2.1.1 workdir 缺省值），默认 /tmp
-	IndexDisabled bool   // 关闭常驻文件名索引；零值 = 启用
-	// WalkRules 是目录遍历/索引的三条跳过规则（libs/walkrules）：隐藏目录、
-	// 自定义忽略目录、规模限制。零值 = 用库内缺省。
-	//
-	// 同一份规则同时作用于 fsx 走查与常驻索引——两侧口径必须一致，否则
-	// 索引候选集会漏掉走查会搜到的文件。
+	// WalkRules 是目录遍历的三条跳过规则：隐藏目录、自定义忽略目录、
+	// 规模限制。零值 = 用库内缺省。
 	WalkRules   walkrules.Config
 	DeviceName  string        // 展示名称，默认 hostname
 	DeviceType  string        // 客户端类型（cli/desktop/...），默认 cli
@@ -105,7 +100,6 @@ type Client struct {
 	files   *hostfs.FS
 	bytes   *hostfs.Bytes
 	initErr error
-	index   *indexer.Service
 	rtcSvc  *rtc.Service // hosts_rtc/3 直连服务
 	logf    func(string, ...any)
 	// walkPolicy 是进程内递归走查的闸门（fs rg 与 exec 共用）。
@@ -158,20 +152,6 @@ func New(opts Options) *Client {
 		logf:       logf,
 		walkPolicy: newWalkPolicy(),
 	}
-	// 常驻索引的根就是 work_dir（设备工作区）：用户不该为索引配路径——
-	// 搜什么就在工作区里搜。索引只是 rg 的候选加速器，不影响结果。
-	if !opts.IndexDisabled {
-		if idx, err := indexer.New(indexer.Config{
-			Roots: []string{opts.WorkDir},
-			Rules: opts.WalkRules,
-			Logf:  logf,
-		}); err != nil {
-			c.logf("index: initialization failed; rg remains real-time: %v", err)
-		} else {
-			c.index = idx
-		}
-	}
-
 	if identity, err := identityFromOptions(opts); err == nil {
 		c.installIdentity(identity)
 	}
@@ -314,9 +294,6 @@ func (c *Client) Close() error {
 	}
 	if c.bytes != nil {
 		_ = c.bytes.Close()
-	}
-	if c.index != nil {
-		_ = c.index.Close()
 	}
 	if c.cmds != nil {
 		c.cmds.close()

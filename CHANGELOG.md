@@ -5,9 +5,9 @@
 `desktop/package.json` 由 `make desktop-version` 从 `git describe` 自动同步。
 更早版本见 GitHub Releases。
 
-## 未发布
+## v0.12.2（2026-12-11）
 
-- **常驻索引移除内容索引（2026-12-11）**：删除每文件三元组、内容提取与相关预算/降级路径，`index_max_bytes`、`IndexMaxBytes`、`indexer.Config.MaxIndexedBytes` 和 `ContentExtractor` 一并移除；`fsx` 与 `vsh` 的内容搜索统一实时走查，只保留文件名索引供文件列举使用。文件数超过 20 万时整个索引根回退实时走查，不再发布会漏文件的部分集合；超限日志不再随每轮重建重复打印。3GiB 通用堆软上限保留。
+- **常驻索引整体移除（2026-12-11）**：删除 `exec/indexer`、文件名/内容候选索引、watcher、内容提取及全部预算/降级/恢复逻辑，`index_disabled`、`index_max_bytes` 与相关配置 API 一并移除；`fsx` 与 `vsh` 的内容搜索和文件列举统一实时走查。保留 `walkrules`、走查取消/并发限制和 3GiB 通用堆软上限，删除仅索引使用的 `fsnotify` / `fsevents` 依赖。
 
 - **命令面与安装目录收敛（2026-12-10，用户定）**：①`start/stop/restart` 的 `exec` 目标词删除 —— 就是 `aic start [-foreground]` / `stop` / `restart [-foreground]`，install.sh 的 unit/plist 与 Docker ENTRYPOINT 同步改成 `start -foreground`；②**只有一个 Go 二进制 `aic`**：`aic-backend` 名字取消，桌面壳与终端共用同一份（dev = `desktop/bin/aic`，打包 = `resources/cli/aic`，壳按相对路径定位），Makefile 的 `backend-bin` 产出它、`cli-bin` 仅为其别名，electron-builder 不再单独打 `resources/backend`；③安装改为**统一安装 bin 目录** `~/.aic/bin`：`aic` 与 `cua-driver` 软链进去（不复制、不往 /usr/local/bin 放东西），再把该目录加入用户 PATH（macOS `~/.zprofile`、Linux `~/.profile`、Windows 用户 Path）；只在打包好的 app 里执行，dev 不装。统一 bin 目录只放**用户直接调用的命令**，pod 拉起的内部运行时（Chrome 等）不进 PATH；④**agent-browser 不再随包分发** —— browser 技能包早已改用预装的 `bin/browser`（aic-skills 的 Go 程序），`agent-browser` 在仓内没有任何消费者：删除 `desktop/agent-browser.json`、`scripts/sync-agent-browser.mjs`、extraResources、before-pack / after-pack 的同步与校验、`AIC_AGENT_BROWSER_PATH` 注入与 `runtime-paths.cjs` 的文件名表。
 

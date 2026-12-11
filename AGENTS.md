@@ -26,7 +26,7 @@ and the shared manifest parser lives in `aic-skills/manifest`.
 
 - `core/` — shared kernel: `cfg` (one config file) and `protocol` (wire contracts); `creds` owns
   the device credential.
-- `exec/` — the optional execution layer (device host, execution engine, fsx/hostfs, indexer, rtc,
+- `exec/` — the optional execution layer (device host, execution engine, fsx/hostfs, rtc,
   mcpx/vtools, gitx/sshx, imageutil, walkrules); `exec/pod` assembles the host session.
 - `cmd/aic/` — the single binary `aic` (`go build ./cmd/aic`): the `config` / `bind` / `unbind`
   settings surface, the execution-layer lifecycle commands (`start` / `stop` / `restart` / `status` / `gui`,

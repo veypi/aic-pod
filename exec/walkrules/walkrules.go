@@ -1,9 +1,4 @@
-// Package walkrules 是「目录遍历/索引」的统一跳过规则。
-//
-// 一处定义、两侧共用：fsx 的 rg/ls 走查（平台 fs 工具，aic 与 aic-pod 共用）
-// 与设备端常驻索引（aic-pod/exec/indexer）必须用**同一套**规则——
-// 否则索引的候选集会漏掉走查会搜到的文件，用索引加速时结果缺失
-// （2026-11-29 实测：vhtml/dist 里 3 个文件因两侧口径不一致而漏掉）。
+// Package walkrules 是目录遍历的统一跳过规则，供 fsx 的 rg/ls 实时走查使用。
 //
 // 三条规则：
 //
@@ -98,7 +93,7 @@ func (c Config) Normalize() Config {
 
 // Decision 是一次目录判定的结果。
 type Decision struct {
-	// Skip 为 true 时停止递归该目录（其下内容不进入搜索/索引）。
+	// Skip 为 true 时停止递归该目录（其下内容不进入搜索）。
 	Skip bool
 	// Reason 是跳过原因（Skip 为 true 时有效）。
 	Reason Reason
@@ -125,30 +120,6 @@ func (c Config) Dir(name string, depth, children int, hidden bool) Decision {
 		return Decision{Skip: true, Reason: ReasonBreadth, Detail: name}
 	}
 	return Decision{}
-}
-
-// DepthAllowed 报告相对**搜索根**的候选路径是否在深度上限内。
-//
-// 深度上限相对搜索根算，不是相对索引根：用户在 ~/aic 里搜，深度就从 ~/aic
-// 起算（索引是按索引根预建的，深度只能在查询时按查询根判定）。
-//
-// 参数是**文件**相对搜索根的路径（斜杠分隔）。其所在目录层数超过上限即排除
-// ——与走查侧一致：走查在目录层数 > MaxDepth 时跳过该目录及其内容。
-func (c Config) DepthAllowed(rel string) bool {
-	if c.MaxDepth <= 0 || rel == "" || rel == "." {
-		return true
-	}
-	dir := rel
-	i := strings.LastIndexByte(dir, '/')
-	if i < 0 {
-		// 搜索根下的文件：层数 0。
-		return true
-	}
-	dir = dir[:i]
-	if dir == "" {
-		return true
-	}
-	return len(strings.Split(dir, "/")) <= c.MaxDepth
 }
 
 // Scale 判定规模限制（规则 3）：子节点数超上限、或深度超上限。

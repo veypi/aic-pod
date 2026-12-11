@@ -63,8 +63,6 @@ jobs:
         run: go test ./exec/execution
       - name: Test native files and authorization config
         run: go test ./exec/hostfs ./core/cfg
-      - name: Test resident file index
-        run: go test ./exec/indexer
       - name: Prepare signing credentials (macOS)
         # 签名凭据自己装，不走 electron-builder 的 CSC_LINK 导入路径：后者建钥匙串用随机
         # 口令、却拿 p12 口令去 set-key-partition-list，那一步必然失败（且 CSC_* 跨平台，

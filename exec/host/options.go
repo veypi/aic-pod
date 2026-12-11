@@ -31,7 +31,6 @@ func optionsOf(o cfg.Options, deviceType, version string, onLog func(string, ...
 		Host:          o.Host,
 		Key:           o.Key,
 		WorkDir:       o.WorkDir,
-		IndexDisabled: o.IndexDisabled,
 		WalkRules: walkrules.Config{
 			IgnoreDirs:  o.WalkIgnoreDirs,
 			MaxChildren: o.WalkMaxChildren,
