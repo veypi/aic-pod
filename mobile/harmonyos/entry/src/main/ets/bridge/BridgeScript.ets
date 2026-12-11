@@ -89,8 +89,12 @@ export function bridgeScript(preferences: ShellPreferences): string {
       } catch (_) {}
     }
     window.addEventListener('error', function (event) {
+      var message = event.message || 'script error';
+      // ResizeObserver 循环告警（loop completed / loop limit exceeded）是良性通知：
+      // 一帧内通知未发完，布局下一帧照常结算，功能不受影响，不上错误条。
+      if (typeof message === 'string' && message.indexOf('ResizeObserver loop') === 0) return;
       var where = (event.filename || '') + ':' + (event.lineno || '');
-      report((event.message || 'script error') + (where ? ' @ ' + where : ''));
+      report(message + (where ? ' @ ' + where : ''));
     });
     window.addEventListener('unhandledrejection', function (event) {
       var reason = event.reason;

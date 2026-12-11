@@ -53,6 +53,11 @@ struct WebViewContainer: UIViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
         webView.scrollView.contentInsetAdjustmentBehavior = .automatic
+        // 网页首帧前（SPA 拉模块、认证、Profile 期间）WebView 默认不透明白底，
+        // 与原生登录页 / 加载遮罩的品牌底色断层。改透明，空窗期透出 WorkspaceView 的品牌底色。
+        webView.isOpaque = false
+        webView.backgroundColor = .clear
+        webView.scrollView.backgroundColor = .clear
 
         // 桥：回执与事件都走这个 WebView。
         bridge.webView = webView
@@ -124,8 +129,12 @@ struct WebViewContainer: UIViewRepresentable {
         } catch (_) {}
       }
       window.addEventListener('error', function (e) {
+        var message = e.message || 'script error';
+        // ResizeObserver 循环告警（loop completed / loop limit exceeded）是良性通知：
+        // 一帧内通知未发完，布局下一帧照常结算，功能不受影响，不上错误条。
+        if (typeof message === 'string' && message.indexOf('ResizeObserver loop') === 0) return;
         var where = (e.filename || '') + ':' + (e.lineno || '');
-        report((e.message || 'script error') + (where ? ' @ ' + where : ''));
+        report(message + (where ? ' @ ' + where : ''));
       });
       window.addEventListener('unhandledrejection', function (e) {
         var reason = e.reason;

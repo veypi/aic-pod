@@ -41,11 +41,16 @@ struct WorkspaceView: View {
             )
             if model.isLoading {
                 loadingOverlay
+                    .transition(.opacity)
             }
             if let error = model.loadError {
                 failurePanel(error)
+                    .transition(.opacity)
             }
         }
+        // 遮罩出现 / 消失走透明度过渡：登录页 → 加载中 → 网页首帧不再硬切。
+        .animation(.easeInOut(duration: 0.2), value: model.isLoading)
+        .animation(.easeInOut(duration: 0.2), value: model.loadError)
     }
 
     /// 加载中：遮罩上留设置入口，不让用户在没有网页菜单时无路可走。
@@ -59,7 +64,8 @@ struct WorkspaceView: View {
             secondaryButton(config.t("workspace.settings"), action: onOpenSettings)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.brandBackground.opacity(0.85))
+        // 全不透明：加载期间完全盖住 WebView，不露出其未渲染的空窗。
+        .background(Color.brandBackground)
     }
 
     /// 加载失败：重试为主操作，设置与退出登录为出口。
