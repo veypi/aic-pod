@@ -1,7 +1,6 @@
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { HostEventBus } from '../bridge/AicHostBridge';
-import { ConsentView } from '../features/ConsentView';
 import { LoginView } from '../features/LoginView';
 import { OAuthView } from '../features/OAuthView';
 import { SettingsView } from '../features/SettingsView';
@@ -32,7 +31,6 @@ struct Index {
 
   @State private ready: boolean = false;
   @State private startupError: string = '';
-  @State private consented: boolean = false;
   @State private signedIn: boolean = false;
   @State private requiresLogin: boolean = false;
   @State private showSettings: boolean = false;
@@ -118,7 +116,6 @@ struct Index {
       this.server = this.settings.server;
       this.theme = this.settings.theme;
       this.language = this.settings.language;
-      this.consented = this.settings.consentAt > 0;
       await this.auth.switchServer(this.settings.server);
       this.ready = true;
     } catch (error) {
@@ -129,11 +126,9 @@ struct Index {
 
   private async agree(): Promise<void> {
     this.settings.consentAt = Date.now();
-    this.consented = true;
     try {
       await AppSettings.save(this.context, this.settings);
     } catch (error) {
-      this.consented = false;
       this.settings.consentAt = 0;
       this.pageError = this.l10n.error(error as Object);
     }
@@ -386,18 +381,6 @@ struct Index {
       .width('100%')
       .height('100%')
       .padding({ top: this.avoidTop, bottom: this.avoidBottom })
-
-      if (this.ready && this.startupError.length === 0 && !this.consented) {
-        ConsentView({
-          auth: this.auth,
-          l10n: this.l10n,
-          language: this.language,
-          server: this.server,
-          onAgree: (): void => {
-            this.agree();
-          }
-        })
-      }
 
     }
     .width('100%')

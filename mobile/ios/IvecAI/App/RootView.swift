@@ -13,7 +13,6 @@ struct RootView: View {
     @ObservedObject var coordinator: AppCoordinator
     @ObservedObject private var auth: AuthManager
     @StateObject private var workspace: WorkspaceViewModel
-    @State private var consented = false
 
     init(config: ServerConfig, coordinator: AppCoordinator) {
         self.config = config
@@ -35,7 +34,6 @@ struct RootView: View {
                     auth: auth,
                     onOpenSettings: { coordinator.showsSettings = true }
                 )
-                .disabled(!consented)
             } else {
                 WorkspaceView(
                     model: workspace,
@@ -43,7 +41,6 @@ struct RootView: View {
                     onOpenSettings: { coordinator.showsSettings = true },
                     onSignOut: { Task { await coordinator.signOutLocally() } }
                 )
-                .disabled(!consented)
             }
 
             // 网页里的 JS 报错：顶部可关闭的错误条，不打断工作区。
@@ -65,27 +62,12 @@ struct RootView: View {
                 .padding(.horizontal, 16)
                 .frame(maxHeight: .infinity, alignment: .top)
             }
-
-            // 首启协议先于登录与工作区；未同意时两层原生界面都不可操作。
-            if !consented {
-                ConsentView(config: config) {
-                    consented = true
-                }
-                .transition(.opacity)
-            }
         }
-        .animation(.easeInOut(duration: 0.2), value: consented)
         .sheet(isPresented: $coordinator.showsSettings) {
             SettingsView(model: SettingsViewModel(config: config, auth: auth)) {
                 workspace.reload()
             }
             .presentationDetents([.large])
-        }
-        .onAppear {
-            consented = config.consent != nil
-        }
-        .onChange(of: config.consent) { _, record in
-            consented = record != nil
         }
         .onChange(of: auth.isSignedIn) { _, signedIn in
             AicLog.debug("rootview isSignedIn -> \(signedIn) (requiresNativeLogin=\(coordinator.requiresNativeLogin))")

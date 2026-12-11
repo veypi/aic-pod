@@ -83,12 +83,6 @@
     "login.device_disconnected_hint": "本机设备已断连，正在自动重连；若长时间未恢复，请检查网络与设备电源",
     "login.retry_connect": "重试连接",
 
-    "consent.title": "欢迎使用 %@",
-    "consent.body": "开始使用前，请阅读并同意用户协议与隐私政策。我们按最小必要原则收集数据，不读取通讯录、位置与设备标识符。",
-    "consent.agree": "同意并继续",
-    "consent.decline": "暂不同意",
-    "consent.decline_notice": "需要同意协议后才能使用 %@。",
-    "consent.load_failed": "协议清单读取失败，可稍后在设置中查看。",
     "consent.agree_prefix": "我已阅读并同意",
     "consent.and": "与",
 
@@ -249,12 +243,6 @@
     "login.device_disconnected_hint": "The local device is disconnected and reconnecting automatically; check the network and power if it does not recover",
     "login.retry_connect": "Retry connection",
 
-    "consent.title": "Welcome to %@",
-    "consent.body": "Before you start, please read and agree to the Terms of Service and the Privacy Policy. We collect only what the service needs, and never read your contacts, location or device identifiers.",
-    "consent.agree": "Agree & Continue",
-    "consent.decline": "Not Now",
-    "consent.decline_notice": "You need to agree to the terms before using %@.",
-    "consent.load_failed": "Could not load the agreement list. You can check it later in Settings.",
     "consent.agree_prefix": "I have read and agree to the",
     "consent.and": "and",
 

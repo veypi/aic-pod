@@ -4,7 +4,7 @@
 
 | 端 | 目录 | 包名 / Bundle ID | 工具链 | 当前状态（2026-12-05） |
 | --- | --- | --- | --- | --- |
-| iOS | `mobile/ios/` | `com.ivec.ai` | Xcode + SwiftUI + WKWebView | 阶段 5 基本落地；完整 Debug 构建、模拟器安装启动与首启协议已通过；登录全流程、真机验收与阶段 6 待做 |
+| iOS | `mobile/ios/` | `com.ivec.ai` | Xcode + SwiftUI + WKWebView | 阶段 5 基本落地；完整 Debug 构建与模拟器安装启动已通过，协议同意由登录页勾选承接；登录全流程、真机验收与阶段 6 待做 |
 | Android | `mobile/android/` | `com.ivec.ai` | Gradle + Kotlin + WebView | 阶段 5 第一版；尚未构建验证，协议 / 设置等需补齐 |
 | HarmonyOS | `mobile/harmonyos/` | `com.ivec.ai` | DevEco Studio + ArkTS / ArkUI | P0 已落地，Debug / Release 未签名 HAP 构建通过（2026-12-05 复验）；真机、signed.app 与阶段 6 待做 |
 

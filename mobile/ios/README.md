@@ -1,9 +1,9 @@
 # ivec ai · iOS 壳
 
 ivec ai 的 iOS 客户端。工作区（Agent 会话、技能、文件）由平台服务承载，壳是薄薄一层原生外壳：
-把工作区稳稳托住、管好本地选择、把首启协议与服务器选择说清楚。注销账户由平台账户页承接，不在本地设置重复提供入口。
+把工作区稳稳托住、管好本地选择、把登录页协议与服务器选择说清楚。注销账户由平台账户页承接，不在本地设置重复提供入口。
 
-> 状态（2026-12-05）：阶段 5 基本落地。原生登录 / 注册 / 验证码与第三方授权、Keychain、Cookie 镜像、统一刷新、协议、设置和注销均已有实现；完整 Xcode Debug 模拟器构建、安装与启动已通过，干净模拟器已验证首启协议先于登录。登录 / 刷新 / 账户切换全流程与真机验收仍待闭环。文件 / 分享 / 剪贴板 / 通知 / 深链属阶段 6；主题 / 语言桥与双向同步已落地。
+> 状态（2026-12-05）：阶段 5 基本落地。原生登录 / 注册 / 验证码与第三方授权、Keychain、Cookie 镜像、统一刷新、协议、设置和注销均已有实现；完整 Xcode Debug 模拟器构建、安装与启动已通过，协议同意由登录页勾选承接。登录 / 刷新 / 账户切换全流程与真机验收仍待闭环。文件 / 分享 / 剪贴板 / 通知 / 深链属阶段 6；主题 / 语言桥与双向同步已落地。
 > 三端统一设计见 [docs/development/mobile.md](../../docs/development/mobile.md)。
 
 | 项 | 值 |
@@ -27,8 +27,7 @@ mobile/ios/
 │   │   ├── Auth/                # 原生登录 / 注册页
 │   │   ├── Workspace/           # 工作区（WKWebView）
 │   │   ├── Settings/            # 设置（原生分组列表）
-│   │   ├── Watch/               # iPhone 侧 Watch 快照、头像同步与 Realtime broker
-│   │   └── Consent/             # 首启协议同意
+│   │   └── Watch/               # iPhone 侧 Watch 快照、头像同步与 Realtime broker
 │   ├── Shared/                  # 主题、Keychain、服务地址、协议清单、宿主桥、原生认证
 │   ├── Resources/               # Info.plist、PrivacyInfo.xcprivacy、Assets.xcassets
 │   └── Supporting/

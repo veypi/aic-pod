@@ -704,7 +704,7 @@ aic-pod/client-bridge/l10n.json
 - 移动端后台任务以服务端调度为准。
 
 实施落点（2026-11-17 第一版）：iOS 删除旧 `ShellBridge` 与壳内第二份文案表（`L10n.swift` 删除，文案改读 `client-bridge/l10n.json`，构建时打进 App 包）；新增 `IvecAI/Shared/AuthManager.swift`（access/refresh token 存 Keychain、刷新 singleflight、刷新后向 WebView 重新下发 cookie）、`AuthModels.swift`（凭据模型 + JWT / Set-Cookie 解析）、`AuthStore.swift`（按服务器隔离的登录档案）、`AicHostBridge.swift`（`window.aicHost`：能力探测、`call` Promise 回执、`on/off` 事件）、`AppCoordinator.swift`（桥方法接线）；工作区只留平台 origin，站外链接交给系统（原生桥只注入受信任 origin）。Android 新建 `mobile/android/`：同一套 `window.aicHost` 协议（`@JavascriptInterface` + `WebViewCompat.addDocumentStartJavaScript`）、Keystore(AES/GCM) 加密的登录档案、原生登录页与工作区 WebView 容器。能力面：`auth`、`accountDelete` 与 `settings` 按各端实现声明；文件 / 分享 / 剪贴板 / 通知 / 外部链接 / 深链 / 主题 / 语言仍属阶段 6。
-2026-12-04 状态校正：iOS 已有首启协议同意页、完整设置页、验证码与第三方登录，阶段 5 基本落地，完整 Xcode 构建与设备验收仍待闭环；Android 仍缺协议同意页、完整设置页、验证码与第三方登录，且尚未经过 Gradle 构建验证。HarmonyOS `mobile/harmonyos/` 已建立 API 26 Stage 工程，实现首启协议、密码 / 验证码 / redirect 第三方登录、Asset Store 分账户档案、ArkWeb Cookie 镜像、singleflight 刷新、设置与统一桥；登录 / 刷新代次守卫阻止切服或登出后的旧响应写回。Debug / Release 未签名 HAP 均构建通过，未做设备验收或 signed.app。移动端后台任务按服务端调度为兜底，App 被杀不承诺常驻连接。
+2026-12-04 状态校正：iOS 已有登录页协议勾选、完整设置页、验证码与第三方登录，阶段 5 基本落地，完整 Xcode 构建与设备验收仍待闭环；Android 仍缺协议同意页、完整设置页、验证码与第三方登录，且尚未经过 Gradle 构建验证。HarmonyOS `mobile/harmonyos/` 已建立 API 26 Stage 工程，实现登录页协议勾选、密码 / 验证码 / redirect 第三方登录、Asset Store 分账户档案、ArkWeb Cookie 镜像、singleflight 刷新、设置与统一桥；登录 / 刷新代次守卫阻止切服或登出后的旧响应写回。Debug / Release 未签名 HAP 均构建通过，未做设备验收或 signed.app。移动端后台任务按服务端调度为兜底，App 被杀不承诺常驻连接。
 
 ### 阶段 6：其余原生能力
 

@@ -1,6 +1,6 @@
 # HarmonyOS 端（ivec ai）
 
-ivec ai 的 HarmonyOS 原生壳。工作区复用平台 Web，原生层负责首启协议、登录 / 注册、设置、账户、安全凭据和系统能力；不承载后台常驻 Pod。
+ivec ai 的 HarmonyOS 原生壳。工作区复用平台 Web，原生层负责登录 / 注册（含协议勾选）、设置、账户、安全凭据和系统能力；不承载后台常驻 Pod。
 
 > 状态（2026-12-04）：P0 工程与功能已落地。使用 DevEco Studio 26.0.0、HarmonyOS SDK 26.0.0.105 完成 Debug 与 Release 两种模式的 `assembleHap` 构建，均生成未签名 HAP。**尚未做模拟器 / 真机流程验收，也尚未生成上架用 signed.app。** ArkTS 编译零错误，仍有系统 API 异常处理与 `getContext` 弃用静态检查警告。
 > 三端统一设计与验收矩阵见 [docs/development/mobile.md](../../docs/development/mobile.md)。
@@ -183,7 +183,7 @@ bash mobile/scripts/sign-fingerprints.sh
 
 ## 待验收 / 待做
 
-1. 模拟器或真机验证首启协议、密码 / 验证码 / 第三方登录（含华为账号的新用户绑定与取消绑定）、刷新、强杀恢复、登出、注销与切服。
+1. 模拟器或真机验证登录页协议勾选、密码 / 验证码 / 第三方登录（含华为账号的新用户绑定与取消绑定）、刷新、强杀恢复、登出、注销与切服。
 2. 验证 A → B → A 不串 Cookie / 凭据，站外页面与 iframe 无桥能力。
 3. 验证横竖屏、深色、动态字体、断网恢复和前后台切换。
 4. 配置本机签名并生成 signed.app，完成 AGC 发布检查。

@@ -46,7 +46,7 @@ final class ServerConfig: ObservableObject {
     /// 写入口只有 setLanguage。
     @Published private(set) var language: AppLanguage
 
-    /// 首启协议同意状态：记录同意时间与当时的协议清单。
+    /// 登录页协议勾选状态：记录同意时间与当时的协议清单。
     @Published var consent: ConsentRecord? {
         didSet {
             if let consent {
