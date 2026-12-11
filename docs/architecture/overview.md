@@ -176,14 +176,14 @@ Pod 可以注册与系统程序同名的 `ls/rm/ssh/curl/git` 命令，但这不
 | --- | --- |
 | `cli / desktop` | 入口、设备设置、Go 后端生命周期 |
 | `cfg` | 配置读取、校验、修改、原子保存和设备设置面 |
-| `libs/host` | 总装配、身份、权限快照、命令注册、vbox 支撑命令和调度 |
-| `libs/execution` | vsh 装配、日志、前台等待、后台任务和运行记录 |
-| `libs/sshx` | Pod SSH 族命令实现，使用 `ssh_policy` |
-| `libs/gitx` | 可选的 Pod `git` 命令实现，不拦截 vbox 支撑命令 |
-| `libs/mcpx` | MCP 服务连接管理 |
-| `libs/vtools` | 将服务登记为 vsh 命令；命令同样经过 exec 准入 |
-| `libs/rtc` | hosts_rtc/3 传输，不做业务分发 |
-| `libs/hostfs / fsx` | 文件数据面与公共文件操作 |
+| `exec/host` | 总装配、身份、权限快照、命令注册、vbox 支撑命令和调度 |
+| `exec/execution` | vsh 装配、日志、前台等待、后台任务和运行记录 |
+| `exec/sshx` | Pod SSH 族命令实现，使用 `ssh_policy` |
+| `exec/gitx` | 可选的 Pod `git` 命令实现，不拦截 vbox 支撑命令 |
+| `exec/mcpx` | MCP 服务连接管理 |
+| `exec/vtools` | 将服务登记为 vsh 命令；命令同样经过 exec 准入 |
+| `exec/rtc` | hosts_rtc/3 传输，不做业务分发 |
+| `exec/hostfs / fsx` | 文件数据面与公共文件操作 |
 | `vsh` | 虚拟 shell 与统一 exec 准入 |
 | `vbox` | 原生进程 FS/NET 沙箱与进程托管 |
 | `protocol` | 传输无关的请求、响应、身份、FS 和信令契约 |

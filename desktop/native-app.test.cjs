@@ -52,11 +52,17 @@ async function setup() {
   const logins = []
   const changes = []
   let ensureCalls = 0
+  let loginUID = UID_A
+  let loginUsername = 'alice'
   const fetch = async (url, options) => {
-    if (url.endsWith('/vb/api/auth/login')) {
+    if (url.endsWith('/vb/api/auth/password/login/begin')) {
       const request = JSON.parse(options.body)
-      const uid = request.username === 'bob' ? UID_B : UID_A
-      return response({ user: { id: uid, username: request.username } }, { uid, cookies: true })
+      loginUID = request.username === 'bob' ? UID_B : UID_A
+      loginUsername = request.username
+      return response({ ceremony_id: 'ceremony', message: 'server-message' })
+    }
+    if (url.endsWith('/vb/api/auth/password/login/finish')) {
+      return response({ user: { id: loginUID, username: loginUsername } }, { uid: loginUID, cookies: true })
     }
     if (url.endsWith('/api/nc/ensure')) {
       ensureCalls++
@@ -71,12 +77,40 @@ async function setup() {
   const cookieJar = {
     set: async () => {}, remove: async () => {}, flushStore: async () => {},
   }
+  // backendCmd mock：模拟 aic-backend ensure（内部复用同一组 HTTP mock）。
+  const backendCmd = async (args, input) => {
+    if (args.join(' ') !== 'ensure') throw new Error('unexpected backend call ' + args)
+    const body = JSON.parse(input)
+    const resp = await fetch('http://localhost:4000/api/nc/ensure', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + body.access_token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        device_uuid: body.device_uuid,
+        client_id: body.client_id,
+        client_name: body.client_name,
+        client_type: body.client_type,
+        client_os: body.client_os,
+        credential: '',
+      }),
+    })
+    const payload = JSON.parse(await resp.text())
+    return { host_id: payload.host_id, reused: !!payload.reused }
+  }
+  const opaque = {
+    call: async method => {
+      if (method === 'loginInit') return { id: 'login-state', message: 'ke1' }
+      if (method === 'loginFinish') return { message: 'ke3' }
+      throw new Error('unexpected OPAQUE call ' + method)
+    },
+  }
   const app = createNativeApp({
     server: 'http://localhost:4000',
+    opaque,
     safeStorage: storage(),
     electronSession: { defaultSession: { cookies: cookieJar } },
     userDataPath,
     backend,
+    backendCmd,
     fetch,
     waitConnected: async () => ({ connected: backend.connected, last_error: 'not connected' }),
     showLogin: error => { logins.push(error) },
@@ -96,9 +130,6 @@ test('登录自动 ensure 并等 Host 连接后进入工作区，切回账户重
   assert.equal(ctx.backend.starts, 1)
   assert.equal(ctx.workspaces.length, 1)
   assert.equal(ctx.ensureCalls(), 1)
-  const profile = await ctx.app.hostRPC.bootstrap()
-  assert.equal(profile.host_id, UID_A + '0001')
-  assert.match(profile.credential, /secret-/)
 
   await ctx.app.switchAccount()
   assert.equal(ctx.app.state().signedIn, false)
@@ -107,14 +138,14 @@ test('登录自动 ensure 并等 Host 连接后进入工作区，切回账户重
   const second = await ctx.app.loginPassword({ username: 'bob', password: 'secret' })
   assert.equal(second.host_id, UID_B + '0001')
   assert.notEqual(second.host_id, first.host_id)
-  // 首次 activate(1) + hostRPC.bootstrap(1) + bob activate(1)。
-  assert.equal(ctx.ensureCalls(), 3)
+  // 首次 activate(1) + bob activate(1)。
+  assert.equal(ctx.ensureCalls(), 2)
 
   await ctx.app.switchAccount()
   await ctx.app.loginPassword({ username: 'alice', password: 'new-secret' })
   assert.equal(ctx.app.state().host_id, UID_A + '0001')
   // 每次启动都重新 ensure：档案里的凭证可能已随父会话失效，不能凭档案短路。
-  assert.equal(ctx.ensureCalls(), 4, '切回 A 也应重新 ensure')
+  assert.equal(ctx.ensureCalls(), 3, '切回 A 也应重新 ensure')
   assert.equal(ctx.workspaces.length, 3)
 })
 

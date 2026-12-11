@@ -3,7 +3,7 @@
 // 架构（固定视口 browser，设计见 aic/docs/reference/remote-screen.md）：
 //
 // Electron Main (Node)
-//   ├─ spawn Go 后端；设置/凭证经 `aic-backend config|bind` 子命令读写 config.yaml
+//   ├─ spawn Go 后端；设置/凭证经 `aic config|bind` 子命令读写 config.yaml
 //   ├─ browser 默认路径：独立 Chrome，生命周期与执行由 Go 管理
 //   │    默认 1280×720、DPR=1；与主窗口尺寸、可见性和焦点无关
 //   ├─ 原生 exec 经 RTC/NATS 调用官方 MCP；RTC 转发上游 Browser 帧流
@@ -40,16 +40,15 @@ const { capturePlatform } = require("./screenshot.cjs");
 const { composeLocalStatus } = require("./host-state.cjs");
 const {
   browserExecutable,
-  agentBrowserBinaryName,
 } = require("./runtime-paths.cjs");
 const {
   insecureOriginFor,
   hostFromConfigOutput,
 } = require("./secure-origin.cjs");
 const { createNativeApp } = require("./native-app.cjs");
-const { attachHostRPC } = require("./host-rpc.cjs");
 const { normalizeServer } = require("./auth-cookies.cjs");
 const { createPageStorage } = require("./page-storage.cjs");
+const { ensureInstallBin } = require("./cli-install.cjs");
 const { Preferences, resolveLocale } = require("./preferences.cjs");
 const fs = require("fs");
 const net = require("net");
@@ -61,17 +60,11 @@ const isDev = !app.isPackaged;
 // kiosk/展示场景：AIC_FULLSCREEN=1 或 --fullscreen 参数 → 启动即全屏（大屏展示用）
 const startFullscreen =
   process.env.AIC_FULLSCREEN === "1" || process.argv.includes("--fullscreen");
+// 只有一个 Go 二进制 `aic`：终端用它（CLI / REPL），桌面壳也用它（start -foreground）。
+// 壳按相对路径定位：dev = desktop/bin/aic，打包 = resources/cli/aic。
 const backendBin = isDev
-  ? path.join(
-      __dirname,
-      "bin",
-      "aic-backend" + (process.platform === "win32" ? ".exe" : ""),
-    )
-  : path.join(
-      process.resourcesPath,
-      "backend",
-      "aic-backend" + (process.platform === "win32" ? ".exe" : ""),
-    );
+  ? path.join(__dirname, "bin", "aic" + (process.platform === "win32" ? ".exe" : ""))
+  : path.join(process.resourcesPath, "cli", "aic" + (process.platform === "win32" ? ".exe" : ""));
 const trayIcon =
   process.platform === "darwin"
     ? path.join(__dirname, "assets", "trayTemplate.png")
@@ -193,7 +186,6 @@ let platformWaitTimer = null; // 复查定时器
 let platformProbing = false; // 复查探测进行中（防并发探测）
 let platformRetryMs = platformRetryMin; // 当前复查间隔（10s 起步，×2 退避到 30s）
 let nativeApp = null; // 原生认证状态与 Session Host 生命周期的唯一所有者
-let hostRPC = null; // 当前 Go 子进程的私有 stdio 控制通道
 
 // ---- 设备级偏好（主题 / 界面语言）：主进程是唯一事实源 ----
 // 原生设置窗、托盘快捷入口、平台页（aicHost）读写同一份，改动双向同步。
@@ -325,26 +317,12 @@ const backendCtl = createBackend({
     AIC_DEVICE_TYPE: "desktop",
     ...browserEnv(),
     ...cuaBundleEnv(),
-    ...agentBrowserEnv(),
     ...skillBinEnv(),
   },
   waitForStartup,
   onFatal: (error) => {
     if (nativeApp) nativeApp.handleBackendFatal(error);
     else failStartup(error);
-  },
-  host: {
-    enabled: () => !!nativeApp,
-    attach: (child) => {
-      hostRPC?.close();
-      hostRPC = attachHostRPC(child, {
-        bootstrap: () => nativeApp.hostRPC.bootstrap(),
-        onError: (error) => {
-          nativeApp?.handleBackendFatal(error);
-          backendCtl.stop().catch(() => {});
-        },
-      });
-    },
   },
 });
 
@@ -353,6 +331,16 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", () => focusMain());
+  // 统一安装 bin 目录：aic / cua-driver 软链进 ~/.aic/bin 并加入 PATH。
+  // 只在打包好的 app 里做（dev 不装，避免把统一入口指向工作区构建）。
+  if (!isDev) {
+    try {
+      const result = ensureInstallBin({ resourcesPath: process.resourcesPath });
+      if (!result.ok) console.warn(`install-bin: ${result.reason}`);
+    } catch (error) {
+      console.warn(`install-bin: ${error.message}`);
+    }
+  }
   app.whenReady().then(start).catch(failStartup);
   app.on("activate", () => focusMain()); // mac Dock 图标点击
   app.on("before-quit", (event) => {
@@ -520,6 +508,8 @@ async function buildNativeApp(server) {
     // 与 pod 的 config/state/log 同级；Electron 自身的 userData 只留给 Chromium 数据。
     userDataPath: path.join(app.getPath("home"), ".aic", "desktop"),
     backend: backendCtl,
+    // 设备凭证派生走后端子命令（ensure），凭证只落 config.yaml，不进壳的档案。
+    backendCmd: async (args, input) => JSON.parse(await runBackendCmd(args, input)),
     hostname: os.hostname(),
     waitConnected: waitForNativeConnected,
     showLogin: showNativeLogin,
@@ -685,22 +675,6 @@ function browserEnv() {
   return fs.existsSync(executable) ? { AIC_BROWSER_PATH: executable } : {};
 }
 
-// 官方 agent-browser 原生二进制（随包分发；当前仓内无消费者，留给 owner 自配 MCP 服务）。
-function agentBrowserEnv() {
-  const dir = app.isPackaged
-    ? path.join(process.resourcesPath, "agent-browser")
-    : path.join(
-        __dirname,
-        "vendor",
-        "agent-browser",
-        `${process.platform}-${process.arch}`,
-      );
-  const executable = path.join(dir, agentBrowserBinaryName(process.platform));
-  return fs.existsSync(executable)
-    ? { AIC_AGENT_BROWSER_PATH: executable }
-    : {};
-}
-
 // 官方预装包（browser/cua）的设备程序：发布时预编译（make skill-bin-desktop）
 // → resources/skill-bin/<pkg>/；Pod 启动定版时复制进包内 bin/，用户无需 Go 工具链。
 function skillBinEnv() {
@@ -759,7 +733,7 @@ function runBackendCmd(args, input, { timeoutMs = 15000 } = {}) {
         /* 忽略 */
       }
       reject(
-        new Error(`aic-backend ${args.join(" ")} 超时（${timeoutMs / 1000}s）`),
+        new Error(`aic ${args.join(" ")} 超时（${timeoutMs / 1000}s）`),
       );
     }, timeoutMs);
     child.stdout.on("data", (d) => {
@@ -778,7 +752,7 @@ function runBackendCmd(args, input, { timeoutMs = 15000 } = {}) {
         reject(
           new Error(
             cmdErrorTail(err, out) ||
-              `aic-backend ${args.join(" ")} 退出码 ${code}`,
+              `aic ${args.join(" ")} 退出码 ${code}`,
           ),
         );
       else resolve(out);
@@ -818,7 +792,12 @@ async function localStatus() {
   const cfg = await readConfig().catch(() => null);
   const out = composeLocalStatus({
     alive: backendAlive(),
-    key: nativeApp ? "" : (cfg && cfg.key) || "",
+    // 设备凭证唯一落盘在 config.yaml（ensure 写入），壳不另存一份；`config get`
+    // 已在主进程里把它读出来。凭证只在主进程内用于判定“已绑定”，不出主进程：
+    // composeLocalStatus 只产出布尔与 host_id（凭证首段）。
+    // 2026-12-10 回归：原生模式曾硬传 ""，导致 running 恒 false → 巡检判定
+    // 设备断连 → 启动 10s 后自己切到重连界面。
+    key: (cfg && cfg.key) || "",
     profile: nativeApp?.currentProfile() || null,
     childPid: backendCtl.child ? backendCtl.child.pid : null,
     state: await readState(),

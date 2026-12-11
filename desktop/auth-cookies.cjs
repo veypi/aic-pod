@@ -173,27 +173,17 @@ function publicAuthState(credentials) {  if (!credentials) return { signedIn: fa
   }
 }
 
-// validateDeviceProfile 校验 ensure 返回的设备连接档案，并保留账户漂移防护：
-// 档案 uid 必须等于当前登录 uid、host_id 必须以该 uid 开头，
-// credential 必须是 <36位host_id>.<四段 vbase credential>。
-function validateDeviceProfile(profile, uid) {
-  const value = profile && typeof profile === 'object' ? profile : {}
-  if (!/^[0-9a-f]{32}$/.test(String(uid || '')) || value.uid !== uid) {
+// validateHostProfile 校验 ensure 的归属（只认 host_id + uid 元信息）。
+// 设备凭证本体不落壳：由 `aic ensure` 写入 ~/.aic/config.yaml（core/creds），
+// 壳只保存 Host 元信息，不再自己存一份 credential。
+function validateHostProfile(hostID, uid) {
+  if (!/^[0-9a-f]{32}$/.test(String(uid || ''))) {
     throw new Error('Host 档案用户与当前账户不一致')
   }
-  if (typeof value.host_id !== 'string' || !value.host_id.startsWith(uid) || !/^[0-9a-f]{32}[0-9]{4}$/.test(value.host_id) || value.host_id.endsWith('0000')) {
+  if (typeof hostID !== 'string' || !hostID.startsWith(uid) || !/^[0-9a-f]{32}[0-9]{4}$/.test(hostID) || hostID.endsWith('0000')) {
     throw new Error('ensure 返回了非法 Host ID')
   }
-  const credential = String(value.credential || '')
-  const parts = credential.split('.')
-  if (parts.length !== 5 || parts[0] !== value.host_id || !parts[4]) {
-    throw new Error('ensure 返回了非法设备凭证')
-  }
-  return {
-    host_id: value.host_id,
-    uid,
-    credential,
-  }
+  return { host_id: hostID, uid }
 }
 
 module.exports = {
@@ -208,5 +198,5 @@ module.exports = {
   credentialsFromResponse,
   credentialsFromCookies,
   publicAuthState,
-  validateDeviceProfile,
+  validateHostProfile,
 }

@@ -291,7 +291,7 @@ HostProtocolSecret(ctx, hostID) -> (secret, credentialVer, error)
 
 以下调用点统一走该入口：
 
-- `libs/host/request.go` 的 K_tool 获取与缓存；
+- `exec/host/request.go` 的 K_tool 获取与缓存；
 - `api/hosts/direct_ticket.go` 的 RTC 票据签发；
 - 其他需要 Host 签名根的内部调用。
 
@@ -314,7 +314,7 @@ u.{uid}.h.{host.id}.{credential_ver}....
 
 ### 5.4 Pod 连接配置
 
-Pod 只认一种凭证：vbase 设备凭证 `<host_id>.<四段 credential>`（`libs/host/identity.go`）。第 4 段 `client_secret` 只在本地派生 K_tool / RTC 票据，绝不出设备；HTTP Bearer 用前 3 段 JWT。会话制那套字段（`HostID / UID / CredentialVer / ProtocolSecret / AccessTokenProvider`）已随 `libs/host/session_config.go` 删除。
+Pod 只认一种凭证：vbase 设备凭证 `<host_id>.<四段 credential>`（`exec/host/identity.go`）。第 4 段 `client_secret` 只在本地派生 K_tool / RTC 票据，绝不出设备；HTTP Bearer 用前 3 段 JWT。会话制那套字段（`HostID / UID / CredentialVer / ProtocolSecret / AccessTokenProvider`）已随 `session_config.go` 删除。
 
 账户切换时必须重建 `uid`、`hostID`、NATS inbox、RTC、会话级 grant、后台任务和 HTTP Bearer provider，不能在旧连接上只换 token。
 
@@ -632,7 +632,7 @@ aic-pod/client-bridge/l10n.json
 2. Web access token 只决定 ensure 的用户；设备凭证一旦签发，Host 归属由凭证行与 `kind.Check` 复核。
 3. refresh token 永不进入 Web JS、Pod 配置明文、NATS、URL 或日志。
 4. ensure 只有显式 Bearer 才返回设备凭证；Cookie-only 请求可以识别登录态，但不能取签名根。
-5. 设备凭证第 4 段 secret 按 Host 独立，不跨账户共享；K_tool 公式和 RTC 校验边界不变。
+5. 设备凭证第 4 段 secret 按 Host 独立，不跨账户共享；K_tool 公式和 RTC 校验边界不变。重复 ensure 只上传前三段 JWT 做复用校验，secret 不上 wire。
 6. `/api/events` 的网页用户 NATS JWT 与 `/api/nc` 的 Host NATS JWT 继续分离，不能借设备凭证让网页订阅 `host_` 工具流量。
 7. 同一 `host.id` 继续单连接互斥；不同账户的不同 `host.id` 即使来自相同硬件 UUID，也互不互斥。
 8. 禁用、删除、reset 都只作用于当前账户的 Host。
@@ -659,8 +659,8 @@ aic-pod/client-bridge/l10n.json
 
 主要落点：
 
-- `aic-pod/protocol`：定义 `s1.` session CONNECT envelope 与解析测试。
-- `aic-pod/libs/host/client.go`：拆分静态凭证和 session 连接配置。
+- `aic-pod/core/protocol`：定义 `s1.` session CONNECT envelope 与解析测试。
+- `aic-pod/exec/host/client.go`：拆分静态凭证和 session 连接配置。
 - 新增动态 access token provider，重连时不再复用启动时的旧 token。
 - 保留静态 `Options.Key` 路径给 CLI / Docker；不为二者制造伪兼容配置。
 - 增加账户切换时的完整连接重建入口。

@@ -18,7 +18,7 @@
 APP_NAME    := aic
 CLI_NAME    := aic-cli
 BIN_DIR     := dist
-MAIN_DIR    := ./cli
+MAIN_DIR    := ./cmd/aic
 DESKTOP_DIR := ./desktop
 # 预装包设备程序源码目录：取 go 模块解析结果（go.mod 锁定的 aic-skills 版本）——
 # CI 从 module cache 取，go.work 本地则指向同级 ../aic-skills；不依赖同级目录存在。
@@ -28,13 +28,14 @@ DOCKER_IMAGE ?= veypi/aic-pod
 GOHOSTOS   := $(shell go env GOHOSTOS)
 GOHOSTARCH := $(shell go env GOHOSTARCH)
 # 后端二进制名：go build 显式 -o 不会自动补 .exe（仅默认命名会），Windows 必须显式带扩展名
-# （main.js 在 win32 固定 spawn aic-backend.exe）
-BACKEND_BIN := aic-backend$(if $(filter windows,$(GOHOSTOS)),.exe,)
+# （壳与终端都使用同一个 aic，dev = desktop/bin/aic，打包 = resources/cli/aic）
+# Go 后端二进制名：与 CLI 同名（aic），桌面壳与终端共用同一个二进制。
+BACKEND_BIN := aic$(if $(filter windows,$(GOHOSTOS)),.exe,)
 # VERSION：git 版本（tag 优先，无 tag 时为短 commit hash），注入 cli 产物与 desktop/package.json
 VERSION    ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 # Windows 资源版本号：纯数字点分（go-winres 不接受 dirty 后缀）
 WIN_VERSION := $(shell echo $(VERSION) | sed 's/^v//; s/-.*//')
-LDFLAGS    := -s -w -X github.com/veypi/aic-pod/cfg.Version=$(VERSION)
+LDFLAGS    := -s -w -X github.com/veypi/aic-pod/core/cfg.Version=$(VERSION)
 # CGO_ENABLED=0：产物纯静态，不绑定 glibc 版本。
 # 起因（2026-12-10）：linux-amd64 在 ubuntu runner 上原生编译，CGO 默认开 → 动态链接 glibc
 # 且要求 GLIBC_2.34；CentOS 7（glibc 2.17）根本跑不起来，而 linux-arm64 因为是交叉编译
@@ -107,7 +108,7 @@ skill-bin-desktop: skill-bin-$(GOHOSTOS)-$(GOHOSTARCH)
 cli-windows-amd64:
 	@mkdir -p $(BIN_DIR)
 	@echo "→ generating Windows resources (icon + version info)..."
-	cd $(MAIN_DIR) && go-winres make --in ../resources/winres.json --arch amd64 \
+	cd $(MAIN_DIR) && go-winres make --in ../../resources/winres.json --arch amd64 \
 		--product-version $(WIN_VERSION) --file-version $(WIN_VERSION) --out rsrc
 	GOOS=windows GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o "$(BIN_DIR)/$(CLI_NAME)-windows-amd64.exe" $(MAIN_DIR)
 	@echo "→ $(BIN_DIR)/$(CLI_NAME)-windows-amd64.exe"
@@ -115,7 +116,7 @@ cli-windows-amd64:
 # ==============================================================================
 # desktop（aic-* 主产品，Electron 壳 + Go 后端子进程）
 #
-# 架构：Electron 主进程（main.js）spawn Go 后端二进制（bin/aic-backend，即 cli
+# 架构：Electron 主进程（main.js）spawn Go 后端二进制（bin/aic，即 cmd/aic
 # 编译产物），经 AIC_PORT_FILE 握手后加载本地壳页面；窗口控制走 preload IPC。
 # 打包：electron-builder（须在目标平台构建，无法交叉），产物 dist/aic-desktop-*。
 # ==============================================================================
@@ -125,9 +126,13 @@ cli-windows-amd64:
 # MCP manager 直接启动官方服务；上游运行依赖由 Desktop 分发或 CLI 用户安装。
 backend-bin:
 	@mkdir -p $(DESKTOP_DIR)/bin
-	@rm -f $(DESKTOP_DIR)/bin/aic-backend $(DESKTOP_DIR)/bin/aic-backend.exe
+	@rm -f $(DESKTOP_DIR)/bin/aic-backend $(DESKTOP_DIR)/bin/aic-backend.exe $(DESKTOP_DIR)/bin/aic $(DESKTOP_DIR)/bin/aic.exe
 	go build -ldflags "$(LDFLAGS)" -o "$(DESKTOP_DIR)/bin/$(BACKEND_BIN)" $(MAIN_DIR)
 	@echo "→ $(DESKTOP_DIR)/bin/$(BACKEND_BIN)"
+
+# CLI 与后端是同一个二进制（cmd/aic）：backend-bin 产出的 desktop/bin/aic 同时供
+# 桌面壳（spawn `aic start -foreground`）与终端使用；安装时把它所在目录加入 PATH。
+cli-bin: backend-bin
 
 # electron-builder 依赖安装（node_modules）
 desktop-deps:
@@ -144,13 +149,13 @@ runtime-sync:
 desktop-version:
 	@node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('$(DESKTOP_DIR)/package.json','utf8'));p.version='$(VERSION)'.replace(/^v/,'');fs.writeFileSync('$(DESKTOP_DIR)/package.json',JSON.stringify(p,null,2)+'\n')"
 
-.PHONY: backend-bin desktop-deps desktop-version cua-sync runtime-sync skill-bin-all skill-bin-desktop
+.PHONY: backend-bin cli-bin desktop-deps desktop-version cua-sync runtime-sync skill-bin-all skill-bin-desktop
 
 desktop-all: desktop-darwin-amd64 desktop-darwin-arm64 desktop-windows-amd64
 
 # macOS：dmg（electron-builder，arm64 runner 构建 arm64 / x64 runner 构建 x64）
 desktop-darwin-%:
-	$(MAKE) desktop-version backend-bin skill-bin-desktop
+	$(MAKE) desktop-version backend-bin cli-bin skill-bin-desktop
 	@arch=$$(echo $* | sed 's/amd64/x64/'); \
 	cd $(DESKTOP_DIR) && npx electron-builder --mac --$$arch
 	cd $(DESKTOP_DIR) && node scripts/check-asar.mjs
@@ -158,15 +163,15 @@ desktop-darwin-%:
 
 # Windows：NSIS exe（需 Windows runner / wine）
 desktop-windows-%:
-	$(MAKE) desktop-version backend-bin skill-bin-desktop
+	$(MAKE) desktop-version backend-bin cli-bin skill-bin-desktop
 	cd $(DESKTOP_DIR) && npx electron-builder --win
 	cd $(DESKTOP_DIR) && node scripts/check-asar.mjs
-	@test -f $(BIN_DIR)/win-unpacked/resources/backend/aic-backend.exe || { echo "✗ 打包缺 resources/backend/aic-backend.exe（backend-bin 命名回归？）"; exit 1; }
+	@test -f $(BIN_DIR)/win-unpacked/resources/cli/aic.exe || { echo "✗ 打包缺 resources/cli/aic.exe（backend-bin 命名回归？）"; exit 1; }
 	@echo "→ $(BIN_DIR)/aic-desktop-win-$*.exe"
 
 # Linux：AppImage（需 Linux runner）
 desktop-linux-%:
-	$(MAKE) desktop-version backend-bin skill-bin-desktop
+	$(MAKE) desktop-version backend-bin cli-bin skill-bin-desktop
 	cd $(DESKTOP_DIR) && npx electron-builder --linux
 	cd $(DESKTOP_DIR) && node scripts/check-asar.mjs
 	@echo "→ $(BIN_DIR)/aic-desktop-linux-$*.AppImage"
@@ -228,7 +233,7 @@ help:
 	@echo "  make desktop-darwin-amd64 / -arm64   macOS dmg（electron-builder，须在 mac 构建）"
 	@echo "  make desktop-windows-amd64           Windows NSIS exe（须在 windows 构建）"
 	@echo "  make desktop-linux-amd64             Linux AppImage（须在 linux 构建）"
-	@echo "  make backend-bin      build Go 后端二进制 → desktop/bin/aic-backend（dev 运行）"
+	@echo "  make backend-bin      build Go 二进制 → desktop/bin/aic（dev 运行，CLI 与后端同一份）"
 	@echo "  make docker-build     build docker image ($(DOCKER_IMAGE):$(VERSION))"
 	@echo "  make docker-build-arm64 build linux/arm64 docker image"
 	@echo "  make docker-push      push docker image"

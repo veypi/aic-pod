@@ -7,6 +7,7 @@ directories:
 files:
   - main.js
   - runtime-paths.cjs
+  - cli-install.cjs
   - secure-origin.cjs
   - backend-startup.cjs
   - backend.cjs
@@ -18,9 +19,10 @@ files:
   - auth-store.cjs
   - native-auth.cjs
   - native-app.cjs
+  - opaque.cjs
+  - opaque/**
   - electron-cookies.cjs
   - device-identity.cjs
-  - host-rpc.cjs
   - page-storage.cjs
   - loading.html
   - remote-preload.js
@@ -35,21 +37,21 @@ files:
   - "!vendor/**"
   - scripts/**
   - "!scripts/test-*.mjs"
-# Go 后端二进制（make desktop-backend 产出 desktop/bin/aic-backend）→ resources/backend/
+# Go 二进制（make backend-bin 产出 desktop/bin/aic）→ resources/cli/
+# 桌面壳与终端共用同一个 aic；安装时统一软链进 ~/.aic/bin（cli-install.cjs）。
 # cua-driver 发行物（scripts/sync-cua.mjs 同步，固定版本 + sha256 校验）→ resources/cua/
 # 运行时 main.js 注入 AIC_CUA_BUNDLE_DIR；打包须先同步官方驱动。
-# 官方 agent-browser 原生 CLI/MCP → resources/agent-browser；CuaDriver 自带 MCP。
+# cua-driver 发行物（scripts/sync-cua.mjs 同步，固定版本 + sha256 校验）→ resources/cua/
 extraResources:
   - from: bin
-    to: backend
+    to: cli
     filter:
-      - aic-backend*
+      - aic
+      - aic.exe
   - from: vendor/cua
     to: cua
   - from: vendor/browser/${platform}-${arch}
     to: browser/${platform}-${arch}
-  - from: vendor/agent-browser/${platform}-${arch}
-    to: agent-browser
   # 官方预装包设备程序（make skill-bin-desktop，预编译 browser/cua）→ resources/skill-bin/
   - from: vendor/skill-bin
     to: skill-bin

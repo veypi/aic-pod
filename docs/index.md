@@ -18,6 +18,7 @@
 | 文档 | 内容 | 何时读 |
 | --- | --- | --- |
 | [architecture/overview.md](architecture/overview.md) | 现行架构：统一命令模型、策略核心、模块划分 | 改执行/权限边界前建立整体图景 |
+| [architecture/interaction-exec.md](architecture/interaction-exec.md) | 交互层与执行层的分层设计（凭据、命令面、生命周期、桌面打包） | 改客户端分层或设备生命周期前 |
 
 ## reference
 
@@ -41,6 +42,8 @@
 | 文档 | 内容 | 何时读 |
 | --- | --- | --- |
 | [development/todo.md](development/todo.md) | 未完成工作（实机验收、发布收尾） | 评估计划时；已完成事实写 CHANGELOG |
+| [development/interaction-exec-plan.md](development/interaction-exec-plan.md) | 客户端分层的实施计划快照（历史记录，阶段已全部落地） | 考古用；现行结构见 architecture/interaction-exec.md |
+| [development/brand-assets.md](development/brand-assets.md) | 品牌素材（图标、字体等）的来源与使用约定 | 改图标、字体或对外物料前 |
 | [development/mobile.md](development/mobile.md) | iOS / Android / HarmonyOS 统一产品设计、平台映射、实施顺序与验收 | 改任一移动端或接原生能力前 |
 | [development/client-bridge.md](development/client-bridge.md) | 统一 `aicHost`、原生认证、设备接入的现行协议与实施记录 | 改客户端桥、登录态或 Host 接入前 |
 | [development/mobile-signing.md](development/mobile-signing.md) | 移动端三端签名、证书与发布材料 | 创建签名工程或准备上架前 |

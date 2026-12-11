@@ -29,7 +29,7 @@ CuaDriver）实测；p12 口令轮换。
 ### 官方包预装后的收尾（2026-11-02）
 
 browser/cua 已改为 pod 启动定版预装 + 发行包附带预编译 `bin/<name>`（见
-`libs/host/command_preinstall.go`、`make skill-bin-*`），不再要求用户装 Go 工具链。尚待：
+`exec/host/command_preinstall.go`、`make skill-bin-*`），不再要求用户装 Go 工具链。尚待：
 
 - **实机验收**：Desktop 安装包与 CLI 的 `skill-bin` 解包布局、预装命令注册与画面流；
   源码运行 pod（无附带二进制）的手动构建回退路径。

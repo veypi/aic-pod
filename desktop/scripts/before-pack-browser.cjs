@@ -9,7 +9,4 @@ module.exports = async (context) => {
   const { syncBrowser } = await import('./sync-browser.mjs')
   await syncBrowser({ platform: context.electronPlatformName, arch: Arch[context.arch],
     root: path.join(context.packager.projectDir, 'vendor', 'browser') })
-  const { syncAgentBrowser } = await import('./sync-agent-browser.mjs')
-  await syncAgentBrowser({ platform: context.electronPlatformName, arch: Arch[context.arch],
-    root: path.join(context.packager.projectDir, 'vendor', 'agent-browser') })
 }

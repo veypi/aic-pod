@@ -2,9 +2,9 @@
 
 // Go 后端子进程生命周期：spawn / 优雅停止 / 串行重启 / 退出回收。
 // Electron 只提供 spawn、环境与致命错误回调；窗口/对话框不在本模块。
-// host 非空时以 desktop-host 子命令启动：stdout 专用于私有 stdio RPC，
-// 凭证由主进程 ensure 后经 stdin/stdout 交给子进程。
-function createBackend({ spawn, binary, env, waitForStartup, onFatal, host = null }) {
+// 永远以 `aic start -foreground` 前台运行：设备凭证已由 `aic ensure` 写进
+// config.yaml，子进程自己读取，不再有主进程经 stdio 下发凭证的通道。
+function createBackend({ spawn, binary, env, waitForStartup, onFatal }) {
   let child = null
   let ready = false // 就绪后异常退出才算启动失败（主动 stop/restart 不算）
   let restarting = null
@@ -23,17 +23,11 @@ function createBackend({ spawn, binary, env, waitForStartup, onFatal, host = nul
   }
 
   async function startNow() {
-    const native = !!host?.enabled()
-    child = spawn(binary, native ? ['desktop-host'] : [], {
+    child = spawn(binary, ['start', '-foreground'], {
       env,
-      stdio: [native ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe'],
     })
-    if (native) {
-      // stdout 专用于 JSON RPC；日志只在 stderr/文件，绝不混入控制帧。
-      host.attach(child)
-    } else {
-      child.stdout.on('data', (d) => console.log('[backend]', d.toString().trim()))
-    }
+    child.stdout.on('data', (d) => console.log('[backend]', d.toString().trim()))
     child.stderr.on('data', (d) => console.log('[backend]', d.toString().trim()))
     child.on('exit', (code, signal) => {
       if (ready) onFatal(new Error(`后端进程异常退出（${signal || code}）`))

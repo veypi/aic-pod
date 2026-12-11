@@ -1,6 +1,6 @@
 # 设备执行、文件与工具服务
 
-MCP 服务经统一 commands 机制与 libs/vtools 适配后注册为 vsh 根命令，工具调用直达（`<alias> <tool> [flags]`）；设备不再提供 `mcp` 根命令。平台 exec/fs 直接调用执行器和文件服务，UI/page/cloud 不实现 MCP。命令连接技能包安装的服务（官方 browser/CUA/blender 也是普通技能包）和 owner 在 `commands` 配置段定义的独立服务，没有平台 MCP server 或 exec、fs.* 的 MCP 注册。共享连接使用官方 Go SDK v1.7.0。
+MCP 服务经统一 commands 机制与 exec/vtools 适配后注册为 vsh 根命令，工具调用直达（`<alias> <tool> [flags]`）；设备不再提供 `mcp` 根命令。平台 exec/fs 直接调用执行器和文件服务，UI/page/cloud 不实现 MCP。命令连接技能包安装的服务（官方 browser/CUA/blender 也是普通技能包）和 owner 在 `commands` 配置段定义的独立服务，没有平台 MCP server 或 exec、fs.* 的 MCP 注册。共享连接使用官方 Go SDK v1.7.0。
 
 本文含两部分：设备执行与工具服务的**现行契约**（入口与路由、配置与运行、结果与边界），以及「执行边界」速查（vsh 与 MCP 的分工）。
 
@@ -43,7 +43,7 @@ stdio 服务懒启动并复用一个 SDK session。进程由 vbox 负责；manag
 
 exec 只接受完整 vsh 脚本；命令面 = vsh 默认 registry（`sed`/`grep`/`cut`/`sort` 等内建）+ 三个 contrib 命令（`jq`、`awk`、`html-to-markdown`）+ 本端平台命令（`commands`/`ssh`/`scp`/`sftp`/`grant`/`bg`/`pull`/`push`/`open`）+ 已登记的服务根命令（技能包安装的服务与 `commands add` 添加的服务；`<alias>` 无参列工具目录，`<alias> <tool> --help` 看参数表）。cloud（aic）与设备共用同一核心命令集（同一 `execution.NewRegistry()`）；`commands` 指令只展示平台自定义指令与已登记服务，常见命令不重复列出。（2026-10-12：`skill` 命令在设备端退役——包/文件拉取改用 `pull`，走 /fs/cloud HTTP 面。）
 
-设备端每次 exec 注入平台会话身份：`AIC_USERID`（平台用户 id）与 `AIC_SESSIONID`（会话 id），与 cloud 端同名同义。取值来自已认证信封（`Caller.Subject` / `Caller.Origin`），不经脚本参数——脚本改不了自己的归属。`AIC_` 前缀避开设备本机同名变量；本机若已有同名变量，以平台值为准。
+设备端每次 exec 注入平台会话身份：`AIC_USERID`（平台用户 id）与 `AIC_SESSIONID`（会话 id），与 cloud 端同名同义。取值来自已认证信封（`Caller.Subject` / `Caller.Origin`），不经脚本参数。脚本可以修改自己的 env，但平台不信任脚本 env，执行归属始终取自认证信封。`AIC_` 前缀避开设备本机同名变量；本机若已有同名变量，以平台值为准。
 
 ## 结果与边界
 
@@ -63,7 +63,7 @@ exec 只接受完整 vsh 脚本；命令面 = vsh 默认 registry（`sed`/`grep`
 
 依赖与用法见 [browser](../../../aic-skills/browser/SKILL.md)、[CUA](../../../aic-skills/cua/SKILL.md) 与 [构建发行](../guides/release.md)。
 
-技能包的流通道由包根 `manifest.json` 的 `host.<alias>.streams` 声明，command hub 落地为 `<alias>:<stream>` 标签的 RTC DataChannel（见 `libs/host/command_registry.go`）；Pod 仅做分片传输，不解析流内容。`rtc.Config.Streams` 只查统一 command hub；通道冲突、非法标签及增删/换型语义见 host-vtools.md §4。同一 peer 上每个标签最多一条流，同标签重连是 replacement（先登记新通道再关旧的，容忍客户端 close+open 竞态）；客户端 openTools 不池化连接，不同观看者各有 peer，互不影响。
+技能包的流通道由包根 `manifest.json` 的 `host.<alias>.streams` 声明，command hub 落地为 `<alias>:<stream>` 标签的 RTC DataChannel（见 `exec/host/command_registry.go`）；Pod 仅做分片传输，不解析流内容。`rtc.Config.Streams` 只查统一 command hub；通道冲突、非法标签及增删/换型语义见 host-vtools.md §4。同一 peer 上每个标签最多一条流，同标签重连是 replacement（先登记新通道再关旧的，容忍客户端 close+open 竞态）；客户端 openTools 不池化连接，不同观看者各有 peer，互不影响。
 
 ## 执行边界（vsh 与 MCP）
 

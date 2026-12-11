@@ -11,10 +11,10 @@
 | mac 段不写死 identity：electron-builder 在钥匙串找**有效**的 Developer ID Application 身份（CI 由 `CSC_LINK` 导入临时钥匙串）；无有效身份时整体跳过签名（无自动 ad-hoc 回退），由 afterPack 钩子走 ad-hoc 兜底 | [../../desktop/electron-builder.yml](../../desktop/electron-builder.yml) |
 | afterPack 钩子：校验随包运行依赖后按可用证书分流——有 Developer ID 身份则给 `Contents/Resources` 下的裸 Mach-O 补签（osx-sign 不签 Resources），无则 ad-hoc 深签 `codesign --force --deep --sign -` | [../../desktop/scripts/after-pack-sign.js](../../desktop/scripts/after-pack-sign.js) |
 | ad-hoc 是社区 workaround：electron-builder 26 直接 ad-hoc 会破坏摄像头/麦克风（electron-builder#9529） | 同上文件注释 |
-| 打包前由 beforePack 钩子同步运行依赖到 `desktop/vendor/`（Chrome for Testing / agent-browser / CuaDriver，按版本 + sha256 钉版） | [../../desktop/scripts/before-pack-browser.cjs](../../desktop/scripts/before-pack-browser.cjs) |
+| 打包前由 beforePack 钩子同步运行依赖到 `desktop/vendor/`（Chrome for Testing / CuaDriver，按版本 + sha256 钉版） | [../../desktop/scripts/before-pack-browser.cjs](../../desktop/scripts/before-pack-browser.cjs) |
 | `desktop/vendor/` 被根 `.gitignore` 的 `vendor/` 忽略 → CI 上现下现取 | [.gitignore](../../.gitignore) |
 | CI desktop job 已在 macos-15(arm64) / macos-14(x64) 跑 `make desktop-darwin-*`，打 tag 发 GitHub Release | [.github/workflows/build.yml](../../.github/workflows/build.yml) |
-| 随包 Mach-O：`resources/backend/aic-backend`（Go）、`resources/agent-browser/<os>-<arch>/`（官方原生 CLI）、`resources/skill-bin/`（预编译 browser/cua 设备程序）；`resources/browser/` 内是 Google 签名的 Chrome for Testing.app，`resources/cua/` 内是上游签名的 CuaDriver.app | electron-builder.yml 的 `extraResources` |
+| 随包 Mach-O：`resources/cli/aic`（Go，桌面壳与终端 CLI 同一份）、`resources/skill-bin/`（预编译 browser/cua 设备程序）；`resources/browser/` 内是 Google 签名的 Chrome for Testing.app，`resources/cua/` 内是上游签名的 CuaDriver.app | electron-builder.yml 的 `extraResources` |
 
 electron-builder 26 的签名/公证语义（已读 `node_modules/app-builder-lib` 源码确认）：
 
@@ -87,8 +87,7 @@ Electron 公证必备三件套 + 网络：
 
 osx-sign 只签 app 本体、Frameworks、helper，**不签 `Contents/Resources/` 下的裸 Mach-O**；notary 对未签名的嵌套代码直接拒绝。需补签我们自己随包发的二进制（内层优先，不用 `--deep`）：
 
-- `Contents/Resources/backend/aic-backend`
-- `Contents/Resources/agent-browser/<os>-<arch>/<binary>`
+- `Contents/Resources/cli/aic`
 - `Contents/Resources/skill-bin/**`（预编译 browser/cua 设备程序）
 
 ```sh
@@ -249,7 +248,7 @@ spctl -a -vvv -t install "dist/mac-arm64/ivec.app"
 xcrun stapler validate "dist/mac-arm64/ivec.app"
 
 # 嵌套二进制是否都签了
-codesign -dv --verbose=2 "dist/mac-arm64/ivec.app/Contents/Resources/backend/aic-backend"
+codesign -dv --verbose=2 "dist/mac-arm64/ivec.app/Contents/Resources/cli/aic"
 
 # notary 处理结果
 xcrun notarytool log <submission-id> --key <p8> --key-id <id> --issuer <issuer>

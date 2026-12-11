@@ -1,9 +1,15 @@
 import { common } from '@kit.AbilityKit';
+import { webview } from '@kit.ArkWeb';
 import { AuthManager } from '../shared/AuthManager';
 import { L10n } from '../shared/L10n';
 import { AuthConfig, AuthProvider, emptyAuthConfig, sitePath } from '../shared/Models';
 import { isHuaweiSignInCancelled } from '../shared/HuaweiSignIn';
 import { openExternal } from '../shared/System';
+
+class EmptyOpaqueProxy {
+  complete(_id: string, _payload: string): void {
+  }
+}
 
 @Component
 export struct LoginView {
@@ -38,9 +44,15 @@ export struct LoginView {
   @State private bindingProvider: string = '';
   @State private countdown: number = 0;
   private timer: number = -1;
+  private opaqueController: webview.WebviewController = new webview.WebviewController();
+  private opaqueProxy: Object = new EmptyOpaqueProxy();
 
   aboutToAppear(): void {
     this.legalAgreed = this.consentAt > 0;
+    if (this.auth !== undefined) {
+      this.auth.opaque.attach(this.opaqueController);
+      this.opaqueProxy = this.auth.opaque.proxy;
+    }
     this.load();
   }
 
@@ -338,6 +350,20 @@ export struct LoginView {
 
   build() {
     Column() {
+      Web({ src: $rawfile('opaque/opaque-bridge.html'), controller: this.opaqueController })
+        .javaScriptProxy({
+          object: this.opaqueProxy,
+          name: 'aicOpaque',
+          methodList: ['complete'],
+          controller: this.opaqueController
+        })
+        .fileAccess(true)
+        .onPageEnd(() => {
+          this.auth?.opaque.markLoaded();
+        })
+        .width(1)
+        .height(1)
+        .opacity(0)
       Row() {
         Blank()
         Button() {

@@ -1,7 +1,7 @@
 # 构建与发行边界
 
 技能内容在 **aic-skills** 维护：aic 负责云端发布与内建定版；设备侧 **browser/cua 由 pod
-内嵌并在启动时定版预装**（含随发行预编译的设备程序，见 `libs/host/command_preinstall.go`），
+内嵌并在启动时定版预装**（含随发行预编译的设备程序，见 `exec/host/command_preinstall.go`），
 其余设备包由 pod 用 `commands install <id>` 拉取安装。预装只是内容分发：pod 仍只解释包根
 manifest 的 `host` 段，不含任何技能逻辑。Pod 不只是原生 exec/fs 与 MCP manager；它还包含
 MCP 服务注册、技能包命令与流的装配。
@@ -33,17 +33,16 @@ blender 直接运行现成 `uvx blender-mcp`，与其他包一样经过 MCP mana
 
 Desktop 构建同步资源（供技能包使用，pod 自身不启动这些程序）：
 
-- `desktop/agent-browser.json` 固定官方原生二进制及各平台 SHA-256；无 Browser 专用 Node 运行时。
-- `desktop/browser.json` 固定 Chrome for Testing；`desktop/cua.json` 固定上游 CuaDriver 与 SHA-256。
+- `desktop/browser.json` 固定 Chrome for Testing；`desktop/cua.json` 固定上游 CuaDriver 与 SHA-256；无 Browser 专用 Node 运行时。
 - `make runtime-sync` 同步当前平台开发资源；`make skill-bin-desktop` 预编译预装包设备程序。
-  安装包包含 `resources/agent-browser`、`resources/browser`、`resources/cua`、`resources/skill-bin`；运行时无需下载软件。
+  安装包包含 `resources/browser`、`resources/cua`、`resources/skill-bin`、`resources/cli`；运行时无需下载软件。
 - 运行时注入（`desktop/main.js`）：`AIC_BROWSER_PATH` = 随包 Chrome 的**可执行文件路径**（browser
-  技能包只认文件型 env，目录型提示无效），`AIC_AGENT_BROWSER_PATH` = agent-browser 可执行文件，
-  `AIC_CUA_BUNDLE_DIR` = cua-driver 目录，`AIC_SKILL_BIN_DIR` = 预装包设备程序目录。
+  技能包只认文件型 env，目录型提示无效），`AIC_CUA_BUNDLE_DIR` = cua-driver 目录，
+  `AIC_SKILL_BIN_DIR` = 预装包设备程序目录。
   可执行文件名的平台差异在 `desktop/runtime-paths.cjs`
   （与打包前同步/校验同一事实源）。
 - 独立 CLI/Docker 不包含这些运行依赖：预装包设备程序由 `aic-skill-bin-*.tar.gz` 附带（解到 aic-cli
-  同目录），其余上游程序按包内手册安装，或用 `AIC_BROWSER_PATH`、`AIC_AGENT_BROWSER_PATH`、`AIC_CUA_DRIVER_PATH` 指定。
+  同目录），其余上游程序按包内手册安装，或用 `AIC_BROWSER_PATH`、`AIC_CUA_DRIVER_PATH` 指定。
 
 macOS 按上游要求将随包 CuaDriver.app 安装到 `/Applications/CuaDriver.app`，官方 MCP 再按应用名启动它；不增加平台安装器或启动代理。CuaDriver 保留上游 app 身份，桌面权限由系统授予该 app。驱动 daemon 生命周期由上游负责；升级正在运行的驱动后，用官方 `cua-driver stop` 停止旧 daemon，再启动新 app。Pod 关闭时回收自己的 MCP 连接与子进程。
 
@@ -81,7 +80,7 @@ mac 产物走 **Developer ID 签名 + Apple 公证**：签名用 electron-builde
 `desktop/build/certs/` 随仓库带 G2 签发链的两张公开 CA 证书（2025 起 macOS 不预装，缺则
 codesign 建不出链）。**本地无有效证书时退回 ad-hoc 深签**（用户首次打开仍需在“隐私与安全性”
 手动放行），因此正式分发的包应由 CI 出。方案与风险见
-[development/macos-signing.md](development/macos-signing.md)。
+[development/macos-signing.md](../development/macos-signing.md)。
 
 发布前置：GitHub Secrets 五项（`CSC_LINK` / `CSC_KEY_PASSWORD` / `APPLE_API_KEY` /
 `APPLE_API_KEY_ID` / `APPLE_API_ISSUER`）已配置；`CSC_KEY_PASSWORD` 必须是 ASCII。
@@ -92,8 +91,8 @@ codesign 建不出链）。**本地无有效证书时退回 ad-hoc 深签**（�
 GOWORK=off go mod tidy
 GOWORK=off go build ./...
 GOWORK=off go test ./...
-go test -race ./libs/vtools ./libs/host
-go test ./libs/rtc ./protocol
+go test -race ./exec/vtools ./exec/host
+go test ./exec/rtc ./core/protocol
 make build backend-bin skill-bin-desktop
 cd desktop && npm test
 ```

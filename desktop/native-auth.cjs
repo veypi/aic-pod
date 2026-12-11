@@ -7,7 +7,7 @@ const {
   credentialsFromResponse,
   publicAuthState,
   tokenUID,
-  validateDeviceProfile,
+  validateHostProfile,
 } = require('./auth-cookies.cjs')
 
 class NativeAuthError extends Error {
@@ -33,6 +33,10 @@ function createNativeAuth({
   syncCookies = async () => {},
   clearCookies = async () => {},
   device,
+  // backend 是 aic 子命令通道（(args, stdinJSON) => Promise<payload>）。
+  // 设备凭证由后端统一落盘（core/creds → ~/.aic/config.yaml），壳不再自己存一份。
+  backend,
+  opaque = require('./opaque.cjs').createOpaque(),
   onChanged = () => {},
   now = () => Date.now(),
 }) {
@@ -112,13 +116,7 @@ function createNativeAuth({
     return { response, payload }
   }
 
-  async function authenticate(path, body) {
-    // 登录是用户主动操作：超时短一些（默认 20s 太长，用户只会觉得「没反应」）。
-    const { response, payload } = await request(path, {
-      method: 'POST',
-      body: { ...body, ...(await clientParams()) },
-      timeout: 10000,
-    })
+  async function acceptAuthentication(response, payload) {
     const next = credentialsFromResponse(response, payload, now())
     const uid = tokenUID(next.accessToken)
     if (next.user.id !== uid) throw new NativeAuthError('登录用户身份不一致', { code: 'account_mismatch' })
@@ -126,6 +124,61 @@ function createNativeAuth({
     credentials = next
     await syncCookies(credentials)
     return emit()
+  }
+
+  async function authenticate(path, body) {
+    // 登录是用户主动操作：超时短一些（默认 20s 太长，用户只会觉得「没反应」）。
+    const { response, payload } = await request(path, {
+      method: 'POST',
+      body: { ...body, ...(await clientParams()) },
+      timeout: 10000,
+    })
+    return acceptAuthentication(response, payload)
+  }
+
+  async function callOpaque(method, args) {
+    try {
+      return await opaque.call(method, args)
+    } catch (error) {
+      throw new NativeAuthError(error.message || 'OPAQUE authentication failed', {
+        status: error.status || 0,
+        code: error.status === 401 ? 'authentication_required' : 'opaque_error',
+        serverCode: error.serverCode || 0,
+      })
+    }
+  }
+
+  async function loginPassword({ username, password, tempToken }) {
+    const first = await callOpaque('loginInit', [password])
+    const body = { username, message: first.message, ...(await clientParams()) }
+    if (tempToken) body.temp_token = tempToken
+    const { payload: begin } = await request('/vb/api/auth/password/login/begin', {
+      method: 'POST', body, timeout: 10000,
+    })
+    const final = await callOpaque('loginFinish', [first.id, begin.message])
+    const { response, payload } = await request('/vb/api/auth/password/login/finish', {
+      method: 'POST',
+      body: { ceremony_id: begin.ceremony_id, message: final.message },
+      timeout: 10000,
+    })
+    return acceptAuthentication(response, payload)
+  }
+
+  async function register(input) {
+    const { password, tempToken, ...registration } = input
+    const first = await callOpaque('registrationInit', [password])
+    const body = { ...registration, message: first.message, ...(await clientParams()) }
+    if (tempToken) body.temp_token = tempToken
+    const { payload: begin } = await request('/vb/api/auth/password/register/begin', {
+      method: 'POST', body, timeout: 10000,
+    })
+    const final = await callOpaque('registrationFinalize', [first.id, begin.message])
+    const { response, payload } = await request('/vb/api/auth/password/register/finish', {
+      method: 'POST',
+      body: { ceremony_id: begin.ceremony_id, message: final.message },
+      timeout: 10000,
+    })
+    return acceptAuthentication(response, payload)
   }
 
   async function refresh() {
@@ -172,35 +225,35 @@ function createNativeAuth({
   // 接入点自己声明凭证用在哪里（不继承登录来源）：clientType 取 cli / browser / vscode…，
   // clientId 是该接入点的稳定实例标识。同一登录会话下每个接入点一张派生凭证，
   // 同一接入点重复 ensure 复用同一行。
-  // 每次启动都带上本地档案里的凭证重新 ensure：服务端确认它仍有效就幂等返回
-  // （reused，不换代、不换 secret——否则运行中的设备会因 K_tool 双端失配而验签失败）；
-  // 档案不存在、已被撤销/换代/随父会话删除时，服务端照常签发新凭证。
+  //
+  // 设备凭证的派生与落盘全部在后端（core/creds.Ensure）：它出示 config.yaml 里的现有
+  // 凭证，服务端仍有效则幂等 reused（不换代、不换 secret，否则运行中的设备会因
+  // K_tool 双端失配而验签失败），否则签发新凭证并写回 config.yaml。壳只保留
+  // host_id / uid 元信息，不再自己存一份 credential。
   async function ensureDevice({ clientId, clientType = 'cli' } = {}) {
     if (!credentials) throw new NativeAuthError('未登录', { status: 401, code: 'authentication_required' })
+    if (typeof backend !== 'function') throw new Error('缺少后端通道（aic ensure）')
     const uid = tokenUID(credentials.accessToken)
     if (!device || typeof device.uuid !== 'function') throw new Error('设备参考 UUID 不可用')
     const deviceUUID = await device.uuid()
-    const existing = store.profile(uid, clientType)
-    const { payload } = await request('/api/nc/ensure', {
-      method: 'POST',
-      bearer: await accessToken(),
-      body: {
+    let payload
+    try {
+      payload = await backend(['ensure'], JSON.stringify({
+        access_token: await accessToken(),
         device_uuid: deviceUUID,
         client_id: clientId || `${deviceUUID}:${clientType}`,
         client_name: device.name || 'desktop',
         client_type: clientType,
         client_os: clientOS(),
-        credential: existing?.credential || '',
-      },
-    })
-    if (payload?.reused) {
-      // 服务端不落明文，复用时回传不了凭证：继续用本地那一张，并核对归属。
-      if (!existing || existing.host_id !== payload.host_id || existing.uid !== uid) {
-        throw new NativeAuthError('服务端复用的设备凭证与本地档案不一致', { code: 'profile_mismatch' })
-      }
-      return { ...existing, client_type: clientType }
+      }))
+    } catch (error) {
+      throw new NativeAuthError(error.message || 'ensure 失败', { status: error.status || 0, code: 'ensure_failed' })
     }
-    const profile = { ...validateDeviceProfile(payload, uid), client_type: clientType }
+    const profile = { ...validateHostProfile(payload?.host_id, uid), client_type: clientType }
+    const existing = store.profile(uid, clientType)
+    if (payload?.reused && existing && existing.host_id !== profile.host_id) {
+      throw new NativeAuthError('服务端复用的设备凭证与本地档案不一致', { code: 'profile_mismatch' })
+    }
     await store.saveProfile(profile)
     return profile
   }
@@ -292,14 +345,12 @@ function createNativeAuth({
     authorizeThirdParty,
     adopt,
     signOut,
-    loginPassword: ({ username, password }) => authenticate('/vb/api/auth/login', { username, password }),
+    loginPassword,
     loginCode: ({ type, target, code }) => authenticate('/vb/api/auth/login/code', { type, target, code }),
-    register: input => authenticate('/vb/api/auth/register', input),
+    register,
     sendCode: ({ type, target, purpose }) => request('/vb/api/verification/send', {
       method: 'POST', body: { type, target, purpose },
     }).then(() => ({ ok: true })),
-    // 仅给 Desktop 私有 stdio RPC：不会暴露到 window.aicHost。
-    hostBootstrap: options => ensureDevice(options),
   }
 }
 

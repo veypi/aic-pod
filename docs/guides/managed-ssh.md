@@ -123,7 +123,7 @@ KnownHostsCommand 等）显式报错。不会删除不支持的跳板配置后�
 因此在 `exec_policy` 允许相应命令后，AI 会话默认即可对所有者**有写权限的任何
 GitHub 仓库**执行 push（含 force push、删分支），无需逐次审批。排表顺序为 temp grant → cfg 规则 → 内建，
 首命中语义下所有者 `ssh_rules` 加 `deny:github.com:22` 可压过内建收回该放行。
-与 net 域内建 `localhost:*` 同一机制（`libs/host/permissions.go`）。
+与 net 域内建 `localhost:*` 同一机制（`exec/host/permissions.go`）。
 
 当前模型不再设置原生 SSH 名称门。`/bin/ssh` 等绝对路径解析为 vbox 支撑命令，
 与其他命令一样先过 `exec_policy`，再由 vbox 使用 `fs_policy/net_policy`；不读取

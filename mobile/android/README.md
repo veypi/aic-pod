@@ -9,6 +9,8 @@ ivec AI 的 Android 客户端。工作区（Agent 会话、技能、文件）由
 > **代码仍未经过 Gradle 构建验证**，后续实施必须先配置 SDK 并跑通 `./gradlew assembleDebug`，再补功能。
 > 三端统一设计与验收见 [docs/development/mobile.md](../../docs/development/mobile.md)。
 
+密码登录与注册使用安装包 `assets/opaque` 内的 OPAQUE WASM。WebView 只做本地计算，原生网络层调用 `/vb/api/auth/password/login/begin|finish` 与 `/password/register/begin|finish`，不发送明文密码，也不从服务器下载 WASM。
+
 ## 目录结构
 
 ```

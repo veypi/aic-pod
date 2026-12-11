@@ -1,8 +1,6 @@
 # 客户端分层实施计划（生命周期命令 + CLI 交互层）
 
-状态：2026-12-10 方案定稿，**待开工**。架构设计见 [../architecture/interaction-exec.md](../architecture/interaction-exec.md)。
-执行顺序：**阶段 A（生命周期命令 + bare 语义 + install.sh/Docker 同步）→ 阶段 B（CLI 交互层 REPL）**。
-版号与发版时点由需求方定，本文不预设版本号。
+状态：**全部阶段已实施**（2026-12-10）。本文是 2026-12-10 的计划时点快照，其中「阶段 3 搬目录」与「阶段 4 桌面解耦与打包」后来也已落地（实现见 [../architecture/interaction-exec.md](../architecture/interaction-exec.md) 与本仓 CHANGELOG「目录搬迁为四层」「core/creds 统一设备凭据」两节）。文中的旧路径（`cli/`、`libs/*`、`cfg/`、`protocol/`）按快照原样保留，不再逐一回改；现行结构以 interaction-exec.md §2 为准。
 
 ## 0. 依据（2026-12-10 已核实的现状）
 
@@ -33,9 +31,9 @@
 
 ```text
 aic                       # = aic start（非前台）
-aic start   [exec] [-foreground]
-aic stop    [exec]
-aic restart [exec] [-foreground]
+aic start [-foreground]
+aic stop
+aic restart [-foreground]
 aic status
 aic gui
 ```
@@ -100,7 +98,7 @@ bound: yes (host_id=…)
 | `cli/lifecycle_test.go`（新） | cgroup 解析、存活判定、status 不泄漏 key、各 OS 分派 |
 | `cli/main.go` | 注册子命令；主命令改为 `start` |
 | `libs/host/state.go` | 导出 `ReadState()` |
-| aic 仓 `ui/install.sh` | unit / plist 写 `<bin> start exec -foreground`；升级时改写老 unit 裸 `ExecStart`（只改这一行）；补 launchd |
+| aic 仓 `ui/install.sh` | unit / plist 写 `<bin> start -foreground`；升级时改写老 unit 裸 `ExecStart`（只改这一行）；补 launchd |
 | `Dockerfile` | `ENTRYPOINT ["aic", "start", "exec", "-foreground"]`（镜像需重建） |
 | README / AGENTS.md / docs | 同步命令面与迁移说明 |
 
@@ -124,7 +122,7 @@ bound: yes (host_id=…)
 
 ### 3.3 会话流程
 
-1. `GET /api/ai/agents` 列 agent → 选择：**记住上次选择**（落 `~/.aic/agent.json`，只存 agent id / session id，不含凭据）；`-agent <id>` 覆盖并更新记忆；首次无记忆 → 列出编号让用户选。
+1. `GET /api/ai/agents` 列 agent → 选择：**记住上次选择**（落 `~/.aic/agent.json`，只存 agent id / session id，不含凭据）；`-agent <id>` 覆盖并更新记忆；无记忆 → 默认第一个，欢迎行提示 `/agents` 切换。
 2. 提交：`POST /api/ai/sessions`，body = `{agent_id, input:[{type:"text", text:…}], stream:true}`；续聊带 `session_id`。
 3. SSE 渲染：`session.accepted` 记录 `session_id`；`MESSAGE_DELTA` 追加输出；`MESSAGE_STATE` / `SESSION_STATE` 更新状态行；`MESSAGES_INVALIDATED` / `MESSAGES_COMPACTED` / `MESSAGE_RETRY` 给提示；会话到边界后回到提示符。
 4. 错误：401 → 凭证失效，提示 `aic bind`；403 → 「设备凭证尚未开通 AI 能力接口」；SSE 中断 → 提示重连/重发，**不自动重发**（避免重复提交）。

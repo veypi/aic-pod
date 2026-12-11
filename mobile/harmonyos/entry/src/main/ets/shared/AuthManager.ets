@@ -7,6 +7,7 @@ import { AuthStore } from './AuthStore';
 import { cookieHeaderCookies, jwtExpiresAt, jwtPayload, jwtType, jwtUID, responseCookies } from './Cookies';
 import { AuthError } from './Errors';
 import { HuaweiSignInClient } from './HuaweiSignIn';
+import { OpaqueClient } from './OpaqueClient';
 import {
   AuthConfig,
   AuthCredentials,
@@ -20,6 +21,11 @@ import {
   sitePath,
   WORKSPACE_PATH
 } from './Models';
+
+interface OpaqueBegin {
+  ceremonyID: string;
+  message: string;
+}
 
 export class AuthManager {
   state: AuthState = signedOutState();
@@ -36,11 +42,13 @@ export class AuthManager {
   private readonly store: AuthStore;
   private readonly api: ApiClient = new ApiClient();
   private readonly context: common.UIAbilityContext;
+  readonly opaque: OpaqueClient;
 
   constructor(context: common.UIAbilityContext, server: string) {
     this.context = context;
     this.store = new AuthStore(context);
     this.server = server;
+    this.opaque = new OpaqueClient(context);
   }
 
   async restore(): Promise<void> {
@@ -72,10 +80,23 @@ export class AuthManager {
   }
 
   async login(username: string, password: string): Promise<void> {
-    await this.authenticate('/vb/api/auth/login', {
+    const first = await this.opaque.call('loginInit', [password]);
+    const body: Record<string, string> = {
       'username': username,
-      'password': password
+      'message': first.message
+    };
+    const begin = await this.beginOPAQUE('/vb/api/auth/password/login/begin', body);
+    const final = await this.opaque.call('loginFinish', [first.id, begin.message]);
+    const generation = this.generation;
+    const server = this.server;
+    const response = await this.api.post(server, '/vb/api/auth/password/login/finish', {
+      'ceremony_id': begin.ceremonyID,
+      'message': final.message
     });
+    this.assertCurrent(generation, server);
+    const next = this.credentialsFromResponse(response);
+    await this.accept(next, generation, server);
+    this.pendingTempToken = '';
   }
 
   async loginCode(type: string, target: string, code: string): Promise<void> {
@@ -86,8 +107,31 @@ export class AuthManager {
     });
   }
 
-  async register(body: Record<string, string>): Promise<void> {
-    await this.authenticate('/vb/api/auth/register', body);
+  async register(input: Record<string, string>): Promise<void> {
+    const password = input['password'];
+    if (password === undefined) {
+      throw new AuthError('密码不能为空。');
+    }
+    const first = await this.opaque.call('registrationInit', [password]);
+    const body: Record<string, string> = {};
+    for (const key of Object.keys(input)) {
+      if (key !== 'password') {
+        body[key] = input[key];
+      }
+    }
+    body['message'] = first.message;
+    const begin = await this.beginOPAQUE('/vb/api/auth/password/register/begin', body);
+    const final = await this.opaque.call('registrationFinalize', [first.id, begin.message]);
+    const generation = this.generation;
+    const server = this.server;
+    const response = await this.api.post(server, '/vb/api/auth/password/register/finish', {
+      'ceremony_id': begin.ceremonyID,
+      'message': final.message
+    });
+    this.assertCurrent(generation, server);
+    const next = this.credentialsFromResponse(response);
+    await this.accept(next, generation, server);
+    this.pendingTempToken = '';
   }
 
   async sendVerificationCode(type: string, target: string, purpose: string): Promise<void> {
@@ -245,6 +289,25 @@ export class AuthManager {
       });
     this.assertCurrent(generation, server);
     await this.clearLocal();
+  }
+
+  private async beginOPAQUE(path: string, body: Record<string, string>): Promise<OpaqueBegin> {
+    if (this.pendingTempToken.length > 0 && body['temp_token'] === undefined) {
+      body['temp_token'] = this.pendingTempToken;
+    }
+    const params = await this.clientParams();
+    body['client_id'] = params['client_id'];
+    body['client_name'] = params['client_name'];
+    body['client_type'] = params['client_type'];
+    body['client_os'] = params['client_os'];
+    const response = await this.api.post(this.server, path, body);
+    const payload = JSON.parse(response.body) as Record<string, Object>;
+    const ceremonyID = String(payload['ceremony_id'] ?? '');
+    const message = String(payload['message'] ?? '');
+    if (ceremonyID.length === 0 || message.length === 0) {
+      throw new AuthError('服务返回了无法识别的 OPAQUE 响应。');
+    }
+    return { ceremonyID, message };
   }
 
   private async authenticate(path: string, body: Record<string, string>): Promise<void> {

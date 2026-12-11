@@ -104,6 +104,8 @@ iOS 登录态持久化已针对模拟器未签名导致 Keychain `-34018` 的根
 
 ### 登录来源声明
 
+密码登录与注册在 Desktop、iOS、Android、HarmonyOS 均使用各自安装包内的 OPAQUE WASM；WebView 只做本地密码学计算，原生网络层只调用 `/vb/api/auth/password/login/begin|finish` 与 `/password/register/begin|finish`，不发送明文密码，也不从平台下载 WASM 或桥接代码。
+
 密码登录、验证码登录、注册与 `POST /api/keys` 向 vbase 声明登录来源四件套；第三方 authorize（query）与 exchange（body）因 `client_type` 已被提供商配置占用，改用 `login_client_` 前缀的同名字段：
 
 | 字段 | 含义 | 三端取值 |

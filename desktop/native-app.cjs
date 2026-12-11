@@ -31,11 +31,15 @@ function createNativeApp({
   electronSession,
   userDataPath,
   backend,
+  // backendCmd 是 aic-backend 子命令通道（(args, stdinJSON) => Promise<payload>）：
+  // 设备凭证的派生与落盘在后端完成（core/creds），壳不直接调 /api/nc/ensure。
+  backendCmd,
   waitConnected,
   showLogin,
   loadWorkspace,
   onChanged = () => {},
   fetch: fetchImpl,
+  opaque,
   hostname = 'desktop',
 }) {
   const base = normalizeServer(server)
@@ -68,6 +72,8 @@ function createNativeApp({
     syncCookies: cookies.sync,
     clearCookies: cookies.clear,
     device,
+    backend: backendCmd,
+    opaque,
     onChanged: value => {
       onChanged(value)
       if (!value.signedIn) {
@@ -153,7 +159,13 @@ function createNativeApp({
     }
     try {
       return await activate()
-    } catch (_) {
+    } catch (error) {
+      // 不能把 ensure 的失败吞成一句「未连接」——必须留下真实原因。
+      // 2026-12-10：ensure 子命令的 stdout 被配置告警污染 → JSON.parse 失败 →
+      // 凭证写不进 config.yaml，后端一直 key is empty，界面却只显示「断连重连」。
+      lastError = error?.message || String(error)
+      lastErrorCode = error?.code || ''
+      console.error('activate failed:', error)
       return state()
     }
   }
@@ -286,10 +298,6 @@ function createNativeApp({
     // 设备状态由主进程告知（它才有 state.json 的读法）。
     setDeviceState: value => {
       deviceState = value ? { ...value } : null
-    },
-    // 私有 stdio RPC：子进程只取一次设备凭证（desktop-host 接入点声明为 cli）。
-    hostRPC: {
-      bootstrap: () => auth.hostBootstrap({ clientType: 'cli' }),
     },
     get booted() { return booted },
   }

@@ -67,7 +67,7 @@ xcrun swiftc -typecheck -Xfrontend -disable-sandbox -sdk "$SDK" \
 | 用途 | 接口 | 说明 |
 |---|---|---|
 | 协议地址 | `GET /vb/api/config` | 读 `values.vb["auth.legal.terms_url"]`（用户协议）与 `values.vb["auth.legal.privacy_url"]`（隐私政策）；哪个配了就显示哪个 |
-| 登录 / 注册 | `POST /vb/api/auth/login`、`/login/code`、`/register` | 令牌只从 HttpOnly Cookie 取；壳存进 Keychain（不进 UserDefaults、不写日志） |
+| 密码登录 / 注册 | `POST /vb/api/auth/password/login/begin|finish`、`/password/register/begin|finish` | 密码只进入 App Bundle 内的 OPAQUE WASM；原生 URLSession 只发送协议消息，令牌只从 HttpOnly Cookie 取并存进 Keychain |
 | 刷新 | `POST /vb/api/auth/refresh` | 带 refresh cookie；原生管理器 singleflight，刷新后向 WebView 重新下发 cookie |
 | 注销账号 | `DELETE /vb/api/auth/account` | Bearer 令牌；邮件或短信服务启用时须带 `code_type/code`；成功后清本机 Keychain 凭据 |
 | 登出 | `POST /vb/api/auth/logout` | 仅吊销会话 |

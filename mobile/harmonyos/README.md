@@ -5,6 +5,8 @@ ivec ai 的 HarmonyOS 原生壳。工作区复用平台 Web，原生层负责首
 > 状态（2026-12-04）：P0 工程与功能已落地。使用 DevEco Studio 26.0.0、HarmonyOS SDK 26.0.0.105 完成 Debug 与 Release 两种模式的 `assembleHap` 构建，均生成未签名 HAP。**尚未做模拟器 / 真机流程验收，也尚未生成上架用 signed.app。** ArkTS 编译零错误，仍有系统 API 异常处理与 `getContext` 弃用静态检查警告。
 > 三端统一设计与验收矩阵见 [docs/development/mobile.md](../../docs/development/mobile.md)。
 
+密码登录与注册使用安装包 `rawfile/opaque` 内的 OPAQUE WASM。ArkWeb 只做本地密码学计算，原生网络层调用 `/vb/api/auth/password/login/begin|finish` 与 `/password/register/begin|finish`，不向服务器发送明文密码，也不下载 WASM 或桥接代码。
+
 | 项 | 值 |
 | --- | --- |
 | 应用名 | `ivec ai` |

@@ -21,7 +21,6 @@ import { fileURLToPath } from "node:url";
 const require = createRequire(import.meta.url);
 const asar = require("@electron/asar");
 const { assertBrowserBundle, manifest } = await import("./sync-browser.mjs");
-const { assertAgentBrowserBundle } = await import("./sync-agent-browser.mjs");
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const distDir = path.resolve(desktopDir, "..", "dist");
@@ -96,16 +95,19 @@ if ([...entries].some(x=>x.startsWith("/vendor/browser/"))) missing.push("Chrome
 // ---- 原生登录与设置页（app://aic → desktop/settings-ui）随包 ----
 if (!entries.has("/settings-ui/login.html")) missing.push("原生登录页缺失: /settings-ui/login.html");
 if (!entries.has("/settings-ui/settings.html")) missing.push("设置页缺失: /settings-ui/settings.html");
+for (const name of ["opaque.cjs", "opaque/opaque-bridge.html", "opaque/opaque-bridge.js", "opaque/wasm_exec.js", "opaque/opaque.wasm"]) {
+  if (!entries.has("/" + name)) missing.push("本地 OPAQUE 运行时缺失: /" + name);
+}
 
-// ---- resources/backend 后端二进制（原生 exec/fs 与 MCP manager） ----
+// ---- Go 二进制（resources/cli/aic）：桌面后端与 CLI 同一份 ----
 const resDir = path.dirname(asarPath); // mac: Contents/Resources；win/linux: resources
 if (!fs.existsSync(path.join(resDir, "client-bridge", "l10n.json"))) missing.push("resources/client-bridge/l10n.json");
-const backendCandidates = [
-  path.join(resDir, "backend", "aic-backend"),
-  path.join(resDir, "backend", "aic-backend.exe"),
+const cliCandidates = [
+  path.join(resDir, "cli", "aic"),
+  path.join(resDir, "cli", "aic.exe"),
 ];
-if (!backendCandidates.some((p) => fs.existsSync(p))) {
-  missing.push("resources/backend/aic-backend(.exe)");
+if (!cliCandidates.some((p) => fs.existsSync(p))) {
+  missing.push("resources/cli/aic(.exe)");
 }
 // Chrome is a required independent runtime, outside asar. Validate the target
 // and its resources, rather than allowing a system Chrome fallback to hide a
@@ -115,7 +117,6 @@ try {
   if (targets.length !== 1 || !manifest.assets[targets[0]]) throw new Error("expected exactly one supported browser target");
   const [platform, arch] = targets[0].split("-");
   assertBrowserBundle(root, platform, arch);
-  assertAgentBrowserBundle(path.join(resDir, "agent-browser"), platform, arch);
   const cua = JSON.parse(fs.readFileSync(path.join(desktopDir, "cua.json")));
   for (const name of [...cua.assets[platform].keep, "LICENSE", "THIRD_PARTY_NOTICES.md"])
     if (!fs.existsSync(path.join(resDir, "cua", platform, name))) throw new Error(`CuaDriver resource missing: ${name}`);

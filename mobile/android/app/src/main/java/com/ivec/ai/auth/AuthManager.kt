@@ -20,7 +20,8 @@ class AuthException(message: String, val status: Int = 0) : Exception(message)
  */
 class AuthManager(
     private var server: String,
-    private val store: CredentialStore
+    private val store: CredentialStore,
+    private val opaque: OpaqueClient
 ) {
     /** 登录态变化回调（桥发 auth.changed）。 */
     var onStateChanged: ((AuthState) -> Unit)? = null
@@ -56,15 +57,40 @@ class AuthManager(
     }
 
     suspend fun login(username: String, password: String) {
-        authenticate("/vb/api/auth/login", JSONObject().put("username", username).put("password", password))
+        val first = opaque.call("loginInit", listOf(password))
+        val begin = beginOPAQUE(
+            "/vb/api/auth/password/login/begin",
+            JSONObject().put("username", username).put("message", first.message)
+        )
+        val final = opaque.call("loginFinish", listOf(first.id, begin.message))
+        val result = request(
+            "/vb/api/auth/password/login/finish", "POST",
+            JSONObject().put("ceremony_id", begin.ceremonyID).put("message", final.message),
+            emptyMap()
+        )
+        acceptAuthentication(result)
     }
 
     suspend fun loginCode(type: String, target: String, code: String) {
         authenticate("/vb/api/auth/login/code", JSONObject().put("type", type).put("target", target).put("code", code))
     }
 
-    suspend fun register(body: JSONObject) {
-        authenticate("/vb/api/auth/register", body)
+    suspend fun register(input: JSONObject) {
+        val password = input.getString("password")
+        val first = opaque.call("registrationInit", listOf(password))
+        val body = JSONObject()
+        for (key in input.keys()) {
+            if (key != "password") body.put(key, input.get(key))
+        }
+        body.put("message", first.message)
+        val begin = beginOPAQUE("/vb/api/auth/password/register/begin", body)
+        val final = opaque.call("registrationFinalize", listOf(first.id, begin.message))
+        val result = request(
+            "/vb/api/auth/password/register/finish", "POST",
+            JSONObject().put("ceremony_id", begin.ceremonyID).put("message", final.message),
+            emptyMap()
+        )
+        acceptAuthentication(result)
     }
 
     /** 统一刷新：并发调用共享同一次请求（互斥 + 过期判断）。 */
@@ -131,9 +157,25 @@ class AuthManager(
 
     // MARK: - 内部
 
+    private data class OpaqueBegin(val ceremonyID: String, val message: String)
+
+    private suspend fun beginOPAQUE(path: String, body: JSONObject): OpaqueBegin {
+        applyClientParams(body)
+        val result = request(path, "POST", body, emptyMap())
+        val payload = JSONObject(result.body)
+        val ceremonyID = payload.optString("ceremony_id")
+        val message = payload.optString("message")
+        if (ceremonyID.isEmpty() || message.isEmpty()) throw AuthException("服务返回了无法识别的 OPAQUE 响应")
+        return OpaqueBegin(ceremonyID, message)
+    }
+
     private suspend fun authenticate(path: String, body: JSONObject) {
         applyClientParams(body)
         val result = request(path, "POST", body, emptyMap())
+        acceptAuthentication(result)
+    }
+
+    private fun acceptAuthentication(result: HttpResult) {
         val next = credentialsFrom(result)
         val archive = store.load(host()) ?: CredentialStore.Archive("", emptyMap())
         val accounts = archive.accounts.toMutableMap()

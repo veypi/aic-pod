@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>OPAQUE native bridge</title>
+  </head>
+  <body>
+    <script src="./wasm_exec.js"></script>
+    <script src="./opaque-bridge.js"></script>
+    <script>
+      // Native shells pass their bundled WASM bytes once after loading this page.
+      // No executable code or WASM is downloaded from the platform.
+      globalThis.vbaseOpaquePrepare = base64 => {
+        const binary = atob(base64);
+        const bytes = new Uint8Array(binary.length);
+        for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+        globalThis.installOpaqueBridge(globalThis, async () => {
+          const go = new globalThis.Go();
+          const result = await WebAssembly.instantiate(bytes, go.importObject);
+          void go.run(result.instance);
+          return globalThis.vbaseOpaque;
+        });
+        return true;
+      };
+    </script>
+  </body>
+</html>

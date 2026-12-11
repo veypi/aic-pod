@@ -189,13 +189,15 @@ final class AuthManager: ObservableObject {
     /// 不依赖有人调 accessToken()（否则 App 静置 15 分钟后网页会判未登录）。
     private var refreshTimer: Task<Void, Never>?
     private let transport: AuthTransport
+    private var opaque: OpaqueAuthenticating?
     /// Apple 首次登录尚未绑定时，由下一次密码/验证码登录或注册消费。
     private var pendingTempToken: String?
     private var appleSignInClient: AppleSignInClient?
 
-    init(server: URL, transport: AuthTransport = .live()) {
+    init(server: URL, transport: AuthTransport = .live(), opaque: OpaqueAuthenticating? = nil) {
         self.server = server
         self.transport = transport
+        self.opaque = opaque
     }
 
     var isSignedIn: Bool { state.signedIn }
@@ -233,9 +235,19 @@ final class AuthManager: ObservableObject {
     // MARK: - 登录
 
     func login(username: String, password: String) async throws {
-        var body = ["username": username, "password": password]
+        let first = try await callOpaque("loginInit", [password])
+        var body = ["username": username, "message": first.message]
         if let pendingTempToken { body["temp_token"] = pendingTempToken }
-        try await authenticate(path: "/vb/api/auth/login", body: body)
+        let begin = try await beginOPAQUE(path: "/vb/api/auth/password/login/begin", body: body)
+        let final = try await callOpaque("loginFinish", [first.id, begin.message])
+        let response = try await transport.request(
+            server: server,
+            path: "/vb/api/auth/password/login/finish",
+            method: "POST",
+            body: ["ceremony_id": begin.ceremonyID, "message": final.message],
+            headers: [:]
+        )
+        try acceptAuthentication(response)
     }
 
     func loginCode(type: String, target: String, code: String) async throws {
@@ -244,10 +256,23 @@ final class AuthManager: ObservableObject {
         try await authenticate(path: "/vb/api/auth/login/code", body: body)
     }
 
-    func register(_ body: [String: String]) async throws {
-        var body = body
+    func register(_ input: [String: String]) async throws {
+        guard let password = input["password"] else { throw AuthError.badResponse }
+        let first = try await callOpaque("registrationInit", [password])
+        var body = input
+        body.removeValue(forKey: "password")
+        body["message"] = first.message
         if let pendingTempToken { body["temp_token"] = pendingTempToken }
-        try await authenticate(path: "/vb/api/auth/register", body: body)
+        let begin = try await beginOPAQUE(path: "/vb/api/auth/password/register/begin", body: body)
+        let final = try await callOpaque("registrationFinalize", [first.id, begin.message])
+        let response = try await transport.request(
+            server: server,
+            path: "/vb/api/auth/password/register/finish",
+            method: "POST",
+            body: ["ceremony_id": begin.ceremonyID, "message": final.message],
+            headers: [:]
+        )
+        try acceptAuthentication(response)
     }
 
     /// 原生 Sign in with Apple。返回值表示 Apple 身份已验证，但还需要登录或注册来绑定。
@@ -460,6 +485,35 @@ final class AuthManager: ObservableObject {
     }
 
     // MARK: - 内部
+
+    private struct OpaqueBegin {
+        var ceremonyID: String
+        var message: String
+    }
+
+    private func callOpaque(_ method: String, _ args: [String]) async throws -> OpaqueMessage {
+        if opaque == nil { opaque = OpaqueClient() }
+        do {
+            return try await opaque!.call(method, args: args)
+        } catch let error as OpaqueError {
+            throw AuthError.server(code: error.code, status: error.status, message: error.message)
+        }
+    }
+
+    private func beginOPAQUE(path: String, body: [String: String]) async throws -> OpaqueBegin {
+        let response = try await transport.request(
+            server: server, path: path, method: "POST",
+            body: body.merging(InstallIdentity.clientParams) { _, new in new },
+            headers: [:]
+        )
+        guard let payload = try? JSONSerialization.jsonObject(with: response.data) as? [String: Any],
+              let ceremonyID = payload["ceremony_id"] as? String,
+              let message = payload["message"] as? String,
+              !ceremonyID.isEmpty, !message.isEmpty else {
+            throw AuthError.badResponse
+        }
+        return OpaqueBegin(ceremonyID: ceremonyID, message: message)
+    }
 
     private func authenticate(path: String, body: [String: String]) async throws {
         AicLog.debug("login: POST \(path) server=\(server.absoluteString)")

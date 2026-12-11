@@ -1,11 +1,11 @@
 # 交互层与执行层（客户端分层设计）
 
-状态：2026-12-06 设计稿，**尚未实现**。已定结论见各节；未定点集中在文末「待确认」。
+状态：2026-12-06 设计稿 → 2026-12-10 **已实施**（凭据统一 `core/creds`、四层目录搬迁、生命周期命令、CLI 交互层 REPL、桌面打包带 `aic` 入 PATH；实施计划见 [../development/interaction-exec-plan.md](../development/interaction-exec-plan.md)）。
 现行架构见 [overview.md](overview.md)；设备执行与工具服务契约见 [../reference/hosts-tools.md](../reference/hosts-tools.md)。
 
 ## 1. 问题与目标
 
-### 1.1 现状的四个耦合点
+### 1.1 改造前的四个耦合点
 
 | 耦合点 | 事实 |
 | --- | --- |
@@ -27,22 +27,18 @@
 ```text
 aic-pod/
   core/                 共享内核（无角色偏见）
-    config/             一份配置 ~/.aic/config.yaml                （现 cfg/）
-    creds/              凭据：会话凭据 + 设备凭据，统一落盘
-    protocol/           线上契约                                   （现 protocol/）
-    platform/           平台 HTTP/WS 客户端                        （现 libs/execution/platform_http.go 提炼）
+    cfg/                一份配置 ~/.aic/config.yaml + Version
+    creds/              设备凭据的派生（Ensure）与落盘（config.yaml 的 key）
+    protocol/           线上契约（tool / fs / hosts_nats / hosts_rtc / sign / subject / RTC 票据）
   exec/                 执行层（可选）：设备执行面
-    host/ runtime/ execution/ fsx/ hostfs/ mcpx/ vtools/ rtc/ indexer/ gitx/ sshx/ imageutil/ walkrules/
-    sandbox/            vbox / vsh 集成
-  interact/             交互层内核
-    session/            会话客户端：创建/续聊/流式（不含本地执行与命令转发）
-    term/               终端 REPL 渲染
-    bridge/             桌面壳 / 移动端桥契约                       （现 client-bridge/）
-  cmd/
-    aic/                CLI 入口 = 交互层 + 生命周期命令 + 设置面   （现 cli/）
-    aic-backend/        桌面壳拉起的执行层后端                      （现 desktop-host）
-  desktop/              Electron 壳（GUI 交互层）
+    pod/                host 会话装配与 wake（原根包 init.go / wake.go）
+    host/               总装配、身份、权限快照、命令注册、调度
+    execution/ fsx/ hostfs/ mcpx/ vtools/ rtc/ indexer/ gitx/ sshx/ imageutil/ walkrules/
+  interact/             交互层内核：会话客户端 + SSE + 终端 REPL（不含本地执行与命令转发）
+  cmd/aic/              唯一 Go 二进制：交互层入口 + 生命周期命令 + 设置面
+  desktop/              Electron 壳（GUI 交互层），spawn `aic start -foreground`
   mobile/               移动端（交互层；附属设备）
+  client-bridge/        壳与移动端的共享文案（l10n.json）
 ```
 
 **依赖方向（硬约束）**：`interact → core ← exec`，**interact 与 exec 互不依赖**，只共享 `core`。
@@ -58,7 +54,7 @@ aic-pod/
 
 - 设备凭证来源两种：从登录会话 `POST /api/nc/ensure` 派生，或设备页手工创建的静态凭证（`aic bind`）。
 - **CLI 不需要登录流程**：`aic login` / `logout` 不在设计内；`aic agent` 的前置条件是设备已 `bind`。
-- `core/creds` 在 CLI 侧只需暴露设备凭据；会话凭据只服务桌面 / 移动端（桌面端现有的 `~/.aic/desktop` 登录档案归入 `core/creds`，`safeStorage` 降级为其加密后端之一）。
+- `core/creds` 只负责设备凭据的派生与落盘；会话凭据（登录态）只服务桌面 / 移动端，仍由壳的 `safeStorage` 保管（`~/.aic/desktop`），CLI 不读取。
 
 ### 3.1 平台侧依赖（设备凭证的 AI 能力面）
 
@@ -67,20 +63,21 @@ aic-pod/
 ## 4. 桌面版与 CLI 的关系：同一个安装
 
 - **装桌面版即带 `aic`**：桌面壳（GUI 交互层）与 `aic`（终端交互层 + 生命周期命令）是同一个安装的两种前端，**控制同一个执行层、同一份配置与凭据**。
-- 打包要求（现状不满足，需新增）：桌面安装包要把 `aic` **加入 PATH**（当前桌面只带 `resources/backend/aic-backend`，**不装 CLI 软链、不写 PATH**）；壳内后端与 `aic` 必须**同构建同版本**，更新时一起更新。实现要点：macOS 在 `/usr/local/bin/aic` 建软链指向 app 内二进制；Windows 安装目录写入用户 PATH；Linux AppImage 提供 `aic` 包装（软链或随包脚本）。
+- **打包要求（已实施）**：桌面安装包把 `aic` 与 `cua-driver` 软链进统一安装 bin 目录 `~/.aic/bin` 并加入用户 PATH（macOS `~/.zprofile`、Linux `~/.profile`、Windows 用户 Path；只在打包好的 app 里执行，dev 不装）；壳内后端与 `aic` 是**同一个二进制、同构建同版本**，更新时一起更新。实现见 `desktop/cli-install.cjs`。
 - **互斥规则（修正）**：真正互斥的是**同一个执行层的多个实例** —— 桌面壳 spawn 的后端 / 托管服务（systemd、launchd）/ 前台 `-foreground` 三者同时只能一个。交互层之间（GUI 与终端 REPL）**可并存**，REPL 不起 pod、不写 `state.json`、不占 NATS 设备槽位。
 
 ## 5. 命令面
 
 ```text
-aic                       # 过渡期 = start；未来 = Agent REPL（仅交互式 TTY）
-aic start   [exec] [-foreground]
-aic stop    [exec]
-aic restart [exec] [-foreground]
+aic                       # 交互式 TTY = Agent REPL；非交互（管道/服务管理器/CI）= start
+aic start [-foreground]
+aic stop
+aic restart [-foreground]
 aic status
-aic agent                 # 预留：显式进入 Agent REPL（设备凭据 + AI 能力面）
+aic agent                 # 显式进入 Agent REPL（设备凭据 + AI 能力面）
 aic gui                   # 拉起/聚焦桌面窗口（GUI 交互层；与终端 REPL 可并存）
-aic config get|set · bind · unbind · version · desktop-host · wake    # 不变
+aic ensure                # 从登录会话派生设备凭据并写回 config.yaml（stdin JSON，凭证不回显）
+aic config get|set · bind · unbind · version · wake
 aic upgrade               # 规划：调 install.sh，不在 Go 里重写下载/校验/回滚
 ```
 
@@ -90,10 +87,12 @@ aic upgrade               # 规划：调 install.sh，不在 Go 里重写下载/
 | 执行层 · 无托管 | **报错**：前台运行用 `-foreground`，或用 install.sh `AIC_SERVICE=1` / launchd 托管 | 前台运行（Docker 走这条） | 按 `state.json` 的 pid 发 SIGTERM（先校验进程名） | 报错，提示加 `-foreground` |
 
 - **桌面窗口**：`aic gui` 拉起/聚焦；退出由用户在应用内完成（Cmd+Q / 托盘退出）。它是同一安装的 GUI 前端，不是另一个客户端，`start/stop/restart/status` 不管它。
-- **bare `aic` 演进**：今天 = `start`（永不前台阻塞）；未来 = Agent REPL，**仅当 stdin 是交互式 TTY**；非交互（管道 / 被服务管理器拉起 / CI）直接报错并提示显式命令。**所有自动化路径一律写显式命令**：
-  - systemd unit / launchd plist：`<bin> start exec -foreground`
-  - Dockerfile：`ENTRYPOINT ["aic", "start", "exec", "-foreground"]`
+- **bare `aic`（已实施）**：stdin 是交互式 TTY → Agent REPL；非交互（管道 / 被服务管理器拉起 / CI）→ `start`（非前台）。**所有自动化路径一律写显式命令**：
+  - systemd unit / launchd plist：`<bin> start -foreground`
+  - Dockerfile：`ENTRYPOINT ["aic", "start", "-foreground"]`
+  - 桌面壳：`spawn(aic, ["start", "-foreground"], { env: { AIC_DEVICE_TYPE: "desktop" } })`
   - install.sh 升级时把老 unit 里裸的 `ExecStart=<bin>` 改写成显式形式（只改这一行，其余自定义项保留）。
+- **桌面壳不再有私有 stdio RPC**：`desktop-host` 子命令与 `host-rpc.cjs` 已删除。凭证由 `aic ensure` 写进 `config.yaml`，子进程自己读——不存在第二条凭证通路。
 - 无托管的 CLI **不做后台化**（不引入 daemonize / pid 文件）。
 - 已有执行层实例在跑时 `start` 拒绝并提示（校验 pid 存活 + 进程名；stale 的 `state.json` 不算）。
 - `status` 输出纯文本 `key: value`，不打印 key：version / installed / running（pid + 形态）/ managed（systemd、launchd、unmanaged）/ connected（`state.json`）/ last_error / host / work_dir / bound（只显示 host_id）。它属于生命周期命令面，与交互层正交 —— REPL 内不展示执行层状态。
@@ -102,10 +101,10 @@ aic upgrade               # 规划：调 install.sh，不在 Go 里重写下载/
 
 | 阶段 | 内容 | 风险 |
 | --- | --- | --- |
-| 1 凭据统一 | 抽 `core/creds`：设备凭据（CLI 必需）+ 会话凭据（桌面/移动端）统一落盘；桌面登录档案迁入 | 桌面与移动端各自发版节奏；已有登录态的机器要有明确报错（测试版不做迁移） |
-| 2 交互层 | 新增 `interact/`（会话客户端 + 终端 REPL）；`aic` 变交互层入口；生命周期命令落地 | bare `aic` 语义变化 → 必须先让所有自动化路径写显式 `start exec -foreground` |
-| 3 搬目录 | `libs/* → exec/*`、`cfg + protocol → core/*`、`cli → cmd/aic`、`init.go` 装配移入 `exec` | 撞 CI 包路径、`electron-builder` 的 `files` 列表、Makefile（包名与步骤耦合）；必须同批改 |
-| 4 桌面解耦与打包 | 壳只依赖 `interact` + `core`，不再 spawn 执行层的 `config/bind` 子命令；安装包把 `aic` 放进 PATH，壳内后端与 `aic` 同构建 | 桥契约（client-bridge）不能破 |
+| 1 凭据统一 | 抽 `core/creds`：设备凭据唯一落盘 `config.yaml` | **已实施**：壳改调 `aic ensure`，不再自己存设备凭证；会话凭据仍由壳的 safeStorage 保管 |
+| 2 交互层 | 新增 `interact/`（会话客户端 + 终端 REPL）；`aic` 变交互层入口；生命周期命令落地 | **已实施** |
+| 3 搬目录 | `libs/* → exec/*`、`cfg + protocol → core/*`、`cli → cmd/aic`、`init.go` 装配移入 `exec` | **已实施**（CI 包路径 / Makefile / 文档同批改） |
+| 4 桌面解耦与打包 | 壳不再经私有 RPC 给子进程下发凭证；安装包把 `aic` 放进 PATH，壳内后端与 `aic` 同构建 | **已实施**：壳统一 spawn `aic start -foreground`；PATH 安装见 `desktop/cli-install.cjs` |
 
 顺序约束：**平台侧设备凭证 AI 能力面**（§3.1）是 CLI 交互层的前置；阶段 1、3、4 与它无依赖，可先行。
 

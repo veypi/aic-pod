@@ -41,7 +41,9 @@ Browser 由技能包内的服务驱动真实 Chrome，统一实际版本的 UA�
 ```bash
 # 1) 在 https://ivec.ai 的设备页获取绑定凭证（KEY，仅展示一次）
 # 2) 从 Releases 下载对应平台的客户端（desktop 安装包，或 CLI 单二进制）
-aic -key "<你的 KEY>"      # CLI：连接平台并开始接受任务
+echo "<你的 KEY>" | aic bind   # 绑定凭证（写入 ~/.aic/config.yaml）
+aic start -foreground         # 前台启动执行层：连接平台并开始接受任务
+# 另开一个终端：交互式 TTY 下 bare `aic` 进入 Agent REPL
 ```
 
 ```bash
@@ -121,12 +123,25 @@ desktop 设置窗经 Electron IPC spawn 同一套子命令；保存后重启后�
 ### 用法
 
 ```bash
-aic                                  # 连接运行（config.yaml 里 key 非空则自动连接平台）
+aic                                  # 交互式终端 = Agent REPL；非交互 = start（非前台）
+aic agent [-agent <id>]              # 终端 Agent（REPL；设备凭证 + /api/ai + SSE 流式）
+aic start [-foreground]       # 启动执行层（有托管走 systemd/launchd；无托管需 -foreground）
+aic stop                       # 停止执行层（托管走服务管理器，否则按 state.json 的 pid 发 SIGTERM）
+aic restart [-foreground]     # 重启执行层
+aic status                           # 执行层状态（版本/托管/连接/工作目录，不打印凭证）
+aic gui                              # 拉起/聚焦桌面窗口（ivec）
+aic ensure                           # 从登录会话派生设备凭证（stdin JSON；写入 config.yaml，不回显）
 aic config get | config set          # 读写本机设置（JSON 走 stdin/stdout）
 aic bind | unbind                    # 绑定/解绑平台凭证（凭证走 stdin）
+aic version                          # 客户端版本
 aic -key "<key>"                     # 临时参数覆盖
 # 查看全部参数：aic -h
 ```
+
+**bare `aic` 不再前台阻塞**。托管单元（systemd unit / launchd plist）与 Docker 必须用显式
+`aic start -foreground`（服务主进程必须是前台进程）；install.sh 升级时会把老 unit 里裸的
+`ExecStart=<bin>` 自动改写成显式形式。已有执行层实例在跑时 `start` 会拒绝（校验 pid 存活与可执行名），
+`stop` 绝不对身份未核实的 pid 发信号。
 
 临时参数（-host / -key / -work_dir / -exec_timeout / -home_path，或对应环境变量）只影响本次运行；
 **永久生效请直接编辑 `UserConfigDir/aic/config.yaml`**（或 `aic config set` / desktop 设置窗，
@@ -134,9 +149,8 @@ aic -key "<key>"                     # 临时参数覆盖
 
 ### 后台运行 (macOS/Linux)
 
-```bash
-nohup aic > aic.log 2>&1 &
-```
+推荐用 install.sh 托管（Linux `AIC_SERVICE=1` → systemd；macOS → launchd LaunchAgent）。
+手动后台：`nohup aic start -foreground > aic.log 2>&1 &`（CLI 自身不提供 daemonize）。
 
 ## Docker
 

@@ -48,7 +48,9 @@ Client Hints, automation markers and window size, reusing a dedicated profile; d
 ```bash
 # 1) Get a binding credential (KEY, shown once) from https://ivec.ai
 # 2) Download the client for your platform from Releases (desktop app or CLI binary)
-aic -key "<your-key>"      # CLI: connect and start taking tasks
+echo "<your-key>" | aic bind   # bind the credential (written to ~/.aic/config.yaml)
+aic start -foreground          # run the execution layer in the foreground: connect and take tasks
+# in another terminal: bare `aic` on an interactive TTY enters the Agent REPL
 ```
 
 ```bash
@@ -136,12 +138,26 @@ Download the binary for your platform from [Releases](https://github.com/veypi/a
 ### Usage
 
 ```bash
-aic                                  # connect and run (auto-connects when config.yaml has a key)
+aic                                  # interactive TTY = Agent REPL; non-interactive = start (not foreground)
+aic agent [-agent <id>]              # terminal Agent (REPL; device credential + /api/ai + SSE streaming)
+aic start [-foreground]              # start the execution layer (systemd/launchd when managed; else needs -foreground)
+aic stop                             # stop the execution layer (service manager, or SIGTERM to the state.json pid)
+aic restart [-foreground]            # restart the execution layer
+aic status                           # execution-layer status (version/managed/connection/work dir; never prints the credential)
+aic gui                              # open/focus the desktop window (ivec)
+aic ensure                           # derive the device credential from a login session (stdin JSON; never echoes it)
 aic config get | config set          # read/write local settings (JSON over stdin/stdout)
 aic bind | unbind                    # bind/unbind platform credentials (credentials over stdin)
+aic version                          # client version
 aic -key "<key>"                     # temporary override
 # all flags: aic -h
 ```
+
+**Bare `aic` no longer blocks in the foreground.** Managed units (systemd unit / launchd plist)
+and Docker must use the explicit `aic start -foreground` (the service main process must stay in
+the foreground); install.sh rewrites a bare `ExecStart=<bin>` in an old unit into that explicit
+form on upgrade. `start` refuses when an execution-layer instance is already alive (pid liveness
+plus executable-name check), and `stop` never signals a pid whose identity is unverified.
 
 Temporary flags (`-host` / `-key` / `-work_dir` / `-exec_timeout` / `-home_path`, or the matching
 environment variables) affect only that run; **to make something permanent edit
@@ -150,9 +166,9 @@ restart the backend afterwards).
 
 ### Running in the background (macOS/Linux)
 
-```bash
-nohup aic > aic.log 2>&1 &
-```
+Recommended: let install.sh manage it (Linux `AIC_SERVICE=1` → systemd; macOS → launchd
+LaunchAgent). Manual backgrounding: `nohup aic start -foreground > aic.log 2>&1 &` (the CLI
+itself does not daemonize).
 
 ## Docker
 
@@ -221,7 +237,7 @@ cua                                # tool directory
 
 ## Build
 
-A plain `go build ./cli` / `go run ./cli` includes native execution, the file service and
+A plain `go build ./cmd/aic` / `go run ./cmd/aic` includes native execution, the file service and
 service registration (MCP). The Pod embeds only the content of the official preinstalled
 packages (browser/cua), versioning them onto the device at startup and laying down the
 prebuilt `bin/<name>` programs shipped with the release; other skill packages keep their
@@ -251,7 +267,7 @@ to start the official driver. On an offline or restricted network use
 
 **Release flow**: pushing a `v*` tag triggers CI (`.github/workflows/build.yml`), which builds
 the desktop and CLI for every platform and creates a GitHub Release. The version number lives
-in `cfg/config.go` only (with a `v` prefix); `desktop/package.json` is synced automatically by
+in `core/cfg/config.go` only (with a `v` prefix); `desktop/package.json` is synced automatically by
 `make desktop-version` from `git describe`.
 
 Requirements: Node 22+ (Electron/electron-builder), Go (backend binary via `make backend-bin`),

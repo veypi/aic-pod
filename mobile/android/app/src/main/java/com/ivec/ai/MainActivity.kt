@@ -15,6 +15,7 @@ import android.widget.TextView
 import androidx.webkit.WebViewCompat
 import com.ivec.ai.auth.AuthManager
 import com.ivec.ai.auth.CredentialStore
+import com.ivec.ai.auth.OpaqueClient
 import com.ivec.ai.bridge.AicHostBridge
 import com.ivec.ai.util.L10n
 import kotlinx.coroutines.CoroutineScope
@@ -34,6 +35,7 @@ class MainActivity : android.app.Activity() {
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     private lateinit var auth: AuthManager
+    private lateinit var opaque: OpaqueClient
     private lateinit var bridge: AicHostBridge
 
     private var webView: WebView? = null
@@ -60,7 +62,8 @@ class MainActivity : android.app.Activity() {
         server = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_SERVER, DEFAULT_SERVER) ?: DEFAULT_SERVER
         serverInput.setText(server)
 
-        auth = AuthManager(server, CredentialStore(this))
+        opaque = OpaqueClient(this)
+        auth = AuthManager(server, CredentialStore(this), opaque)
         auth.onStateChanged = { state ->
             runOnUiThread { onStateChanged(state.signedIn) }
         }
@@ -80,6 +83,7 @@ class MainActivity : android.app.Activity() {
 
     override fun onDestroy() {
         scope.coroutineContext.cancel()
+        if (::opaque.isInitialized) opaque.destroy()
         webView?.destroy()
         super.onDestroy()
     }

@@ -52,13 +52,27 @@ test('进程不存活 → running/connected 恒 false（state 再新也不算）
   assert.equal(s.retrying, false)
 })
 
-test('ensure 出的设备档案没有静态 key 也按真实进程状态展示', () => {
+test('设备档案不再带凭证，凭证由 config.yaml 提供（原生模式回归）', () => {
+  // 2026-12-10：壳不再自己存 credential（设备凭证唯一落盘 config.yaml），
+  // 档案只剩 host_id。运行状态判定必须看 config.yaml 里的凭证，否则 running
+  // 恒 false → 巡检判定设备断连 → 启动 10s 后自己切到重连界面。
+  const hostID = 'a'.repeat(32) + '0001'
+  const credential = hostID + '.h.p.s.secret'
   const s = composeLocalStatus({
-    alive: true, key: '', profile: { host_id: 'a'.repeat(32) + '0001', credential: 'a'.repeat(32) + '0001.h.p.s.secret' },
+    alive: true, key: credential, profile: { host_id: hostID },
     childPid: 7,
-    state: { pid: 7, connected: true, host_id: 'a'.repeat(32) + '0001' }, hostname: 'h',
+    state: { pid: 7, connected: true, host_id: hostID }, hostname: 'h',
   })
   assert.equal(s.running, true)
   assert.equal(s.connected, true)
-  assert.equal(s.host_id, 'a'.repeat(32) + '0001')
+  assert.equal(s.host_id, hostID)
+
+  // 凭证缺席（未绑定）→ 不算在跑，但真实连接状态照实透出。
+  const unbound = composeLocalStatus({
+    alive: true, key: '', profile: { host_id: hostID },
+    childPid: 7,
+    state: { pid: 7, connected: true, host_id: hostID }, hostname: 'h',
+  })
+  assert.equal(unbound.running, false)
+  assert.equal(unbound.connected, true)
 })

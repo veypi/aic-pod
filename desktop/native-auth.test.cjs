@@ -7,7 +7,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { createNativeAuth } = require('./native-auth.cjs')
 const { createAuthStore } = require('./auth-store.cjs')
-const { credentialsFromResponse, credentialsFromCookies, validateDeviceProfile } = require('./auth-cookies.cjs')
+const { credentialsFromResponse, credentialsFromCookies, validateHostProfile } = require('./auth-cookies.cjs')
 
 const UID_A = '0123456789abcdef0123456789abcdef'
 const UID_B = 'fedcba9876543210fedcba9876543210'
@@ -62,11 +62,59 @@ async function setup(fetchImpl, now = () => Date.now()) {
   await store.init()
   const synced = []
   const cleared = []
+  // backend mock：模拟 aic-backend ensure —— 生产里它调 /api/nc/ensure 并把凭证写回
+  // config.yaml。这里复用同一组 HTTP mock（请求体/ Bearer 断言不变），用 savedCredential
+  // 模拟 config.yaml 的落盘与出示，并复刻后端的归属校验（reused 但本地对不上 → 报错）。
+  let savedCredential = ''
+  const backend = async (args, input) => {
+    if (args.join(' ') !== 'ensure') throw new Error('unexpected backend call ' + args)
+    const body = JSON.parse(input)
+    const resp = await fetchImpl('http://localhost:4000/api/nc/ensure', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + body.access_token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        device_uuid: body.device_uuid,
+        client_id: body.client_id,
+        client_name: body.client_name,
+        client_type: body.client_type,
+        client_os: body.client_os,
+        credential: savedCredential,
+      }),
+    })
+    const payload = JSON.parse(await resp.text())
+    if (payload.reused) {
+      const localHost = savedCredential ? savedCredential.split('.')[0] : ''
+      if (localHost !== payload.host_id) throw new Error('服务端复用的设备凭证与本地配置不一致')
+    }
+    if (payload.credential) savedCredential = payload.credential
+    return { host_id: payload.host_id, reused: !!payload.reused }
+  }
+  const opaque = {
+    call: async (method, args) => {
+      if (method === 'loginInit') return { id: 'login-state', message: 'ke1' }
+      if (method === 'loginFinish') return { message: 'ke3' }
+      if (method === 'registrationInit') return { id: 'registration-state', message: 'request' }
+      if (method === 'registrationFinalize') return { message: 'record' }
+      throw new Error('unexpected OPAQUE call ' + method)
+    },
+  }
+  const fetch = async (url, options) => {
+    if (url.endsWith('/vb/api/auth/password/login/begin') || url.endsWith('/vb/api/auth/password/register/begin')) {
+      return response({ body: { ceremony_id: 'ceremony', message: 'server-message' }, cookies: false })
+    }
+    // 既有用例复用 loginResponse 生成 Cookie；真正的 begin/finish 协议断言在专门用例里。
+    if (url.endsWith('/vb/api/auth/password/login/finish') || url.endsWith('/vb/api/auth/password/register/finish')) {
+      return fetchImpl(url.includes('/password/login/') ? 'http://localhost:4000/vb/api/auth/login' : url, options)
+    }
+    return fetchImpl(url, options)
+  }
   const auth = createNativeAuth({
     server: 'http://localhost:4000',
     store,
-    fetch: fetchImpl,
+    fetch,
     now,
+    backend,
+    opaque,
     device: { uuid: async () => '3d0ca0f1-62de-4ed2-9a93-3bfa4970e734', name: 'test-desktop' },
     syncCookies: async value => { synced.push(value) },
     clearCookies: async value => { cleared.push(value) },
@@ -158,7 +206,8 @@ test('登录只从 Set-Cookie 取 token，ensure 使用原始 Bearer 并保存�
   assert.equal(Object.hasOwn(state, 'accessToken'), false)
   const profile = await auth.ensureDevice()
   assert.equal(profile.host_id, UID_A + '0007')
-  assert.equal(profile.credential, deviceCredential(UID_A + '0007'))
+  // 设备凭证不落壳（后端写 config.yaml）：返回值与档案都不含 credential。
+  assert.equal(profile.credential, undefined)
   const ensure = calls.find(call => call.url.endsWith('/api/nc/ensure'))
   assert.match(ensure.options.headers.Authorization, /^Bearer eyJ/)
   const ensureBody = JSON.parse(ensure.options.body)
@@ -169,8 +218,9 @@ test('登录只从 Set-Cookie 取 token，ensure 使用原始 Bearer 并保存�
   assert.equal(ensureBody.client_type, 'cli')
   assert.match(ensureBody.client_id, /:cli$/)
   assert.equal(synced.length, 1)
-  assert.deepEqual((await auth.hostBootstrap()).host_id, UID_A + '0007')
-  assert.equal(store.profile(UID_A).credential, deviceCredential(UID_A + '0007'))
+  assert.deepEqual((await auth.ensureDevice()).host_id, UID_A + '0007')
+  assert.equal(store.profile(UID_A).host_id, UID_A + '0007')
+  assert.equal(store.profile(UID_A).credential, undefined)
 })
 
 test('过期 access token 的并发读取共用一次原生刷新，Cookie 同步一次', async () => {
@@ -271,9 +321,10 @@ test('Cookie 解析与 Host 档案拒绝错误账户和短 Host ID', () => {
   const parsed = credentialsFromResponse(loginResponse(), { user: { id: UID_A } })
   assert.equal(parsed.user.id, UID_A)
   assert.equal(parsed.refreshCookie.path, '/vb/api/auth/refresh')
-  assert.throws(() => validateDeviceProfile({ host_id: '0001', uid: UID_A, credential: deviceCredential('0001') }, UID_A), /Host ID/)
-  assert.throws(() => validateDeviceProfile({ host_id: UID_B + '0001', uid: UID_B, credential: deviceCredential(UID_B + '0001') }, UID_A), /不一致/)
-  assert.throws(() => validateDeviceProfile({ host_id: UID_A + '0001', uid: UID_A, credential: 'half.credential' }, UID_A), /非法设备凭证/)
+  // 凭证形态校验在后端 core/creds；壳只校验 Host 归属（uid 前缀 + 形态）。
+  assert.throws(() => validateHostProfile('0001', UID_A), /Host ID/)
+  assert.throws(() => validateHostProfile(UID_B + '0001', UID_A), /Host ID/)
+  assert.throws(() => validateHostProfile(UID_A + '0000', UID_A), /Host ID/)
 })
 
 // ensure 出示本地凭证；服务端确认仍有效就 reused——不换代、不覆盖本地档案。
@@ -295,15 +346,16 @@ test('ensure 出示本地凭证，服务端 reused 时继续用本地那一张',
   })
   await auth.loginPassword({ username: 'alice', password: 'secret' })
   const first = await auth.ensureDevice()
-  assert.equal(first.credential, deviceCredential(UID_A + '0007'))
+  assert.equal(first.credential, undefined)
 
   const second = await auth.ensureDevice()
-  assert.equal(second.credential, first.credential)
+  assert.equal(second.credential, undefined)
+  assert.equal(second.host_id, first.host_id)
   assert.equal(second.host_id, UID_A + '0007')
   const ensureBodies = calls.filter(call => call.url.endsWith('/api/nc/ensure')).map(call => JSON.parse(call.options.body))
   assert.equal(ensureBodies[0].credential, '')
   assert.equal(ensureBodies[1].credential, deviceCredential(UID_A + '0007'))
-  assert.equal(store.profile(UID_A).credential, deviceCredential(UID_A + '0007'))
+  assert.equal(store.profile(UID_A).credential, undefined)
 })
 
 // reused 只能配本地档案：服务端说复用但 host 对不上时 fail closed，不拿旧档案冒充。

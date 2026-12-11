@@ -54,4 +54,5 @@ ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
   NO_SANDBOX=true \
   WORK_DIR=/workspace \
   EXEC_TIMEOUT=30m
-ENTRYPOINT ["aic"]
+# bare `aic` 已改为非前台的 start；容器主进程必须是前台进程 → 显式 start -foreground。
+ENTRYPOINT ["aic", "start", "-foreground"]

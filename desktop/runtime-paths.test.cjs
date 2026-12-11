@@ -4,7 +4,7 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
-const { chromeExecutableName, browserExecutable, agentBrowserBinaryName } = require('./runtime-paths.cjs')
+const { chromeExecutableName, browserExecutable } = require('./runtime-paths.cjs')
 
 test('chrome executable name is per-platform', () => {
   assert.equal(chromeExecutableName('darwin'),
@@ -20,11 +20,6 @@ test('browser executable lives under <root>/<platform>-<arch>', () => {
     path.join('/res/browser', 'linux-x64', 'chrome'))
   assert.equal(browserExecutable('/res/browser', 'win32', 'x64'),
     path.join('/res/browser', 'win32-x64', 'chrome.exe'))
-})
-
-test('agent-browser binary name is per-platform', () => {
-  assert.equal(agentBrowserBinaryName('win32'), 'agent-browser.exe')
-  assert.equal(agentBrowserBinaryName('linux'), 'agent-browser')
 })
 
 test('desktop injects the chrome executable path, not a bundle directory', () => {

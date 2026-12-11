@@ -18,13 +18,15 @@ FILE_TYPES = {
     ".md": "net.daringfireball.markdown",
     ".json": "text.json",
     ".html": "text.html",
+    ".js": "sourcecode.javascript",
+    ".wasm": "application/octet-stream",
     ".png": "image.png",
     ".ttf": "font.ttf",
     ".sh": "text.script.sh",
     ".py": "text.script.python",
 }
 RESOURCE_NAMES = {"Assets.xcassets", "PrivacyInfo.xcprivacy"}
-RESOURCE_EXTS = {".ttf", ".otf"}
+RESOURCE_EXTS = {".ttf", ".otf", ".html", ".js", ".wasm"}
 EXTERNAL_RESOURCES = [("l10n.json", "../../client-bridge/l10n.json")]
 
 

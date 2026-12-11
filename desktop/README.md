@@ -11,17 +11,17 @@ Electron Main (Node, main.js)
  ├─ 原生登录与设置（app://aic/login.html / settings.html）
  │    主进程统一持有 Web token，safeStorage 加密保存；Cookie 仅作 WebView 镜像，
  │    singleflight 刷新，按“服务器 + 账户”保存并复用完整 Host 连接档案
- ├─ spawn bin/aic-backend desktop-session（Go 二进制 = cli 编译产物）
- │    首次登录自动 POST /api/nc/ensure；Go 每次 NATS 连接/重连与 HTTP 请求
- │    经 stdin/stdout 私有 JSON RPC 向主进程取最新 access token；stdout 仅协议帧，
- │    日志只走 stderr/文件。无本地监听端口，token/secret 不进 argv/env/config.yaml
+ │    密码只在 desktop/opaque 随包 WASM 中参与 OPAQUE；主进程只发 begin/finish 协议消息
+ ├─ spawn `aic start -foreground`（唯一 Go 二进制 = resources/cli/aic，dev 为 desktop/bin/aic）
+ │    设备凭证由 `aic ensure` 派生并写入 ~/.aic/config.yaml，子进程自读，
+ │    壳不再下发凭证、也没有私有 stdio RPC 通道；无本地监听端口，
+ │    token/secret 不进 argv/env/config.yaml
  ├─ browser/cua/blender：普通技能包（browser/cua 预装并随包附带预编译程序，其余 `commands install <id>`；pod 按包内 manifest 拉起）
  │    包自带服务或启动器；MCP 工具与 schema 原样暴露
- ├─ resources/agent-browser：官方原生二进制（AIC_AGENT_BROWSER_PATH = 可执行文件）
  ├─ resources/browser：Chrome for Testing（AIC_BROWSER_PATH = 可执行文件）
  ├─ resources/cua：官方 CuaDriver（AIC_CUA_BUNDLE_DIR）
  ├─ BaseWindow 主窗口：平台页 WebContentsView
- │    只有登录、ensure 与 Session Host 真实连接全部成功后才加载；Browser UI 经 RTC
+ │    只有登录、ensure 与设备真实连接全部成功后才加载；Browser UI 经 RTC
  │    command 调用上游工具，同一 RTC 连接转发上游画面和人工输入
  ├─ worker 保活窗口（隐藏常驻，skipTaskbar）：加载 {平台根}/worker-keep.html——与平台页
  │    同源共享同一 nc SharedWorker 实例并持端口；登出/切换账户时与桌宠一并销毁
@@ -58,7 +58,7 @@ CDP 连接或自研 Browser MCP。
 ## 开发
 
 ```bash
-# 1. 编译 Go 后端（desktop/bin/aic-backend）
+# 1. 编译 Go 二进制（desktop/bin/aic，与终端 CLI 同一份）
 make backend-bin
 # 2. 安装开发依赖与固定版本的上游运行依赖
 cd desktop && npm install && npm run runtime-sync
@@ -69,8 +69,8 @@ npm start
 无框架/无构建、数据全走受限 IPC 桥）与 main.js/preload 改动需重启 electron。
 browser/CUA 使用上游独立程序，没有自研 server 或工具适配层。
 owner 可用 `commands add <alias> --protocol mcp ... --persist` 添加第三方服务。协议见 [设备 MCP](../docs/reference/hosts-tools.md)。
-开发依赖分别由 `npm run agent-browser-sync`、`npm run browser-sync`、`npm run cua-sync` 同步。
-版本在 `agent-browser.json`、`browser.json`、`cua.json` 固定。
+开发依赖分别由 `npm run browser-sync`、`npm run cua-sync` 同步。
+版本在 `browser.json`、`cua.json` 固定。agent-browser 不再随包分发（browser 技能包用预装的 `bin/browser`）。
 
 ## 打包（electron-builder，须在目标平台执行）
 
@@ -91,7 +91,7 @@ make desktop-linux-amd64     # Linux → dist/aic-desktop-linux-x64.AppImage
 受限网络（GitHub 直连不稳）：手动下载对应资产后 `npm run cua-sync -- --asset <文件>`
 （仍走 sha256 校验）。
 
-独立 Chrome 和 agent-browser 由 electron-builder 的 `beforePack` 自动同步（包括直接调用 electron-builder）。
+独立 Chrome 由 electron-builder 的 `beforePack` 自动同步（包括直接调用 electron-builder）。
 `browser.json` 固定 [Chrome for Testing](https://github.com/GoogleChromeLabs/chrome-for-testing)
 版本及 macOS arm64/x64、Windows x64、Linux x64 官方归档 SHA-256；校验成功后才替换缓存。
 完整资源和随附声明位于 `resources/browser/<platform>-<arch>`，只复制当前架构，不进入 asar。
@@ -103,7 +103,7 @@ CI：`.github/workflows/build.yml` desktop job（tag v* 触发，四目标产物
 
 ## 发版
 
-版本号：`package.json` version 与 `cfg.Version`（cli 兜底）保持一致；electron-builder
+版本号：`package.json` version 与 `core/cfg/config.go` 的 `Version` 保持一致；electron-builder
 产物版本取自 package.json（Makefile desktop-version 目标自动同步 git 版本）。
 
 ## 已知差异（相对旧 wails3 壳）

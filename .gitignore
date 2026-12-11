@@ -28,7 +28,7 @@ go.work.sum
 .env
 
 # go-winres generated Windows resources (built by make windows-amd64)
-cli/rsrc_*.syso
+cmd/aic/rsrc_*.syso
 
 # Electron desktop（Node 依赖 + Go 后端二进制，make backend-bin 产出）
 desktop/node_modules/

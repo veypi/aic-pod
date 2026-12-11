@@ -24,7 +24,7 @@ grant status/help 不修改规则，不要求该标记。普通请求无需人�
 
 授权单位是完整脚本及执行选项，审批文案须明确整单通过后允许本次脚本中的 grant 和请求显式指定的 nosandbox。改变目标、脚本、cwd 或选项需重新确认；不引入逐操作审批状态或票据。未指定 nosandbox 时，审批通过也仍使用沙箱。
 
-核对旧实现时应注意：libs/host/execution.go 的 required 提升与 libs/host/engine_vsh.go 的预检依赖 Analyze，libs/vsh/cmds.go 的 grant 修改分支没有等价的上下文检查；不能把旧 granted_level 描述为已完整挡住动态 grant。
+核对旧实现时应注意：required 提升与 `exec/host/engine_vsh.go` 的预检依赖 `exec/execution` 的 Analyze，vsh 侧 grant 修改分支没有等价的上下文检查；不能把旧 granted_level 描述为已完整挡住动态 grant。（本仓 2026-12-10 目录搬迁：旧 `libs/host/execution.go` → 现 `exec/execution/`，旧 `libs/vsh/cmds.go` 在 vsh 仓 `internal/builtins/`。）
 
 ## 3. rules 与 grant
 
