@@ -47,7 +47,10 @@ test('macOS：cua-driver 指向 CuaDriver.app 内的可执行文件，写 ~/.zpr
   const f = fixture('darwin')
   const res = ensureInstallBin({ resourcesPath: f.resourcesPath, platform: 'darwin', home: f.home })
   assert.equal(res.ok, true)
-  assert.match(fs.readlinkSync(path.join(f.binDir, 'cua-driver')), /CuaDriver\.app\/Contents\/MacOS\/CuaDriver$/)
+  // 软链目标是 path.join 拼的，Windows 上是反斜杠 → 断言前归一为正斜杠，
+  // 否则该用例只在 mac/linux 过（2026-12-12 CI windows job 挂了）。
+  const link = fs.readlinkSync(path.join(f.binDir, 'cua-driver')).replace(/\\/g, '/')
+  assert.match(link, /CuaDriver\.app\/Contents\/MacOS\/CuaDriver$/)
   assert.ok(fs.readFileSync(path.join(f.home, '.zprofile'), 'utf8').includes(f.binDir))
 })
 

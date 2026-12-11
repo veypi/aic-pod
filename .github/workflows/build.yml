@@ -144,10 +144,12 @@ jobs:
       - name: Verify linux backend is statically linked
         # 同 cli：linux 后端二进制曾随 ubuntu 原生编译而动态链接 glibc，
         # AppImage 在 CentOS 7 一类老系统上起不来。Makefile 统一 CGO_ENABLED=0。
+        # v0.12.2 起后端二进制随包路径是 resources/cli/aic（与 CLI 同一份），
+        # 旧路径 resources/backend/aic-backend 已随目录搬迁删除。
         if: runner.os == 'Linux'
         run: |
           set -e
-          f=dist/linux-unpacked/resources/backend/aic-backend
+          f=dist/linux-unpacked/resources/cli/aic
           [ -f "$f" ] || { echo "找不到 $f" >&2; exit 1; }
           if file "$f" | grep -q 'dynamically linked'; then
             echo "✗ $f 是动态链接，老系统跑不了" >&2
