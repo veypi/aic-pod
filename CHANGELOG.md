@@ -5,6 +5,14 @@
 `desktop/package.json` 由 `make desktop-version` 从 `git describe` 自动同步。
 更早版本见 GitHub Releases。
 
+## v0.12.4（2026-12-13）
+
+- **桌面登录档案移除 safeStorage / macOS Keychain（2026-12-13，用户定）**：`auth-store.cjs` 档案格式升至 v3，直接以明文 JSON 落盘；目录强制 `0700`、文件强制 `0600`，已有目录也会收敛权限。旧 v2 加密档案视为无档案，升级后需重新登录。代价是 access / refresh token 对本机用户与 root 可读；不再出现 `ivec Safe Storage` 钥匙串授权弹窗。新增 `auth-store.test.cjs` 覆盖明文落盘、权限、恢复与旧档案作废。
+
+- **桌面端升级 Electron 45.7.0，Bundle ID 统一为 `com.ivec.ai`**：保留 Electron 45 与新 appId；桌面端不接入系统 Passkey 登录。签名材料 `desktop/build/*.p12` / `*.provisionprofile` 加入 `.gitignore`，避免私钥与 profile 误入仓库。
+
+- **修复桌面三方登录回跳地址**：OAuth state 的 `redirect` 从绝对 URL 改为站内 `/u`；服务端 `safeRedirect` 会丢弃绝对 URL 并回退到 `/vb`，导致授权完成后落错页面。登录窗统一经 `remoteLogin` 发起并直接展示失败原因，不再因错误重载页面而擦掉提示。
+
 ## v0.12.3（2026-12-12）
 
 - **fs rg 切换为 vsh 内建 rg 执行（2026-12-12）**：删除 `exec/fsx/rg.go` 原有的独立走查/扫描实现，搜索与列举统一在 vsh rg 上运行（`--json` message 流，列举为扩展 path message）；新增 `gbfs_adapter.go` 把 `env.FS`（hostfs View / 云端 UFS）适配为只读 gbfs 文件系统，授权边界不变。fs 侧只保留参数映射、结构化输出与预算、跳过留痕聚合：limit/128KB 预算到达即取消 vsh 侧走查与流水扫描。新行为：支持 .gitignore/.ignore（含多仓嵌套）、>16MB 文件不读内容（note 计数）、glob 支持 `**`；limit 提前终止为「有界领先」（走查最多领先一个扫描窗口 + ReadDir 预取），`rg_test.go` 的提前终止用例相应改为断言「100 目录的树不做全树走查」。实测全树（/Users/veypi/ivec）内容搜索 localFS 10.47s → 2.55s。

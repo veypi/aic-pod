@@ -1,5 +1,5 @@
 # electron-builder 打包配置（须在目标平台构建，无法交叉）
-appId: ai.ivec.desktop
+appId: com.ivec.ai
 productName: ivec
 directories:
   output: ../dist

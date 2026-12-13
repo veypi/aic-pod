@@ -27,7 +27,6 @@ const FALLBACK_AUTH_CONFIG = Object.freeze({
 
 function createNativeApp({
   server,
-  safeStorage,
   electronSession,
   userDataPath,
   backend,
@@ -45,7 +44,6 @@ function createNativeApp({
   const base = normalizeServer(server)
   const serverKey = crypto.createHash('sha256').update(base).digest('hex').slice(0, 32)
   const store = createAuthStore({
-    safeStorage,
     file: path.join(userDataPath, 'native-auth', serverKey + '.json'),
   })
   const cookies = createElectronCookies({ server: base, session: electronSession })
@@ -208,12 +206,12 @@ function createNativeApp({
 
   // 三方登录：拿到授权地址，由主进程开窗口跳过去（应用内窗口完成后接管会话）。
   async function thirdPartyLogin(provider) {
-    const redirect = `${base}/u`
-    const authUrl = await auth.authorizeThirdParty(provider, redirect)
+    // OAuth state 只接受站内路径；绝对 URL 会被 safeRedirect 丢弃并回退到 /vb。
+    const authUrl = await auth.authorizeThirdParty(provider, '/u')
     return { auth_url: authUrl }
   }
 
-  // 接管会话：三方授权完成后，会话 cookie 已落在 Electron 会话里。
+  // 接管会话：网页授权完成后，会话 cookie 已落在 Electron 会话里。
   async function adoptSession() {
     const cookies = await cookies.pull()
     const next = credentialsFromCookies(cookies, Date.now())

@@ -1,7 +1,7 @@
 {
   "name": "aic-desktop",
   "productName": "ivec",
-  "version": "0.12.3",
+  "version": "0.12.4",
   "description": "ivec — Electron shell + Go backend (host agent)",
   "main": "main.js",
   "private": true,
@@ -17,7 +17,7 @@
     "runtime-sync": "npm run browser-sync && npm run cua-sync"
   },
   "devDependencies": {
-    "electron": "^44.3.0",
+    "electron": "^45.7.0",
     "electron-builder": "^26.15.3"
   }
 }

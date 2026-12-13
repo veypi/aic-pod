@@ -13,7 +13,7 @@
 
 对外表述：**aic 是开源的 AI agent 引擎；ivec.ai 是官方托管服务与应用。**
 
-桌面端（2026-11-05 已改名）：`productName` = `ivec`（产品层品牌），`appId` = `ai.ivec.desktop`，
+桌面端：`productName` = `ivec`（产品层品牌），`appId` = `com.ivec.ai`，
 `artifactName` = `aic-desktop-${os}-${arch}.${ext}`（代码层，保留不动，以免断现有下载链接与自动更新通道），
 `package.json` 的 `name` 仍为 `aic-desktop`。即：**aic = 代码层，ivec = 产品层**。
 
@@ -177,7 +177,7 @@ HarmonyOS 侧现成值（AGC 发布证书已下发，2026-11-05）：
 
 已改：
 
-- `desktop/electron-builder.yml`：`productName: ivec`（`artifactName` 保持 `aic-desktop-*`，`appId` 保持 `ai.ivec.desktop`）
+- `desktop/electron-builder.yml`：`productName: ivec`（`artifactName` 保持 `aic-desktop-*`，`appId` 与各端统一为 `com.ivec.ai`）
 - `desktop/package.json`：`productName: ivec`（`name` 保持 `aic-desktop`）、description
 - `desktop/main.js`：菜单标题、关于/隐藏/退出 标签、托盘 tooltip、启动失败弹窗
 - `desktop/loading.html`：标题与启动文案；`desktop/settings-ui/settings.html`：注释与错误提示

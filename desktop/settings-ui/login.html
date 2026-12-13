@@ -335,6 +335,21 @@
     android: 'android', linux: 'linux', windows: 'windows', chrome: 'chrome', edge: 'edge',
   }
 
+  // OAuth 切到平台 HTTPS 页面；本地登录窗只负责发起，不接触凭证或令牌。
+  async function remoteLogin(method, params) {
+    if (busy) return
+    setBusy(true)
+    error('')
+    try {
+      await invoke(method, params)
+    } catch (e) {
+      // 失败原因直接显示，不再重新 bootstrap：重载会擦掉这条提示。
+      error(describe(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   function renderProviders() {
     const root = $('social')
     root.replaceChildren()
@@ -344,19 +359,7 @@
       const button = document.createElement('button')
       button.type = 'button'
       button.disabled = busy
-      button.onclick = async () => {
-        setBusy(true)
-        error('')
-        try {
-          await invoke('third_party', { provider: provider.code })
-        } catch (e) {
-          // 失败原因直接显示，不再重新 bootstrap：重载会擦掉这条提示
-          // （无错误时清空错误区），断网时还要再等一轮超时。
-          error(describe(e))
-        } finally {
-          setBusy(false)
-        }
-      }
+      button.onclick = () => remoteLogin('third_party', { provider: provider.code })
       const key = String(provider.icon || provider.code || '').toLowerCase()
       const code = String(provider.code || '').toLowerCase()
       const localFile = LOCAL_ICONS[key] || LOCAL_ICONS[code]

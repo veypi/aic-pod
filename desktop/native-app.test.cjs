@@ -28,14 +28,6 @@ function response(body, { uid = UID_A, cookies = false, status = 200 } = {}) {
   }
 }
 
-function storage() {
-  return {
-    isEncryptionAvailable: () => true,
-    encryptString: value => Buffer.from('encrypted\0' + value),
-    decryptString: value => Buffer.from(value.toString('utf8').slice('encrypted\0'.length)),
-  }
-}
-
 async function setup() {
   const userDataPath = fs.mkdtempSync(path.join(os.tmpdir(), 'aic-native-app-'))
   const backend = {
@@ -106,7 +98,6 @@ async function setup() {
   const app = createNativeApp({
     server: 'http://localhost:4000',
     opaque,
-    safeStorage: storage(),
     electronSession: { defaultSession: { cookies: cookieJar } },
     userDataPath,
     backend,

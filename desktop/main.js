@@ -30,7 +30,6 @@ const {
   screen,
   globalShortcut,
   protocol,
-  safeStorage,
   nativeTheme,
 } = require("electron");
 const { spawn, execFileSync } = require("child_process");
@@ -502,7 +501,6 @@ async function start() {
 async function buildNativeApp(server) {
   const value = createNativeApp({
     server,
-    safeStorage,
     electronSession: session,
     // 桌面端自己的落盘（登录档案 + device.uuid）统一放 ~/.aic/desktop，
     // 与 pod 的 config/state/log 同级；Electron 自身的 userData 只留给 Chromium 数据。
@@ -584,9 +582,7 @@ function showNativeLogin() {
   loginWin.loadURL(SETTINGS_ORIGIN + "/login.html");
 }
 
-// 三方授权窗口：在应用内完成 OAuth。回调落在平台侧，会话 cookie 进入本应用的
-// Electron 会话，随后由 nativeApp.adoptSession() 接管。
-// 三方登录：在主窗口的平台页里走网页版授权流程。
+// 三方 OAuth 在主窗口平台页完成。会话 cookie 进入 Electron 会话，随后由 nativeApp.adoptSession() 接管。
 // 不再另开授权窗（那会出现「登录窗 + 授权窗」两个窗口，且窄窗口里的绑定页排版是错的）。
 function startThirdPartyLogin(url) {
   if (loginWin && !loginWin.isDestroyed()) loginWin.close();
@@ -1665,7 +1661,7 @@ function createMainWindow(init) {
   mainWin.on("focus", syncAltSpace);
   mainWin.on("blur", syncAltSpace);
 
-  // 三方登录：授权回调落回平台后，页面每次导航都试一次会话接管。
+  // 三方登录：授权完成并落回平台后，每次导航都试一次会话接管。
   platformView.webContents.on("did-navigate", () => tryAdoptPendingAuth());
   platformView.webContents.on("did-navigate-in-page", () => tryAdoptPendingAuth());
 

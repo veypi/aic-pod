@@ -3,32 +3,22 @@
 const fs = require('node:fs')
 const path = require('node:path')
 
-// 档案版本：2 = 设备凭证（派生静态凭证）时代。1（session 档案）整体作废，
-// 旧桌面端升级后需要重新登录并重新 ensure。
-const STORE_VERSION = 2
+// 档案版本：3 = 明文 0600 JSON（不再依赖系统 Keychain）。旧加密档案整体作废，
+// 桌面端升级后需要重新登录并重新 ensure。
+const STORE_VERSION = 3
 
-// 每台服务器一个加密档案：accounts 按 uid 隔离；只有 currentUID 指向的账户持有
+// 每台服务器一个本地档案：accounts 按 uid 隔离；只有 currentUID 指向的账户持有
 // Web token。Host 档案按接入点（cli / browser / vscode…）分别保存——每个接入点
-// 一张派生凭证。登出删除 token，但保留该账户的 Host 档案供下次复用。
-function createAuthStore({ safeStorage, file }) {
+// 一张派生凭证。文件权限固定为 0600；不再使用 safeStorage，避免 macOS Keychain 授权弹窗。
+function createAuthStore({ file }) {
   let state = { version: STORE_VERSION, currentUID: '', accounts: {} }
   let queue = Promise.resolve()
 
   async function init() {
-    if (!safeStorage || typeof safeStorage.encryptString !== 'function' || typeof safeStorage.decryptString !== 'function') {
-      throw new Error('系统安全存储不可用')
-    }
-    if (typeof safeStorage.isEncryptionAvailable === 'function' && !safeStorage.isEncryptionAvailable()) {
-      throw new Error('系统安全存储未就绪，无法保存登录状态')
-    }
     try {
-      const envelope = JSON.parse(await fs.promises.readFile(file, 'utf8'))
+      const decoded = JSON.parse(await fs.promises.readFile(file, 'utf8'))
       // 旧版本档案直接作废（保留空 state），让用户重新登录并重新 ensure。
-      if (envelope?.version !== STORE_VERSION || typeof envelope.data !== 'string') return
-      const decoded = JSON.parse(safeStorage.decryptString(Buffer.from(envelope.data, 'base64')).toString('utf8'))
-      if (decoded?.version !== STORE_VERSION || typeof decoded.accounts !== 'object' || decoded.accounts === null) {
-        throw new Error('登录档案内容无效')
-      }
+      if (decoded?.version !== STORE_VERSION || typeof decoded.accounts !== 'object' || decoded.accounts === null) return
       state = {
         version: STORE_VERSION,
         currentUID: typeof decoded.currentUID === 'string' ? decoded.currentUID : '',
@@ -37,7 +27,7 @@ function createAuthStore({ safeStorage, file }) {
       if (state.currentUID && !state.accounts[state.currentUID]?.credentials) state.currentUID = ''
     } catch (error) {
       if (error.code === 'ENOENT') return
-      throw new Error('无法读取加密登录档案: ' + error.message)
+      throw new Error('无法读取登录档案: ' + error.message)
     }
   }
 
@@ -61,11 +51,12 @@ function createAuthStore({ safeStorage, file }) {
       const next = structuredClone(state)
       const result = mutator(next)
       const plaintext = JSON.stringify(next)
-      const envelope = JSON.stringify({ version: STORE_VERSION, data: safeStorage.encryptString(plaintext).toString('base64') })
       await fs.promises.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
+      // mkdir 的 mode 只约束新建目录；已有目录也要收敛到 0700。
+      await fs.promises.chmod(path.dirname(file), 0o700)
       const temp = file + '.tmp-' + process.pid + '-' + Math.random().toString(16).slice(2)
       try {
-        await fs.promises.writeFile(temp, envelope, { mode: 0o600 })
+        await fs.promises.writeFile(temp, plaintext, { mode: 0o600 })
         await fs.promises.rename(temp, file)
       } finally {
         await fs.promises.rm(temp, { force: true }).catch(() => {})

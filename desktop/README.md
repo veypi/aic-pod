@@ -9,7 +9,8 @@ Electron 只提供窗口/托盘/桌宠/窗口控制。
 ```
 Electron Main (Node, main.js)
  ├─ 原生登录与设置（app://aic/login.html / settings.html）
- │    主进程统一持有 Web token，safeStorage 加密保存；Cookie 仅作 WebView 镜像，
+ │    主进程统一持有 Web token；登录档案以明文 JSON 保存（目录 0700、文件 0600，
+ │    不访问系统 Keychain）；Cookie 仅作 WebView 镜像，
  │    singleflight 刷新，按“服务器 + 账户”保存并复用完整 Host 连接档案
  │    密码只在 desktop/opaque 随包 WASM 中参与 OPAQUE；主进程只发 begin/finish 协议消息
  ├─ spawn `aic start -foreground`（唯一 Go 二进制 = resources/cli/aic，dev 为 desktop/bin/aic）

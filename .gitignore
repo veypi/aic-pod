@@ -44,6 +44,8 @@ dist
 
 # macOS
 .DS_Store
+desktop/build/*.provisionprofile
+desktop/build/*.p12
 
 # 移动端签名材料（私钥与证书，禁止入库；口令见 signing/PASSWORDS.md，本地私密）
 signing/

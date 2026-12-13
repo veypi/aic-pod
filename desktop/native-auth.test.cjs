@@ -48,17 +48,9 @@ function loginResponse(uid = UID_A, exp) {
   })
 }
 
-function fakeStorage() {
-  return {
-    isEncryptionAvailable: () => true,
-    encryptString: value => Buffer.from('encrypted\0' + value),
-    decryptString: value => Buffer.from(value.toString('utf8').slice('encrypted\0'.length)),
-  }
-}
-
 async function setup(fetchImpl, now = () => Date.now()) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aic-native-auth-'))
-  const store = createAuthStore({ safeStorage: fakeStorage(), file: path.join(dir, 'session.json') })
+  const store = createAuthStore({ file: path.join(dir, 'session.json') })
   await store.init()
   const synced = []
   const cleared = []

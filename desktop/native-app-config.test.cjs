@@ -13,19 +13,10 @@ const { createNativeApp, FALLBACK_AUTH_CONFIG } = require('./native-app.cjs')
 
 const LOGIN_HTML = path.join(__dirname, 'settings-ui', 'login.html')
 
-function fakeStorage() {
-  return {
-    isEncryptionAvailable: () => true,
-    encryptString: value => Buffer.from('encrypted\0' + value),
-    decryptString: value => Buffer.from(value.toString('utf8').slice('encrypted\0'.length)),
-  }
-}
-
 async function setupWithFetch(fetchImpl) {
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'aic-cfg-'))
   const app = createNativeApp({
     server: 'http://localhost:4000',
-    safeStorage: fakeStorage(),
     electronSession: { defaultSession: { cookies: { set: async () => {}, remove: async () => {}, flushStore: async () => {} } } },
     userDataPath: dir,
     backend: { alive: () => false, stop: async () => {}, start: async () => {}, restart: async () => {} },
@@ -89,6 +80,24 @@ test('登录配置可正常拉取时不产生错误', async () => {
   assert.equal(result.config.passwordLogin, true)
   assert.equal(result.config.emailCodeLogin, true)
   assert.equal(result.config.registration, true)
+})
+
+test('桌面第三方登录只向 OAuth state 传站内 /u，不回退到 vbase 首页', async () => {
+  let authorizeURL = ''
+  const app = await setupWithFetch(async (url) => {
+    if (String(url).includes('/vb/api/auth/authorize/thirdparty')) {
+      authorizeURL = String(url)
+      return {
+        ok: true, status: 200, headers: { getSetCookie: () => [] },
+        text: async () => JSON.stringify({ auth_url: 'https://example.com/oauth' }),
+      }
+    }
+    throw new Error('unexpected request ' + url)
+  })
+  await app.thirdPartyLogin('wechat')
+  const target = new URL(authorizeURL)
+  assert.equal(target.searchParams.get('redirect'), '/u')
+  assert.equal(target.searchParams.get('provider'), 'wechat')
 })
 
 test('登录窗包含本机网络错误文案与重试入口', () => {

@@ -24,18 +24,10 @@ function finishResponse() {
     text: async () => JSON.stringify({ user: { id: UID, username: 'alice' } }),
   }
 }
-function storage() {
-  return {
-    isEncryptionAvailable: () => true,
-    encryptString: value => Buffer.from('encrypted\0' + value),
-    decryptString: value => Buffer.from(value.toString('utf8').slice('encrypted\0'.length)),
-  }
-}
-
 async function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aic-opaque-auth-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
-  const store = createAuthStore({ safeStorage: storage(), file: path.join(dir, 'session.json') })
+  const store = createAuthStore({ file: path.join(dir, 'session.json') })
   await store.init()
   const requests = []
   const opaqueCalls = []
