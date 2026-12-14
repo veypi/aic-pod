@@ -1,30 +1,31 @@
 // Copyright (C) 2025 veypi <i@veypi.com>
 // Distributed under terms of the MIT license.
 
-// Package pod 是执行层（exec/）的装配入口：host 会话装配（Start/Stop）。
-// 目录结构（2026-12-10 四层搬迁后）：
+// Package pod 是执行层（exec/）的装配入口：host 会话装配（Start / Stop）。
+// 目录结构：
 //
 //	core/cfg       配置中心：Options + Global、授权快照、Version/DeviceType 二进制身份、日志文件写入
 //	core/protocol  线上契约：工具请求/响应、FS 数据面、NATS/RTC 信封、路径与凭证
-//	core/creds     凭据：设备凭据（执行层与 CLI 交互层共用）
+//	core/creds     设备凭证状态的唯一所有者：Current / Bind / Clear / Derive
 //	exec/          执行层：pod（装配）、host（设备运行时）、execution（vsh 执行编排）、
 //	              fsx（fs 工具层）、hostfs（文件数据面）、mcpx（MCP 连接）、vtools（服务登记）、
 //	              rtc、gitx、sshx、imageutil、walkrules
 //	interact/      交互层内核：会话客户端 + SSE + 终端 REPL（与执行层正交）
-//	cmd/aic/       命令行入口（aic）：交互层（REPL）+ 生命周期命令 + 设置面
-//	desktop/       Electron 壳（main.js + preload.js）：Chromium 窗口 + Go 后端子进程
+//	gui/           桌面界面：MyGo 窗口，与执行层同进程（aic start 的 GUI 形态）
+//	cmd/aic/       命令行入口（aic）：生命周期命令 + 设置面 + 终端 REPL
+//	desktop/       旧 Electron 壳：已被 gui/ 取代，待移除
 //
-// 本地不监听任何端口（2026-09-22 去本地管理 API / code / 端口文件握手）：
-// 设置面 = config.yaml（Go 侧 flags 原子写），Electron 设置窗口经 IPC spawn
-// `aic config|bind|unbind` 子命令读写；变更生效 = 重启后端子进程。
+// 本地不监听任何端口：设置面 = config.yaml（Go 侧 flags 原子写）；变更生效 = 重启执行层。
 package pod
 
 import (
 	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/veypi/aic-pod/core/cfg"
+	"github.com/veypi/aic-pod/core/creds"
 	"github.com/veypi/aic-pod/exec/host"
 	"github.com/veypi/vigo/logv"
 )
@@ -40,7 +41,15 @@ import (
 // GC 余量。上限是软限：堆逼近时 Go 更积极地 GC，不是硬杀。
 const MemoryLimit = 3 << 30
 
-// Start 启动 host 会话：已绑定（key 非空）自动连接平台，未绑定仅提示。
+// host 启停状态：StartHost 可反复调用（登录后派生凭证、凭证轮换、登出后再登录），
+// 用 hostMu 串行化；hostGen 让 StopHost 之前发起的退避重试循环过期。
+var (
+	hostMu       sync.Mutex
+	hostGen      uint64
+	hostStarting bool
+)
+
+// Start 启动执行层：有设备凭证就连接平台，没有就只落状态快照、等凭证。
 func Start() error {
 	cfg.Global.Normalize()
 	logv.WithNoCaller.Info().Msgf("working on: %s", cfg.Global.WorkDir)
@@ -48,21 +57,43 @@ func Start() error {
 	if old := debug.SetMemoryLimit(MemoryLimit); old > 0 {
 		logv.Info().Msgf("memory limit set to %d MiB (was %d MiB)", MemoryLimit>>20, old>>20)
 	}
-	// 已绑定 → 自动连接 host（失败按指数退避后台重试，不阻断启动）
-	if cfg.Global.Key != "" {
-		if err := host.Start(*cfg.Global); err != nil {
-			logv.Warn().Msgf("auto start host failed: %v (retrying with backoff)", err)
-			noteStartFailureFn(*cfg.Global, err, true)
-			go retryHostStart(cfg.Global)
-		}
-	}
+	// 启动即落状态快照：未绑定 / 连接中的实例也要能被 aic status / stop 发现。
+	host.MarkStarted(*cfg.Global)
+	StartHost()
 	return nil
 }
 
-// Stop 停止 host 会话（应用退出时调用）。
-func Stop() {
+// StartHost 用当前设备凭证起 host 会话；没有凭证、已在运行或正在重试时什么都不做。
+func StartHost() {
+	hostMu.Lock()
+	defer hostMu.Unlock()
+	key := creds.Current()
+	if key == "" || host.Running() || hostStarting {
+		return
+	}
+	o := *cfg.Global
+	o.Key = key
+	if err := host.Start(o); err != nil {
+		logv.Warn().Msgf("auto start host failed: %v (retrying with backoff)", err)
+		noteStartFailureFn(o, err, true)
+		hostStarting = true
+		go retryHostStart(cfg.Global, hostGen)
+		return
+	}
+	hostStarting = false
+}
+
+// StopHost 停掉 host 会话并让在途的退避重试过期（登出 / 换账号 / 凭证失效时用）。
+func StopHost() {
+	hostMu.Lock()
+	hostGen++
+	hostStarting = false
+	hostMu.Unlock()
 	host.Stop()
 }
+
+// Stop 停止执行层（应用退出时调用）。
+func Stop() { StopHost() }
 
 // ---- auto-start 退避重试 ----
 //
@@ -79,19 +110,32 @@ const (
 var hostStartFn = host.Start
 
 // noteStartFailureFn 可注入（测试替身），生产实现为 host.NoteStartFailure：
-// 退避重试期间把「未连接 + 原因（重试中）」落盘，桌面据此显示真实状态
+// 退避重试期间把「未连接 + 原因（重试中）」落盘，界面据此显示真实状态
 // （2026-09-23「重连假成功」修复）。
 var noteStartFailureFn = host.NoteStartFailure
 
-// retryHostStart 在后台按指数退避重试 host 启动。
-func retryHostStart(o *cfg.Options) {
-	retryHostStartWith(o, hostStartFn, time.Sleep, hostRetryInitial, hostRetryMax)
+// retryHostStart 退避重试到连上或遇到永久错误；gen 已过期（被 StopHost）即放弃。
+func retryHostStart(o *cfg.Options, gen uint64) {
+	stale := func() bool {
+		hostMu.Lock()
+		defer hostMu.Unlock()
+		return hostGen != gen
+	}
+	retryHostStartWith(o, hostStartFn, time.Sleep, hostRetryInitial, hostRetryMax, stale)
+	hostMu.Lock()
+	if hostGen == gen {
+		hostStarting = false
+	}
+	hostMu.Unlock()
 }
 
-func retryHostStartWith(o *cfg.Options, start func(cfg.Options) error, sleep func(time.Duration), initial, max time.Duration) {
+func retryHostStartWith(o *cfg.Options, start func(cfg.Options) error, sleep func(time.Duration), initial, max time.Duration, stale func() bool) {
 	delay := initial
 	for {
 		sleep(delay)
+		if stale() {
+			return
+		}
 		if err := start(*o); err != nil {
 			if isPermanentStartErr(err) {
 				logv.Warn().Msgf("auto start host aborted: %v", err)
@@ -124,9 +168,8 @@ func isPermanentStartErr(err error) bool {
 
 // nextRetryDelay 指数退避：翻倍，封顶 max。
 func nextRetryDelay(delay, max time.Duration) time.Duration {
-	delay *= 2
-	if delay > max {
+	if delay > max/2 {
 		return max
 	}
-	return delay
+	return delay * 2
 }

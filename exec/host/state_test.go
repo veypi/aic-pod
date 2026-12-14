@@ -36,6 +36,21 @@ func TestWriteStateRoundTrip(t *testing.T) {
 	}
 }
 
+func TestMarkStartedRecordsInstance(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	old := cfg.DeviceType
+	cfg.DeviceType = "desktop"
+	t.Cleanup(func() { cfg.DeviceType = old })
+	MarkStarted(cfg.Options{Key: "abc.2.sec.uid"})
+	st, ok := ReadState()
+	if !ok {
+		t.Fatal("state.json not written")
+	}
+	if st.PID != os.Getpid() || st.Exe == "" || !st.UI || st.Connected || st.HostID != "abc" {
+		t.Fatalf("started state mismatch: %+v", st)
+	}
+}
+
 func TestHostIDOf(t *testing.T) {
 	if got := hostIDOf("abc.2.sec.uid"); got != "abc" {
 		t.Fatalf("hostIDOf = %q", got)

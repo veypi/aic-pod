@@ -10,18 +10,23 @@ import (
 	"strings"
 
 	"github.com/veypi/aic-pod/core/cfg"
+	"github.com/veypi/aic-pod/core/creds"
 	"github.com/veypi/aic-pod/exec/host"
+	"github.com/veypi/aic-pod/gui"
 )
 
-// 生命周期子命令：start / stop / restart / status / gui。
-// 只管理执行层（pod）实例，与交互层正交：不碰桌面窗口内容，也不进 REPL。
-// bare `aic`：交互式 TTY = REPL，非交互 = start（非前台）；前台运行必须显式
-// -foreground，无托管不做后台化。
+// 生命周期子命令：start / stop / restart / status。
+// 管的是执行层（pod）实例：start 按环境决定带不带界面，其余只做生命周期。
+// bare `aic`：交互式 TTY = REPL，非交互 = start（非前台）；无界面前台运行必须显式
+// -foreground（自动化 / 服务管理器专用），无托管不做后台化。
 
 const (
 	defaultSystemdUnit = "aic-pod.service"
 	launchdLabel       = "ai.ivec.aic-pod"
 )
+
+// errInstanceRunning：执行层已有存活实例（互斥）。界面形态据此给出「怎么接管」的提示。
+var errInstanceRunning = errors.New("执行层已在运行")
 
 // lifecycleOptions 是 start / restart 的参数。
 type lifecycleOptions struct {
@@ -55,6 +60,17 @@ func parseForegroundArgs(args []string) (bool, error) {
 	return foreground, nil
 }
 
+// guiWanted / guiRun / guiForward 可注入（测试）：从 Finder 启动的 .app，或人在终端敲
+// aic start（stdin 与 stdout 都是终端、不带 -foreground），才起界面；
+// 管道 / CI / 服务管理器 / 无桌面会话走无界面路径。
+var (
+	guiWanted = func() bool {
+		return launchedAsApp() || (isTerminal(os.Stdin) && isTerminal(os.Stdout) && gui.Available())
+	}
+	guiRun     = gui.Run
+	guiForward = gui.Forward
+)
+
 // ---- 执行层实例发现（state.json + 进程校验） ----
 
 // instanceState 是 state.json 与进程核验的合成结果。
@@ -83,9 +99,10 @@ func runningInstance() (instanceState, bool) {
 }
 
 // isPodComm 只认 pod 自身可执行名，防止 state.json 里的陈旧 pid 误伤无关进程。
+// 「ivec ai」是 mygo 打包出的 .app 内可执行文件（mygo.json 的 name）。
 func isPodComm(comm string) bool {
 	name := strings.TrimSuffix(filepath.Base(strings.TrimSpace(comm)), ".exe")
-	return name == "aic" || name == "aic-backend" || strings.HasPrefix(name, "aic-cli")
+	return name == "aic" || name == "aic-backend" || strings.HasPrefix(name, "aic-cli") || name == "ivec ai"
 }
 
 // ---- 托管形态 ----
@@ -217,14 +234,21 @@ func runStart(o lifecycleOptions, args []string) error {
 	}
 	o.Foreground = o.Foreground || fg
 	inst, found := runningInstance()
-	if found && inst.Alive && inst.Verified {
-		return fmt.Errorf("执行层已在运行（pid %d, host_id=%s）；要重启请用 aic restart", inst.State.PID, inst.State.HostID)
-	}
-	if found && inst.Alive && !inst.Verified {
-		return fmt.Errorf("state.json 指向的 pid %d 存活但无法确认是 pod；请手动确认后再操作", inst.State.PID)
+	if found && inst.Alive {
+		if !inst.Verified {
+			return fmt.Errorf("state.json 指向的 pid %d 存活但无法确认是 pod；请手动确认后再操作", inst.State.PID)
+		}
+		// 已有界面实例 + 人在桌面敲 aic start：只转发（唤起窗口），绝不启动第二个。
+		if inst.State.UI && !o.Foreground && guiWanted() && guiForward() {
+			return nil
+		}
+		return fmt.Errorf("%w（pid %d, host_id=%s）；要重启请用 aic restart", errInstanceRunning, inst.State.PID, inst.State.HostID)
 	}
 	if o.Foreground {
 		return runCmd()
+	}
+	if guiWanted() {
+		return guiRun()
 	}
 	svc := detectService()
 	if svc == nil {
@@ -284,6 +308,9 @@ func runRestart(o lifecycleOptions, args []string) error {
 		if !st.Verified {
 			return fmt.Errorf("无法确认 pid %d 是 pod 进程，已拒绝发信号；请手动确认", st.State.PID)
 		}
+		if st.State.UI {
+			return fmt.Errorf("执行层由桌面界面持有（pid %d）；请在应用内退出或 aic stop 后重试", st.State.PID)
+		}
 		if err := stopProcess(st.State.PID); err != nil {
 			return err
 		}
@@ -305,6 +332,7 @@ func runStatus() error {
 	} else {
 		fmt.Println("running: no")
 	}
+	fmt.Printf("ui: %t\n", found && inst.Alive && inst.State.UI)
 	if svc := detectService(); svc != nil {
 		fmt.Printf("managed: %s %s (%s)\n", svc.kind, svc.unit, svc.status())
 	} else {
@@ -320,50 +348,10 @@ func runStatus() error {
 	}
 	fmt.Printf("host: %s\n", cfg.Global.Host)
 	fmt.Printf("work_dir: %s\n", cfg.Global.WorkDir)
-	if id := cfg.BoundHostID(cfg.Global.Key); id != "" {
+	if id := cfg.BoundHostID(creds.Current()); id != "" {
 		fmt.Printf("bound: yes (host_id=%s)\n", id)
 	} else {
 		fmt.Println("bound: no")
 	}
 	return nil
-}
-
-// runGUI 拉起/聚焦桌面窗口（同一安装的 GUI 前端，不是另一个客户端）。
-func runGUI() error {
-	switch runtime.GOOS {
-	case "darwin":
-		if _, err := os.Stat("/Applications/ivec.app"); err != nil {
-			return guiNotInstalled()
-		}
-		_, err := runCommand("open", "-a", "ivec")
-		return err
-	case "windows":
-		for _, p := range []string{
-			filepath.Join(os.Getenv("LOCALAPPDATA"), "Programs", "ivec", "ivec.exe"),
-			filepath.Join(os.Getenv("ProgramFiles"), "ivec", "ivec.exe"),
-		} {
-			if _, err := os.Stat(p); err == nil {
-				return startDetached(p)
-			}
-		}
-		return guiNotInstalled()
-	default:
-		if p, err := exec.LookPath("ivec"); err == nil {
-			return startDetached(p)
-		}
-		return guiNotInstalled()
-	}
-}
-
-func guiNotInstalled() error {
-	return errors.New("未检测到桌面版（ivec）；请先安装：https://github.com/veypi/aic-pod/releases/latest")
-}
-
-// startDetached 启动桌面应用后立即返回（不阻塞、不接管其日志）。
-func startDetached(path string, args ...string) error {
-	cmd := exec.Command(path, args...)
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	return cmd.Process.Release()
 }

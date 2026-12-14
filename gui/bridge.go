@@ -1,0 +1,405 @@
+package gui
+
+import (
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/veypi/aic-pod/core/cfg"
+	"github.com/veypi/aic-pod/core/creds"
+	"github.com/veypi/aic-pod/core/protocol"
+	"github.com/veypi/vigo/logv"
+)
+
+//go:embed bridge.js
+var bridgeJS string
+
+// prefValue 是 theme.changed / locale.changed 事件与 *_get / *_set 的载荷。
+type prefValue struct {
+	Value string `json:"value"`
+}
+
+var (
+	themeChanged  = mygo.NewEvent[prefValue]("theme.changed")
+	localeChanged = mygo.NewEvent[prefValue]("locale.changed")
+)
+
+// hostCapabilities 是 window.aicHost.capabilities 的唯一事实源（注入 bridge.js）。
+// 未声明的能力，平台页 shared/client-host.js 会直接拒绝调用。
+func hostCapabilities() map[string]bool {
+	return map[string]bool{
+		"auth":          true,
+		"settings":      true,
+		"share":         false,
+		"clipboard":     true,
+		"files":         true,
+		"pageStorage":   true,
+		"notify":        true,
+		"external":      true,
+		"deeplink":      false,
+		"theme":         true,
+		"locale":        true,
+		"accountDelete": false,
+	}
+}
+
+// desktopScript 把能力表与偏好快照注入 bridge.js：页面脚本执行前必须同步可得。
+func desktopScript(p preferences) string {
+	caps, _ := json.Marshal(hostCapabilities())
+	prefs, _ := json.Marshal(p)
+	s := strings.Replace(bridgeJS, "__CAPABILITIES__", string(caps), 1)
+	return strings.Replace(s, "__PREFERENCES__", string(prefs), 1)
+}
+
+// Host 是平台页可调用的 App 能力（window.aicHost v1 的 Go 侧，见 bridge.js）。
+// 页面被信任（TrustedOrigins）后才能调用，所以只绑定 Host 与 Desktop 两个服务。
+type Host struct {
+	pages *pageStorage
+
+	mu     sync.Mutex
+	prefs  preferences
+	web    *mygo.Session
+	win    *mygo.Window
+	logged bool
+	emit   func(kind, value string) // 偏好变更广播（测试可注入）
+}
+
+func newHost(pages *pageStorage, prefs preferences) *Host {
+	return &Host{pages: pages, prefs: prefs, emit: broadcastPreference}
+}
+
+func broadcastPreference(kind, value string) {
+	if kind == "theme" {
+		applyTheme(value) // 原生窗口（登录页等）跟着切
+		_ = themeChanged.Broadcast(prefValue{Value: value})
+		return
+	}
+	_ = localeChanged.Broadcast(prefValue{Value: value})
+}
+
+// attach 窗口建好后接上会话与窗口（文件对话框的父窗口、files_save 取会话 cookie）。
+func (h *Host) attach(web *mygo.Session, win *mygo.Window) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.web, h.win = web, win
+}
+
+func (h *Host) window() *mygo.Window {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.win
+}
+
+func (h *Host) session() *mygo.Session {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.web
+}
+
+// Call 分发 aicHost.call 的方法名（页面侧已按 capabilities 过滤）。
+func (h *Host) Call(method string, params json.RawMessage) (any, error) {
+	h.note(method)
+	ok := map[string]any{"ok": true}
+	switch method {
+	case "app_info":
+		return map[string]any{"version": cfg.Version, "platform": "desktop", "build": cfg.Version}, nil
+	case "page_error":
+		logv.Warn().Msgf("page error: %s", string(params))
+		return ok, nil
+	case "external_open":
+		raw, err := externalURL(params)
+		if err != nil {
+			return nil, err
+		}
+		if err := mygo.Shell.OpenExternal(raw); err != nil {
+			return nil, err
+		}
+		return ok, nil
+	case "theme_get", "locale_get":
+		kind := strings.TrimSuffix(method, "_get")
+		return map[string]any{"value": h.preference(kind)}, nil
+	case "theme_set", "locale_set":
+		return h.setPreference(strings.TrimSuffix(method, "_set"), params)
+	case "clipboard_write":
+		var p struct {
+			Text string `json:"text"`
+		}
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		mygo.Clipboard.WriteText(p.Text)
+		return ok, nil
+	case "clipboard_read":
+		return map[string]any{"text": mygo.Clipboard.ReadText()}, nil
+	case "files_pick":
+		return h.filesPick(params)
+	case "files_save":
+		return h.filesSave(params)
+	case "notify":
+		var p struct {
+			Title string `json:"title"`
+			Body  string `json:"body"`
+		}
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		if err := mygo.NewNotification(mygo.NotificationOptions{Title: p.Title, Body: p.Body}).Show(); err != nil {
+			return nil, err
+		}
+		return ok, nil
+	case "auth_state":
+		return authState(), nil
+	case "auth_refresh":
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := appAuth.refresh(ctx); err != nil {
+			// 刷新失败不抛异常：语义是「本次没续上」，页面据此走 /me 复核。
+			return map[string]any{
+				"signedIn": false, "refreshFailed": true,
+				"error": map[string]any{"message": err.Error(), "code": authCode(err)},
+			}, nil
+		}
+		return authState(), nil
+	case "auth_sign_out":
+		signOutAll()
+		closeSettings() // 设置窗里的账户状态随之作废
+		return ok, nil
+	case "auth_open_login":
+		openLogin()
+		return ok, nil
+	case "settings_open":
+		openSettings()
+		return ok, nil
+	}
+	return nil, fmt.Errorf("unsupported aicHost method: %s", method)
+}
+
+// FS 分发 aicHost.fs 的方法名；args 是页面侧传的位置参数（JSON 数组）。
+func (h *Host) FS(method string, args []json.RawMessage) (any, error) {
+	h.note("fs." + method)
+	return h.pages.call(method, args)
+}
+
+// note 第一次被调用时记一行：桥确实接通了（排查「页面为什么走纯 Web 降级」）。
+func (h *Host) note(method string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.logged {
+		return
+	}
+	h.logged = true
+	logv.Info().Msgf("aicHost bridge active (first call: %s)", method)
+}
+
+func (h *Host) preference(kind string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.prefs.get(kind)
+}
+
+// setPreference 应用一项设备偏好：校验 → 落盘 → 变了才广播；返回生效值 {value}。
+func (h *Host) setPreference(kind string, params json.RawMessage) (any, error) {
+	var p struct {
+		Value *string `json:"value"`
+	}
+	if err := decode(params, &p); err != nil {
+		return nil, err
+	}
+	if p.Value == nil {
+		return nil, fmt.Errorf("%s_set: 缺少 value", kind)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.prefs.get(kind) == *p.Value {
+		return map[string]any{"value": *p.Value}, nil
+	}
+	next := h.prefs
+	if err := next.set(kind, *p.Value); err != nil {
+		return nil, err
+	}
+	if err := next.save(); err != nil {
+		return nil, err
+	}
+	h.prefs = next
+	h.emit(kind, *p.Value)
+	return map[string]any{"value": *p.Value}, nil
+}
+
+// filesPick 打开原生文件选择框，返回 /fs/{host_id}/… 引用（页面据此判断归属）。
+func (h *Host) filesPick(params json.RawMessage) (any, error) {
+	var p struct {
+		Multiple  bool `json:"multiple"`
+		Directory bool `json:"directory"`
+	}
+	if err := decode(params, &p); err != nil {
+		return nil, err
+	}
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: h.window(), Multiple: p.Multiple, Directory: p.Directory})
+	if err != nil {
+		return nil, err
+	}
+	id, err := deviceID()
+	if err != nil {
+		return nil, err
+	}
+	refs := make([]string, 0, len(paths))
+	for _, path := range paths {
+		refs = append(refs, "/fs/"+id+path)
+	}
+	return refs, nil
+}
+
+// filesSave 把一个 /fs 引用另存到用户选的位置：page 存储读本机，其余走平台 raw 文件接口。
+func (h *Host) filesSave(params json.RawMessage) (any, error) {
+	var p struct {
+		Name   string `json:"name"`
+		Source string `json:"source"`
+	}
+	if err := decode(params, &p); err != nil {
+		return nil, err
+	}
+	if p.Source == "" {
+		return nil, errors.New("files_save: 缺少 source")
+	}
+	target, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: h.window(), DefaultPath: defaultSavePath(p.Name)})
+	if err != nil {
+		return nil, err
+	}
+	if target == "" {
+		return map[string]any{"ok": false}, nil // 用户取消
+	}
+	body, err := h.fetchRef(p.Source)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	f, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if _, err := io.Copy(f, body); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "path": target}, nil
+}
+
+// fetchRef 取 /fs 引用的字节流。
+func (h *Host) fetchRef(ref string) (io.ReadCloser, error) {
+	if rest, ok := strings.CutPrefix(ref, "/fs/page"); ok {
+		b, err := h.pages.readFile(rest)
+		if err != nil {
+			return nil, err
+		}
+		return io.NopCloser(bytes.NewReader(b)), nil
+	}
+	if !strings.HasPrefix(ref, "/fs/") {
+		return nil, fmt.Errorf("files_save: 不支持的来源：%q", ref)
+	}
+	web := h.session()
+	if web == nil {
+		return nil, errors.New("会话未就绪")
+	}
+	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(cfg.Global.Host, "/")+ref, nil)
+	if err != nil {
+		return nil, err
+	}
+	// raw 文件接口：Accept 不含 text/html 即不回落到壳。
+	req.Header.Set("Accept", "application/octet-stream")
+	req.Header.Set("x-no-fallback", "1")
+	cookies, err := web.Cookies.List(mygo.CookieFilter{URL: cfg.Global.HomeURL()})
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range cookies {
+		req.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode/100 != 2 {
+		resp.Body.Close()
+		return nil, fmt.Errorf("files_save: %s 返回 HTTP %d", ref, resp.StatusCode)
+	}
+	return resp.Body, nil
+}
+
+func defaultSavePath(name string) string {
+	if name == "" {
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return name
+	}
+	return filepath.Join(home, "Downloads", filepath.Base(name))
+}
+
+// deviceID 取本机设备 id（host_id）；未绑定时报错——没有设备就无从谈起 /fs 引用。
+func deviceID() (string, error) {
+	c, err := protocol.ParseDeviceCredential(creds.Current())
+	if err != nil {
+		return "", errors.New("设备未绑定，无法解析 /fs 引用")
+	}
+	return c.HostID, nil
+}
+
+// decode 解析可选的 JSON 入参（null / 空视为零值）。
+func decode(params json.RawMessage, v any) error {
+	if len(params) == 0 || string(params) == "null" {
+		return nil
+	}
+	if err := json.Unmarshal(params, v); err != nil {
+		return fmt.Errorf("invalid params: %w", err)
+	}
+	return nil
+}
+
+// authState 是 aicHost auth_state 的返回：登录态来自 web 会话的 cookie。
+func authState() map[string]any {
+	if !appAuth.signedIn() {
+		return map[string]any{"signedIn": false, "user": nil}
+	}
+	return map[string]any{"signedIn": true, "user": map[string]any{"id": appAuth.uid()}}
+}
+
+// authCode 取平台业务码（非认证错误为 0）。
+func authCode(err error) int {
+	var e *authError
+	if errors.As(err, &e) {
+		return e.Code
+	}
+	return 0
+}
+
+// externalURL 取 external_open 的链接：{url: ...} 或裸字符串；只放行 http(s)。
+func externalURL(params json.RawMessage) (string, error) {
+	var raw string
+	if len(params) > 0 && params[0] == '"' {
+		_ = json.Unmarshal(params, &raw)
+	} else {
+		var p struct {
+			URL string `json:"url"`
+		}
+		_ = json.Unmarshal(params, &p)
+		raw = p.URL
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("external_open: 只允许 http(s) 链接：%q", raw)
+	}
+	return raw, nil
+}

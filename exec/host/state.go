@@ -11,14 +11,17 @@ import (
 )
 
 // State 是 host 会话的对外连接状态快照（2026-09-23「重连假成功」修复）：
-// 桌面设置窗读 $HOME/.aic/state.json 判真实连接，而不是「子进程
+// 界面与生命周期子命令读 $HOME/.aic/state.json 判真实连接，而不是「进程
 // 存活 + key 非空」。后端在连接成功 / 断开 / 认证失败 / 退避重试失败时原子
-// 更新；PID 供桌面核对是否为当前子进程所写（防陈旧文件误读）。
+// 更新；PID 供核对是否为当前进程所写（防陈旧文件误读）。
 type State struct {
 	PID       int    `json:"pid"`
 	// Exe 是写入进程的可执行路径（os.Executable）：生命周期子命令据此核验
 	// state.json 里的 pid 确实是 pod，无需调用 ps（沙箱里 ps 可能被拒）。
 	Exe       string `json:"exe,omitempty"`
+	// UI 表示该进程带桌面界面（aic start 的 GUI 形态）：aic status 据此区分，
+	// 再次 aic start 时交给单实例锁唤起窗口而不是报「已在运行」。
+	UI        bool   `json:"ui,omitempty"`
 	Connected bool   `json:"connected"`
 	HostID    string `json:"host_id,omitempty"`
 	NATSURL   string `json:"nats_url,omitempty"`
@@ -39,6 +42,7 @@ func writeState(s State) {
 	if exe, err := os.Executable(); err == nil {
 		s.Exe = exe
 	}
+	s.UI = cfg.DeviceType == "desktop"
 	s.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	b, err := json.Marshal(s)
 	if err != nil {
@@ -53,6 +57,12 @@ func writeState(s State) {
 		return
 	}
 	_ = os.Rename(tmp, p)
+}
+
+// MarkStarted 记录执行层进程已启动（尚未连接平台）。只在连接事件写 state.json 时，
+// 未绑定 / 连接中的实例对 aic status / stop 不可见；启动即落一份快照解决。
+func MarkStarted(o cfg.Options) {
+	writeState(State{HostID: hostIDOf(o.Key), Version: cfg.Version})
 }
 
 // ReadState 读取 $HOME/.aic/state.json；文件不存在或内容损坏时 ok=false。

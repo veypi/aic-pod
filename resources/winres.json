@@ -1,7 +1,7 @@
 {
   "RT_GROUP_ICON": {
     "APP": {
-      "0000": ["icon128.png"]
+      "0000": ["../mobile/brand/ivec-app-icon-256.png"]
     }
   },
   "RT_MANIFEST": {

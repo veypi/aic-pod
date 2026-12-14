@@ -6,6 +6,7 @@
 package cfg
 
 import (
+	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -22,11 +23,14 @@ import (
 // DefaultHost 是默认平台地址。
 const DefaultHost = "https://ivec-ai.com"
 
+// StateDirEnv 覆盖状态根目录的环境变量（绝对路径）：同机多实例互不干扰。
+const StateDirEnv = "AIC_STATE_DIR"
+
 // Version 客户端版本：Makefile -X github.com/veypi/aic-pod/core/cfg.Version 注入 git
 // 版本，未注入时以此兑底。发版只改本变量；desktop 版本由构建同步。
 var Version = "v0.12.4"
 
-// DeviceType 客户端类型（cli/desktop），启动时固定（desktop main 覆盖为 "desktop"）。
+// DeviceType 客户端类型（cli/desktop），启动时固定（gui 形态启动时置为 "desktop"）。
 var DeviceType = "cli"
 
 // PreinstalledCommandPackages 是官方预装包清单：随发行携带设备程序（Desktop 的
@@ -256,13 +260,23 @@ func Path() (string, error) {
 	return filepath.Join(dir, "config.yaml"), nil
 }
 
-// StateDir 返回设备状态根目录：$HOME/.aic（三平台统一，2026-10-01 目录两根
+// StateDir 返回设备状态根目录：默认 $HOME/.aic（三平台统一，2026-10-01 目录两根
 // 治理：弃 os.UserConfigDir 平台分叉根）。config.yaml / aic.log / state.json /
 // browser / sessions / skills 等一切 pod 自持状态同根；对工具会话只读（不进
 // 沙箱写白名单，config.yaml 另在 deny 表），仅 sessions/{sid} 按会话授写。
 // 工具自身的持久状态（browser 数据目录等，不暴露给 AI）一律放这里，
 // 禁止落用户工作区（workdir 可能是 git 仓库）。
+//
+// 环境变量 AIC_STATE_DIR（绝对路径）可整体改根：同机多实例各用一个根，
+// 互斥判断、日志、配置、浏览器 profile 全部随之隔离；操作某个实例的
+// aic status / stop 也要带同一个变量。
 func StateDir() (string, error) {
+	if d := os.Getenv(StateDirEnv); d != "" {
+		if !filepath.IsAbs(d) {
+			return "", fmt.Errorf("%s 必须是绝对路径：%q", StateDirEnv, d)
+		}
+		return filepath.Clean(d), nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err

@@ -1,10 +1,10 @@
 // AIC CLI — 部署在 PC (Windows/macOS/Linux) 上的 host agent，通过 NATS 连接 AIC 平台。
 //
 // 主命令：交互式 TTY = `agent`（REPL），非交互 = `start`（非前台）；
-// 子命令：`start` / `stop` / `restart` / `status` / `gui`（执行层生命周期）、`agent`（终端交互层）、
+// 子命令：`start` / `stop` / `restart` / `status`（执行层生命周期）、`agent`（终端交互层）、
 // `config get|set`（读写本机设置，JSON 走 stdin/stdout）、`bind` / `unbind`（绑定凭证走 stdin）、
-// `version`（打印客户端版本）、`wake`（唤醒桌宠/pet 页录音，仅 desktop 形态，
-// 经 Electron 本地指令通道转发 pet:cmd 事件，效果等同 pet 页左键单击）。
+// `version`（打印客户端版本）。`start` 在桌面终端里带界面（执行层 + MyGo 窗口同进程），
+// 其余形态（-foreground / 托管 / 无头）只跑执行层。
 // 临时参数走 flag（AutoRegister），永久生效用户直接改配置文件
 // （$HOME/.aic/config.yaml，cli/desktop 共享，cfg 包）。
 //
@@ -14,7 +14,7 @@
 //	env ：HOST / KEY / WORK_DIR / EXEC_TIMEOUT / HOME_PATH
 //
 // 解析链：显式 flag > env > 配置文件（config.yaml）> 结构体 default tag
-// 日志统一 vigo/logv（cli：console + 文件双写；desktop 设置窗的日志查看读同一文件）。
+// 日志统一 vigo/logv（console + 文件双写；日志查看读同一文件）。
 package main
 
 import (
@@ -24,28 +24,22 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/veypi/aic-pod/core/cfg"
+	"github.com/veypi/aic-pod/core/creds"
 	pod "github.com/veypi/aic-pod/exec/pod"
+	"github.com/veypi/aic-pod/gui"
 	"github.com/veypi/vigo/flags"
 	"github.com/veypi/vigo/logv"
 )
 
 func main() {
-	// 子指令：wake = 唤醒桌宠录音（仅 desktop 形态；socket 由 Electron 主进程创建）
-	if len(os.Args) > 1 && os.Args[1] == "wake" {
-		if err := pod.Wake(); err != nil {
-			fmt.Fprintln(os.Stderr, "wake:", err)
-			os.Exit(1)
-		}
-		return
+	// 状态根不可用（HOME 缺失 / AIC_STATE_DIR 非法）直接失败：静默降级会写错地方。
+	if _, err := cfg.StateDir(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
 
-	// 客户端身份：Electron 壳以 env 指定 desktop（设备列表显示类型）；cli 默认不变
-	if dt := os.Getenv("AIC_DEVICE_TYPE"); dt != "" {
-		cfg.DeviceType = dt
-	}
 	// 日志：console（终端）+ 文件（cfg.LogPath，get_log 数据源）。
 	// 子命令的 stdout 是机器可读输出（config get / ensure 的 JSON、status 的文本），日志必须只走 stderr/文件——否则调用方
 	// JSON.parse 会被前导日志行污染（日志文件不可写、配置读取告警都会写日志，
@@ -77,7 +71,6 @@ func main() {
 	cfgCmd.SubCommand("set", "apply settings JSON from stdin to config.yaml").Command = func() error { return runConfigSet() }
 	cmd.SubCommand("bind", "save the platform credential from stdin to config.yaml").Command = func() error { return runBind() }
 	cmd.SubCommand("unbind", "clear the platform credential").Command = func() error { return runUnbind() }
-	cmd.SubCommand("ensure", "derive the device credential from a login session (stdin JSON)").Command = func() error { return runEnsure() }
 	cmd.SubCommand("version", "print the client version").Command = func() error {
 		fmt.Println(cfg.Version)
 		return nil
@@ -101,7 +94,6 @@ func main() {
 	stopCmd.Command = func() error { return runStop(stopCmd.Args()) }
 
 	cmd.SubCommand("status", "print execution layer status").Command = func() error { return runStatus() }
-	cmd.SubCommand("gui", "open the desktop window (ivec)").Command = func() error { return runGUI() }
 
 	agentOpts := agentOptions{}
 	agentCmd := cmd.SubCommand("agent", "terminal agent (REPL)")
@@ -111,6 +103,19 @@ func main() {
 	// 主命令：交互式 TTY → Agent REPL；非交互（管道 / 服务管理器 / CI）→ start（非前台）。
 	// 自动化路径一律写显式命令：unit / plist / Docker 用 `aic start -foreground`。
 	cmd.Command = func() error {
+		// .app 启动（Finder / Dock / open -a）：直接进界面，不看 TTY；失败要有原生对话框
+		// （没有终端可看，静默退出等于点了没反应）。
+		if launchedAsApp() {
+			err := runStart(lifecycleOptions{}, nil)
+			if err != nil {
+				detail := "详情见 ~/.aic/aic.log。"
+				if errors.Is(err, errInstanceRunning) {
+					detail = "桌面版与无界面执行层共用 ~/.aic 状态。要接管：先在终端执行 aic stop，或用 AIC_STATE_DIR 另起一个实例。\n" + detail
+				}
+				gui.Alert(err.Error(), detail)
+			}
+			return err
+		}
 		if isInteractiveTTY() {
 			return runAgent(agentOptions{})
 		}
@@ -137,22 +142,16 @@ func main() {
 	}
 }
 
-// runCmd 连接运行：启动 host 会话（key 非空自动连平台），阻塞等待 SIGINT/SIGTERM。
-// 本机设置面 = config.yaml（`aic config get|set` 或直接编辑；desktop 设置窗经 IPC 子命令）。
+// runCmd 无界面前台运行：启动 host 会话（key 非空自动连平台），阻塞等待 SIGINT/SIGTERM。
+// 本机设置面 = config.yaml（`aic config get|set` 或直接编辑）。
 func runCmd() error {
 	if err := pod.Start(); err != nil {
 		return err
 	}
 	defer pod.Stop()
 
-	// desktop 形态（Electron 壳 spawn）：父进程消失即自行退出——壳被强杀/崩溃时
-	// 不会走 will-quit 回收，子进程若无自检会滞留为孤儿（2026-09 实测事故）。
-	if cfg.DeviceType == "desktop" {
-		go exitWhenParentGone()
-	}
-
 	logv.Info().Msgf("aic %s (host=%s)", cfg.Version, cfg.Global.Host)
-	if cfg.Global.Key == "" {
+	if creds.Current() == "" {
 		// 未绑定 → 提示配置凭证（不退出）
 		logv.Warn().Msg("no key — set key in config.yaml (or `aic bind`) to connect the platform")
 	}
@@ -163,21 +162,4 @@ func runCmd() error {
 	<-sig
 	logv.Info().Msg("shutting down...")
 	return nil
-}
-
-// exitWhenParentGone 轮询父进程是否消失（进程被 launchd 收养后 ppid 变化即视为
-// 消失），是则停止服务并退出。仅 desktop 形态启用：cli 常驻用法不受影响；
-// Windows 无 ppid 收养语义，检查不触发（保持原行为）。
-func exitWhenParentGone() {
-	ppid := os.Getppid()
-	t := time.NewTicker(3 * time.Second)
-	defer t.Stop()
-	for range t.C {
-		if os.Getppid() == ppid {
-			continue
-		}
-		logv.Warn().Msg("parent process gone — exiting")
-		pod.Stop()
-		os.Exit(0)
-	}
 }

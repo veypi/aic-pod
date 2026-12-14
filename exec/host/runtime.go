@@ -26,8 +26,15 @@ func Start(o cfg.Options) error {
 	return StartWithKey(o, o.Key)
 }
 
-// StartWithKey 用给定设备凭证启动 Host，沿用本机工作区、权限与传输设置。
-// Desktop 的凭证由主进程 ensure 后经私有 stdio 传入，不写 config.yaml。
+// Running 报告 host 会话是否已在运行（进程内唯一 Client 存在）。
+func Running() bool {
+	rtMu.Lock()
+	defer rtMu.Unlock()
+	return rtClient != nil
+}
+
+// StartWithKey 用给定设备凭证启动 Host（凭证由 core/creds 提供），沿用本机工作区、
+// 权限与传输设置。
 func StartWithKey(o cfg.Options, key string) error {
 	if strings.TrimSpace(key) == "" {
 		return fmt.Errorf("key is empty — ensure the device first")

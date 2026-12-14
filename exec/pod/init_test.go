@@ -30,6 +30,9 @@ func TestNextRetryDelay(t *testing.T) {
 	}
 }
 
+// neverStale：测试里重试循环不过期。
+func neverStale() bool { return false }
+
 func TestRetryHostStartWith_FirstTrySuccess(t *testing.T) {
 	calls := 0
 	var sleeps []time.Duration
@@ -38,12 +41,25 @@ func TestRetryHostStartWith_FirstTrySuccess(t *testing.T) {
 		return nil
 	}
 	sleep := func(d time.Duration) { sleeps = append(sleeps, d) }
-	retryHostStartWith(&cfg.Options{}, start, sleep, time.Second, time.Minute)
+	retryHostStartWith(&cfg.Options{}, start, sleep, time.Second, time.Minute, neverStale)
 	if calls != 1 {
 		t.Fatalf("start called %d times, want 1", calls)
 	}
 	if len(sleeps) != 1 {
 		t.Fatalf("sleep called %d times, want 1 (initial delay before first try)", len(sleeps))
+	}
+}
+
+// TestRetryHostStartWith_StaleStops：被 StopHost 过期后不得再起 host。
+func TestRetryHostStartWith_StaleStops(t *testing.T) {
+	calls := 0
+	start := func(cfg.Options) error {
+		calls++
+		return nil
+	}
+	retryHostStartWith(&cfg.Options{}, start, func(time.Duration) {}, time.Second, time.Minute, func() bool { return true })
+	if calls != 0 {
+		t.Fatalf("stale loop must not start host, got %d", calls)
 	}
 }
 
@@ -57,7 +73,7 @@ func TestRetryHostStartWith_Backoff(t *testing.T) {
 		}
 		return nil
 	}
-	retryHostStartWith(&cfg.Options{}, start, func(d time.Duration) { sleeps = append(sleeps, d) }, time.Second, time.Minute)
+	retryHostStartWith(&cfg.Options{}, start, func(d time.Duration) { sleeps = append(sleeps, d) }, time.Second, time.Minute, neverStale)
 	if calls != 4 {
 		t.Fatalf("start called %d times, want 4 (3 failures + 1 success)", calls)
 	}
@@ -79,7 +95,7 @@ func TestRetryHostStartWith_PermanentAbort(t *testing.T) {
 			calls++
 			return fmt.Errorf("%s", msg)
 		}
-		retryHostStartWith(&cfg.Options{}, start, func(time.Duration) {}, time.Second, time.Minute)
+		retryHostStartWith(&cfg.Options{}, start, func(time.Duration) {}, time.Second, time.Minute, neverStale)
 		if calls != 1 {
 			t.Errorf("%q: start called %d times, want 1 (abort on permanent error)", msg, calls)
 		}

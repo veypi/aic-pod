@@ -12,15 +12,14 @@ import (
 	"strings"
 
 	"github.com/veypi/aic-pod/core/cfg"
-	"github.com/veypi/aic-pod/core/protocol"
+	"github.com/veypi/aic-pod/core/creds"
 )
 
-// 子命令实现：`aic config get|set` / `aic bind` / `aic unbind`（2026-09-22 去本地
-// 管理 API 后，本机设置面就是 config.yaml 本身）。Electron 设置窗口由主进程 spawn
-// 这些子命令读写文件；没有端口、没有 code、没有常驻服务。
+// 子命令实现：`aic config get|set` / `aic bind` / `aic unbind`：本机设置面就是
+// config.yaml 本身（无端口、无 code、无常驻服务）；设备凭证由 core/creds 独占读写。
 // 设置 JSON 与凭证走 stdin（不出现在进程参数里，避免 ps 泄漏凭证）。
 
-// writeJSON 输出缩进 JSON 到 stdout（desktop 主进程解析）。
+// writeJSON 输出缩进 JSON 到 stdout。
 func writeJSON(v any) error {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
@@ -62,9 +61,8 @@ func runConfigSet() error {
 	return writeJSON(map[string]any{"ok": true})
 }
 
-// runBind 保存平台凭证（stdin 纯文本）；绑定生效由调用方重启后端完成。
-// 格式 = <host_id>.<vbase 四段 credential>（device-key-migration）；
-// 保存前做形态校验（fail fast——旧 e1. 四段格式与乱贴在此明确报错）。
+// runBind 保存设备凭证（stdin 纯文本）；绑定生效由调用方重启执行层完成。
+// 形态校验在 core/creds.Bind（fail fast——旧 e1. 四段格式与乱贴在此明确报错）。
 func runBind() error {
 	b, err := readStdin()
 	if err != nil {
@@ -74,28 +72,15 @@ func runBind() error {
 	if cred == "" {
 		return errors.New("credential is empty (pass it on stdin)")
 	}
-	if _, err := protocol.ParseDeviceCredential(cred); err != nil {
-		return fmt.Errorf("invalid device credential (expect <host_id>.<credential> from the platform device page): %w", err)
-	}
-	o, err := cfg.LoadFile()
-	if err != nil {
+	if err := creds.Bind(cred); err != nil {
 		return err
 	}
-	o.Key = cred
-	if err := cfg.Save(o); err != nil {
-		return err
-	}
-	return writeJSON(map[string]any{"ok": true, "host": o.Host, "host_id": cfg.BoundHostID(cred)})
+	return writeJSON(map[string]any{"ok": true, "host": cfg.Global.Host, "host_id": cfg.BoundHostID(cred)})
 }
 
-// runUnbind 清除平台凭证（保留 host/work_dir 等运行参数）。
+// runUnbind 清除设备凭证（保留 host/work_dir 等运行参数）。
 func runUnbind() error {
-	o, err := cfg.LoadFile()
-	if err != nil {
-		return err
-	}
-	o.Key = ""
-	if err := cfg.Save(o); err != nil {
+	if err := creds.Clear(); err != nil {
 		return err
 	}
 	return writeJSON(map[string]any{"ok": true})

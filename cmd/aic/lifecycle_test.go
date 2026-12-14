@@ -30,12 +30,13 @@ func TestParseForegroundArgs(t *testing.T) {
 	}
 }
 
-func TestIsPodComm(t *testing.T) {	for _, name := range []string{"aic", "/usr/local/bin/aic", "aic.exe", "aic-backend", "aic-cli-linux-arm64"} {
+func TestIsPodComm(t *testing.T) {
+	for _, name := range []string{"aic", "/usr/local/bin/aic", "aic.exe", "aic-backend", "aic-cli-linux-arm64", "ivec ai", "/Applications/ivec ai.app/Contents/MacOS/ivec ai", "ivec ai.exe"} {
 		if !isPodComm(name) {
 			t.Fatalf("isPodComm(%q) = false, want true", name)
 		}
 	}
-	for _, name := range []string{"bash", "not-aic", "aicli", "sleep", ""} {
+	for _, name := range []string{"bash", "not-aic", "aicli", "sleep", "", "ivec"} {
 		if isPodComm(name) {
 			t.Fatalf("isPodComm(%q) = true, want false", name)
 		}
@@ -73,6 +74,74 @@ func writeStateFile(t *testing.T, st host.State) {
 	}
 	if err := os.WriteFile(filepath.Join(dir, "state.json"), b, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// stubGUI 注入界面分支：guiWanted 决定走不走界面，guiRun 只记调用（不开窗），
+// guiForward 模拟单实例转发（forwarded=false = 锁不可用 / 没有实例）。
+func stubGUI(t *testing.T, wanted, forwarded bool) (runCalls *int, forwardCalls *int) {
+	t.Helper()
+	oldWanted, oldRun, oldForward := guiWanted, guiRun, guiForward
+	run, forward := 0, 0
+	guiWanted = func() bool { return wanted }
+	guiRun = func() error { run++; return nil }
+	guiForward = func() bool { forward++; return forwarded }
+	t.Cleanup(func() { guiWanted, guiRun, guiForward = oldWanted, oldRun, oldForward })
+	return &run, &forward
+}
+
+// TestStartPicksGUIByEnvironment：aic start 按环境决定带不带界面。
+func TestStartPicksGUIByEnvironment(t *testing.T) {
+	stubProcs(t, true, "", false)
+	// 无实例 + 桌面终端 → 起界面（执行层 + 窗口同进程）
+	runCalls, _ := stubGUI(t, true, true)
+	isolateConfigDir(t)
+	if err := runStart(lifecycleOptions{}, nil); err != nil {
+		t.Fatalf("runStart gui = %v, want nil", err)
+	}
+	if *runCalls != 1 {
+		t.Fatalf("guiRun calls = %d, want 1", *runCalls)
+	}
+	// 无实例 + 非桌面终端 / 非交互 → 不起界面，走托管路径（未托管即报错）
+	stubGUI(t, false, false)
+	if err := runStart(lifecycleOptions{}, nil); err == nil || !strings.Contains(err.Error(), "未托管") {
+		t.Fatalf("runStart headless = %v, want 未托管报错", err)
+	}
+	// 已有界面实例 + 桌面终端 → 只转发（唤起窗口），不起第二个
+	_, forwardCalls := stubGUI(t, true, true)
+	writeStateFile(t, host.State{PID: 1234, Exe: "/usr/local/bin/aic", UI: true})
+	if err := runStart(lifecycleOptions{}, nil); err != nil {
+		t.Fatalf("runStart with live gui = %v, want nil", err)
+	}
+	if *forwardCalls != 1 {
+		t.Fatalf("guiForward calls = %d, want 1", *forwardCalls)
+	}
+	// 转发不可用（锁退化 / 对方刚退出）→ 仍按「已在运行」拒绝，不抢
+	stubGUI(t, true, false)
+	if err := runStart(lifecycleOptions{}, nil); err == nil || !strings.Contains(err.Error(), "已在运行") {
+		t.Fatalf("runStart without forward = %v, want 已在运行", err)
+	}
+	// 已有无界面实例 → 拒绝（不抢）
+	stubGUI(t, true, true)
+	writeStateFile(t, host.State{PID: 1234, Exe: "/usr/local/bin/aic"})
+	if err := runStart(lifecycleOptions{}, nil); err == nil || !strings.Contains(err.Error(), "已在运行") {
+		t.Fatalf("runStart with headless instance = %v, want 已在运行", err)
+	}
+	// -foreground 是自动化锚点：永不起界面、不转发，已有实例一律拒绝
+	writeStateFile(t, host.State{PID: 1234, Exe: "/usr/local/bin/aic", UI: true})
+	if err := runStart(lifecycleOptions{Foreground: true}, nil); err == nil || !strings.Contains(err.Error(), "已在运行") {
+		t.Fatalf("runStart -foreground = %v, want 已在运行", err)
+	}
+}
+
+// TestRestartRefusesGUIInstance：restart 不把带窗口的进程换成无界面进程。
+func TestRestartRefusesGUIInstance(t *testing.T) {
+	stubProcs(t, true, "", false)
+	stubGUI(t, true, true)
+	isolateConfigDir(t)
+	writeStateFile(t, host.State{PID: 1234, Exe: "/usr/local/bin/aic", UI: true})
+	if err := runRestart(lifecycleOptions{Foreground: true}, []string{"-foreground"}); err == nil || !strings.Contains(err.Error(), "桌面界面持有") {
+		t.Fatalf("runRestart on gui instance = %v, want 桌面界面持有", err)
 	}
 }
 

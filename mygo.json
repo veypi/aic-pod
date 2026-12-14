@@ -1,0 +1,18 @@
+{
+  "name": "ivec ai",
+  "slug": "ivec-ai",
+  "identifier": "ai.ivec.desktop",
+  "version": "0.12.4",
+  "copyright": "© 2025-2026 ivec.ai",
+  "icon": "mobile/brand/ivec-desktop-icon-1024.png",
+  "main": "./cmd/aic",
+  "out": "dist",
+  "webview": true,
+  "resourcesExclude": ["winres.json"],
+  "macos": {
+    "entitlements": "build/entitlements.mac.plist",
+    "infoPlist": {
+      "NSMicrophoneUsageDescription": "ivec 需要麦克风用于语音交互（桌宠/聊天语音输入）"
+    }
+  }
+}
