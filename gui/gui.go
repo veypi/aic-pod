@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 
 	"github.com/egoist/mygo"
+	_ "github.com/egoist/mygo/locales/zh-Hans" // MyGo 自己的控件文案（对话框按钮、菜单）随应用语言出中文
 	"github.com/veypi/aic-pod/core/cfg"
 	pod "github.com/veypi/aic-pod/exec/pod"
 )
@@ -63,6 +64,7 @@ func Run() error {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return nil
 	}
+	installCLI()
 	registerOpaque()
 	registerShell()
 	pages, err := newPageStorage()
@@ -72,6 +74,7 @@ func Run() error {
 	appHost = newHost(pages, loadPreferences())
 	appAuth = &authClient{web: appHost.session, opaque: &opaqueBridge{}}
 	applyTheme(appHost.preference("theme"))
+	applyLocale(appHost.preference("locale"))
 	mygo.BindAs("Host", appHost)
 	mygo.BindAs("Desktop", &Desktop{host: appHost})
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { quitting.Store(true) })
@@ -110,6 +113,20 @@ func applyTheme(theme string) {
 		mygo.Theme.SetSource(mygo.ThemeDark)
 	default:
 		mygo.Theme.SetSource(mygo.ThemeSystem)
+	}
+}
+
+// applyLocale 让 MyGo 的应用语言跟随设备偏好。必须声明应用写过的语言：MyGo 把
+// 「应用语言」放在第一位设给 WebView2 环境（Windows 上即 navigator.language），
+// 不声明就认作只写了英文，页面语言会和系统反着。英文在前——用户语言两者都不匹配时
+// 回落到英文。显式选择经 MYGO_LOCALE 传入：只管本次运行，不另存一份状态。
+func applyLocale(pref string) {
+	mygo.App.SetLanguages("en", "zh-Hans")
+	switch pref {
+	case localeZhCN, localeEnUS:
+		os.Setenv("MYGO_LOCALE", pref)
+	default:
+		os.Unsetenv("MYGO_LOCALE")
 	}
 }
 

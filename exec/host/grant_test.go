@@ -113,7 +113,7 @@ func TestPersistGrantInvalidCandidateKeepsBase(t *testing.T) {
 	withGlobal(t, nil)
 	c, _ := testClient(t)
 	// 文件里已有无效授权（手工编辑损坏）：候选完整校验失败
-	p, _ := cfg.Path()
+	p, _ := cfg.GlobalPath()
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		t.Fatal(err)
 	}

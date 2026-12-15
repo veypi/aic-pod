@@ -102,6 +102,15 @@ var (
 	brandInk   = s.Hex("#111827")
 )
 
+// 表面色对齐平台 global.css：浅色卡片/输入框用第二背景 --bg-color-secondary
+// （#f7fcff，浮在主背景 #f1f8ff 之上），hover 与分段控件轨道用第三背景
+// （#e0edf3）；深色对应 --bg-color-secondary/tertiary（#1e293b / #334155）。
+// MyGo 默认 Surface 是灰白 zinc 色（#f4f4f5），放在淡蓝底上发灰、不通透。
+var (
+	brandSurface      = s.LightDark(s.Hex("#f7fcff"), s.Hex("#1e293b"))
+	brandSurfaceHover = s.LightDark(s.Hex("#e0edf3"), s.Hex("#334155"))
+)
+
 // 版式对齐 iOS 端 LoginView：28 横向留白、22 间距、64 图标、46 输入、48 主按钮。
 var (
 	loginPage  = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.LightDark(brandField, s.Hex("#000000"))))
@@ -109,7 +118,7 @@ var (
 
 	loginTop  = s.Of(s.Width(s.Fill), s.Height(36), s.Align(s.Center), s.Justify(s.End), s.Gap(4))
 	loginIcon = s.Of(s.Width(30), s.Height(30), s.Radius(15), s.Align(s.Center), s.Justify(s.Center), s.TextColor(s.Palette.TextMuted),
-		s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)))
+		s.Hover(s.Background(brandSurfaceHover), s.TextColor(s.Palette.Text)))
 
 	loginBrand    = s.Of(s.Align(s.Center), s.Gap(10))
 	loginLogoSize = s.Of(s.Width(64), s.Height(64), s.Radius(16))
@@ -123,9 +132,9 @@ var (
 	loginBadgeGlyph  = s.Of(s.Font(brandFont), s.FontSize(20), s.TextColor(s.Palette.Text))
 
 	loginFields = s.Of(s.Width(s.Fill), s.Gap(10))
-	loginInput  = s.Of(s.Width(s.Fill), s.Height(46), s.Radius(10), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Background(s.Palette.Surface), s.FontSize(15))
+	loginInput  = s.Of(s.Width(s.Fill), s.Height(46), s.Radius(10), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Background(brandSurface), s.FontSize(15))
 
-	segmentTrack = s.Of(s.Width(s.Fill), s.Padding(3, 3, 3, 3), s.Radius(9), s.Background(s.Palette.SurfaceHover))
+	segmentTrack = s.Of(s.Width(s.Fill), s.Padding(3, 3, 3, 3), s.Radius(9), s.Background(brandSurfaceHover))
 	segmentItem  = s.Of(s.Grow(1), s.Height(30), s.Radius(7), s.Align(s.Center), s.Justify(s.Center), s.FontSize(13))
 
 	loginCodeRow   = s.Of(s.Width(s.Fill), s.Gap(8))
@@ -419,7 +428,7 @@ func loginView() {
 						if canSubmit() {
 							return s.Of(s.Background(s.LightDark(brandInk, brandField)), s.TextColor(s.LightDark(s.Hex("#ffffff"), brandInk)))
 						}
-						return s.Of(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.TextMuted))
+						return s.Of(s.Background(brandSurfaceHover), s.TextColor(s.Palette.TextMuted))
 					}))).OnClick(submit).Children(func() {
 						ui.Show(busy, func() { ui.Spinner().Style(s.Width(16), s.Height(16)) })
 						ui.Text(func() string {
@@ -475,7 +484,7 @@ func segmented(current *ui.Signal[string], items []segment, pick func(string)) {
 			it := it
 			ui.ButtonBase().Style(s.Of(segmentItem, s.Dynamic(func() s.Attr {
 				if current.Get() == it.Value {
-					return s.Of(s.Background(s.Palette.Surface), s.TextColor(s.Palette.Text))
+					return s.Of(s.Background(brandSurface), s.TextColor(s.Palette.Text))
 				}
 				return s.TextColor(s.Palette.TextMuted)
 			}))).OnClick(func() { pick(it.Value) }).Children(func() {
@@ -520,9 +529,9 @@ func firstLetter(name string) string {
 	return "?"
 }
 
-// loginLang 是界面语言：设备偏好优先，system 看用户首选语言。
-// 规则与平台页 root.html 一致（navigator.language 以 zh 开头即中文）；
-// 不用 mygo.App.Locale()——那是应用自身的语言，.app 没做本地化时恒为英文。
+// loginLang 是界面语言：设备偏好优先，system 跟应用语言（applyLocale）。MyGo 在用户
+// 语言里取应用写过的语言中最匹配的，并把它设给 webview 的 navigator.language，两端
+// 因此同源；平台页 root.html 的规则同为「以 zh 开头即中文」。
 func loginLang() string {
 	switch appHost.preference("locale") {
 	case localeZhCN:
@@ -530,7 +539,7 @@ func loginLang() string {
 	case localeEnUS:
 		return "en-US"
 	}
-	if langs := mygo.App.PreferredLanguages(); len(langs) > 0 && strings.HasPrefix(strings.ToLower(langs[0]), "zh") {
+	if strings.HasPrefix(strings.ToLower(mygo.App.Locale()), "zh") {
 		return "zh-CN"
 	}
 	return "en-US"
@@ -542,26 +551,6 @@ func forgotPassword() {
 		return
 	}
 	_ = mygo.Shell.OpenExternal(base + "/vb/forgot-password")
-}
-
-// switchServer 切到新的平台地址并落盘；地址没变返回 false，非法返回错误。
-func switchServer(raw string) (bool, error) {
-	v := strings.TrimSpace(raw)
-	if v == "" || v == strings.TrimSpace(cfg.Global.Host) {
-		return false, nil
-	}
-	before := cfg.Global.Host
-	cfg.Global.Host = v
-	if _, err := platform(); err != nil {
-		cfg.Global.Host = before
-		return false, err
-	}
-	upd := cfg.SettingsUpdate{Host: v}
-	if err := upd.Apply(); err != nil {
-		cfg.Global.Host = before
-		return false, err
-	}
-	return true, nil
 }
 
 // codeKind 按目标里有没有 @ 区分邮箱与手机号。
@@ -663,6 +652,18 @@ func ensureKeepalive() {
 		logv.Warn().Msgf("keepalive render process gone (%s) — reloading", reason)
 		win.Page().Reload()
 	})
+	keepaliveWin.Store(win)
+}
+
+// keepaliveWin 是保活窗句柄（切换服务器时随工作区一起销毁重建）。
+var keepaliveWin atomic.Pointer[mygo.Window]
+
+// closeKeepalive 销毁保活窗并复位标记（restartWorkspace 用）。
+func closeKeepalive() {
+	keepalive.Store(false)
+	if w := keepaliveWin.Swap(nil); w != nil && !w.IsDestroyed() {
+		w.Destroy()
+	}
 }
 
 // signOutAll：会话没了就等于登出——停执行层、清设备凭证、收起工作区、回到登录窗。
@@ -701,7 +702,12 @@ func thirdParty(code string, fail func(string)) {
 			Page:   mygo.PageOptions{Session: appHost.session()},
 		})
 		win.Page().OnDidNavigate(func(to string) {
-			if strings.HasPrefix(to, base) && !strings.Contains(to, "/vb/api/auth/") {
+			// 登录完成的信号是跳回平台前端页（redirect 目标，默认 /）。必须排除平台 API 与
+			// 三方回调路径——微信回调 /vb/callback/wechat、GitHub 的 SPA 回调页 /callback/github，
+			// 否则回调还在处理中（登录未完成）就提前关窗，主窗落到未登录的 /about。
+			if strings.HasPrefix(to, base) &&
+				!strings.Contains(to, "/vb/") &&
+				!strings.Contains(to, "/callback/") {
 				win.Destroy()
 				enterWorkspace()
 			}

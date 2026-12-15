@@ -44,9 +44,14 @@ func registerOpaque() {
 }
 
 // opaqueBridge 在隐藏窗口里跑 OPAQUE WASM：密码只进这里，本地算出 OPAQUE 消息后回传 Go。
+//
+// 桥只在密码登录 / 注册的一次仪式里需要（loginInit → loginFinish 成对），仪式外留着它
+// 就是白占内存：Go 的 WASM 运行时在 renderer 进程里常驻 160+ MB（实测 mac 163 MB、
+// win 165 MB）。所以仪式结束即毁掉窗口，下次用时 load 重新建（懒加载）。
 type opaqueBridge struct {
 	mu     sync.Mutex
 	loaded bool
+	win    *mygo.Window
 	page   *mygo.Page
 }
 
@@ -95,14 +100,27 @@ func opaqueExpr(method string, args []any) (string, error) {
 	return "globalThis.vbaseOpaqueBridge.call(" + string(methodJSON) + "," + string(argsLiteral) + ")", nil
 }
 
-// load 建隐藏窗口、装载 WASM；窗口随应用存活。
+// release 毁掉桥窗口，释放 WASM 运行时占的内存；下次 call 会重新 load。
+func (o *opaqueBridge) release() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.win != nil {
+		o.win.Destroy()
+		o.win = nil
+	}
+	o.page = nil
+	o.loaded = false
+}
+
+// load 建隐藏窗口、装载 WASM；窗口随这次仪式存活。
 func (o *opaqueBridge) load() error {
-	page := mygo.NewWindow(mygo.WindowOptions{
+	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:  "aic opaque",
 		Hidden: true,
 		URL:    opaqueScheme + "://localhost/index.html",
 		Page:   mygo.PageOptions{BackgroundThrottling: mygo.ThrottlingOff},
-	}).Page()
+	})
+	page := win.Page()
 	// 等页面脚本（wasm_exec / bridge）就绪：注册监听可能已经错过，轮询兜底。
 	deadline := time.Now().Add(15 * time.Second)
 	for {
@@ -111,13 +129,16 @@ func (o *opaqueBridge) load() error {
 			break
 		}
 		if time.Now().After(deadline) {
+			win.Destroy()
 			return errors.New("OPAQUE 桥页面加载超时")
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	if _, err := page.Eval(opaqueBootstrap); err != nil {
+		win.Destroy()
 		return fmt.Errorf("装载 OPAQUE WASM 失败：%w", err)
 	}
+	o.win = win
 	o.page = page
 	o.loaded = true
 	return nil

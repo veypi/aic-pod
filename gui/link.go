@@ -18,9 +18,26 @@ import (
 // 轮换一次凭证（每次派生都换代）。
 const rederiveCooldown = 5 * time.Minute
 
+// linkDone 是当前对账 goroutine 的停止信号：切换服务器时先停掉旧的，再按新会话
+// 起一个新的——旧会话继续 reconcile 会拿旧服务器的 cookie 去新服务器派生凭证。
+var linkDone chan struct{}
+
+func startLink(web *mygo.Session, trigger <-chan struct{}) {
+	stopLink()
+	linkDone = make(chan struct{})
+	go link(web, trigger, linkDone)
+}
+
+func stopLink() {
+	if linkDone != nil {
+		close(linkDone)
+		linkDone = nil
+	}
+}
+
 // link 维护「web 会话 ↔ 设备凭证 ↔ 执行层」三者一致。页面每次导航（登录 / 登出 /
 // 换账号完成）立刻对账一次，否则每分钟一次。
-func link(web *mygo.Session, trigger <-chan struct{}) {
+func link(web *mygo.Session, trigger <-chan struct{}, done <-chan struct{}) {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	var (
@@ -28,8 +45,15 @@ func link(web *mygo.Session, trigger <-chan struct{}) {
 		lastDerive time.Time // 上次派生尝试（失效重派生的冷却基准）
 	)
 	for {
+		select {
+		case <-done:
+			return
+		default:
+		}
 		seen, lastDerive = reconcile(web, seen, lastDerive)
 		select {
+		case <-done:
+			return
 		case <-trigger:
 		case <-t.C:
 		}

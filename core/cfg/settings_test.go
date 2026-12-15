@@ -8,7 +8,7 @@ import (
 
 func writeRawConfig(t *testing.T, body string) {
 	t.Helper()
-	p, err := Path()
+	p, err := GlobalPath()
 	if err != nil {
 		t.Fatal(err)
 	}

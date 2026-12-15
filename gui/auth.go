@@ -35,8 +35,10 @@ type authError struct {
 func (e *authError) Error() string { return e.Message }
 
 // opaqueCaller 是包内 OPAQUE WASM 的调用面（测试里换假实现）。
+// call 走一次桥；release 毁掉桥窗口——密码仪式结束即释放，不把 WASM 运行时留在内存里。
 type opaqueCaller interface {
 	call(method string, args ...any) (json.RawMessage, error)
+	release()
 }
 
 // authClient 是原生认证：网络请求与 HttpOnly cookie 都在 Go 侧；密码只进包内 OPAQUE WASM。
@@ -419,6 +421,10 @@ func (a *authClient) establish(ctx context.Context, path string, body map[string
 
 // loginPassword 走 OPAQUE：密码只进包内 WASM，Go 侧只收发 OPAQUE 消息与会话 cookie。
 func (a *authClient) loginPassword(ctx context.Context, username, password string) error {
+	// 仪式（loginInit/loginFinish）一结束就毁掉桥窗口：Go 的 WASM 运行时在 renderer
+	// 进程里常驻 160+ MB（实测 mac 163 MB / win 165 MB），仪式外留着纯浪费。
+	// 下次登录重新装载（opaqueBridge.load 懒加载）。
+	defer a.opaque.release()
 	first, err := a.opaque.call("loginInit", password)
 	if err != nil {
 		return err
@@ -483,6 +489,8 @@ type registration struct {
 
 // register 走 OPAQUE 注册：密码只进包内 WASM，Go 侧只收发 OPAQUE 消息与资料。
 func (a *authClient) register(ctx context.Context, in registration) error {
+	// 同 loginPassword：仪式结束即毁掉桥窗口。
+	defer a.opaque.release()
 	first, err := a.opaque.call("registrationInit", in.Password)
 	if err != nil {
 		return err
@@ -629,6 +637,9 @@ func (a *authClient) thirdPartyURL(ctx context.Context, code string) (string, er
 	q.Set("login_client_name", name)
 	q.Set("login_client_type", "app")
 	q.Set("login_client_os", runtime.GOOS)
+	// 授权+登录成功后平台的回跳地址（服务端必填，同 web 端默认 /）：授权窗导航回平台
+	// 首页时 thirdParty 据此关窗进工作区。
+	q.Set("redirect", "/")
 	body, err := a.get(ctx, "/vb/api/auth/authorize/thirdparty?"+q.Encode())
 	if err != nil {
 		return "", err

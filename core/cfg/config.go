@@ -251,15 +251,6 @@ func (o *Options) HomeURL() string {
 	return u.String()
 }
 
-// Path 返回配置文件路径：$HOME/.aic/config.yaml。
-func Path() (string, error) {
-	dir, err := StateDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "config.yaml"), nil
-}
-
 // StateDir 返回设备状态根目录：默认 $HOME/.aic（三平台统一，2026-10-01 目录两根
 // 治理：弃 os.UserConfigDir 平台分叉根）。config.yaml / aic.log / state.json /
 // browser / sessions / skills 等一切 pod 自持状态同根；对工具会话只读（不进
@@ -312,36 +303,9 @@ func LogWriter() (io.Writer, error) {
 // LoadFile 仅读取配置文件返回独立副本，不触碰 Global——
 // 设置面与 bind/unbind 子命令落盘用：基于文件配置修改，flag/env 启动覆盖不落盘。
 // 配置文件不阻断启动和设置：普通字段错误回退默认值；授权字段错误或整体
-// 损坏保留无效标记，阻止设备工具调用（fail-closed）。保存路径不以文件内容为门：
-// 任何保存都落盘，坏内容的可见性由 INVALID 标记承担。废弃授权键（fs_deny 等）
-// 直接失效（不做迁移），随下次重写自然清除。
-func LoadFile() (*Options, error) {
-	o := NewOptions()
-	if p, err := Path(); err == nil {
-		o.ApplyConfigIssues(flags.LoadCfg(p, o))
-	}
-	o.Normalize()
-	return o, nil
-}
-
-// Save 持久化配置（yaml，flags.DumpCfg 原子写；含凭证，文件权限 0600）。
-// 不以文件内容为门：任何保存都落盘——文件里已有什么只影响运行时工具门控，
-// 不构成拒绝写入的理由；废弃键与未知键随重写自然消失。
-func Save(o *Options) error {
-	p, err := Path()
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return err
-	}
-	o.Normalize()
-	if err := flags.DumpCfg(p, o); err != nil {
-		return err
-	}
-	// DumpCfg 以 0644 创建，凭证敏感改 0600
-	return os.Chmod(p, 0o600)
-}
+// 配置的读取与保存见 layered.go（global_config.yaml + 当前服务器层覆盖）。
+// 损坏保留无效标记，阻止设备工具调用（fail-closed）；任何保存都落盘，坏内容的
+// 可见性由 INVALID 标记承担，废弃键与未知键随重写自然消失。
 
 // ValidateAuth rejects malformed authorization configuration before it becomes
 // active. 原始值校验（不经 NormalizePolicy），非法 policy 不会被读点归一化吞掉。

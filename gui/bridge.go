@@ -171,7 +171,9 @@ func (h *Host) Call(method string, params json.RawMessage) (any, error) {
 				"error": map[string]any{"message": err.Error(), "code": authCode(err)},
 			}, nil
 		}
-		return authState(), nil
+		// 只回登录态，不回 user：原生只拿得到 uid，那份 user 是残缺的（没有头像、
+		// 昵称、权限），页面拿它覆盖 /me 的完整资料就会把资料抹掉。资料以 /me 为准。
+		return map[string]any{"signedIn": true}, nil
 	case "auth_sign_out":
 		signOutAll()
 		closeSettings() // 设置窗里的账户状态随之作废

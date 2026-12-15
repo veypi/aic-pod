@@ -114,6 +114,27 @@ cli-windows-amd64:
 	@echo "→ $(BIN_DIR)/$(CLI_NAME)-windows-amd64.exe"
 
 # ==============================================================================
+# MyGo 桌面版（界面 + 执行层同进程，一个 Go 程序）
+#
+# 产物形态（2026-12-16 定）：
+#   macOS  ：.app 一个二进制两用——Finder 双击进界面，终端里就是 aic 命令行。
+#   Windows：桌面版纯 GUI（GUI 子系统，无控制台、无安装器，单 exe 分发）；
+#            命令行用 make cli-windows-amd64 单独下载（console 子系统），
+#            桌面版不内嵌、也不兼任 CLI（GUI 子系统 stdout 不通、cmd 不等退出）。
+# ==============================================================================
+
+mygo-darwin-arm64:
+	go tool mygo build -platform darwin/arm64 -skip-dmg -sign -
+	@echo "→ $(BIN_DIR)/darwin-arm64/ivec ai.app"
+
+# Windows 桌面版：不出 NSIS 安装器，只要单 exe。
+mygo-windows-amd64:
+	go tool mygo build -platform windows/amd64 -skip-installer
+	@echo "→ $(BIN_DIR)/windows-amd64/ivec ai.exe"
+
+.PHONY: mygo-darwin-arm64 mygo-windows-amd64
+
+# ==============================================================================
 # desktop（aic-* 主产品，Electron 壳 + Go 后端子进程）
 #
 # 架构：Electron 主进程（main.js）spawn Go 后端二进制（bin/aic，即 cmd/aic
@@ -233,6 +254,8 @@ help:
 	@echo "  make desktop-darwin-amd64 / -arm64   macOS dmg（electron-builder，须在 mac 构建）"
 	@echo "  make desktop-windows-amd64           Windows NSIS exe（须在 windows 构建）"
 	@echo "  make desktop-linux-amd64             Linux AppImage（须在 linux 构建）"
+	@echo "  make mygo-darwin-arm64  MyGo 桌面版 macOS .app（ad hoc 签名，不出 dmg）"
+	@echo "  make mygo-windows-amd64 MyGo 桌面版 Windows 单 exe（无安装器；CLI 用 cli-windows-amd64）"
 	@echo "  make backend-bin      build Go 二进制 → desktop/bin/aic（dev 运行，CLI 与后端同一份）"
 	@echo "  make docker-build     build docker image ($(DOCKER_IMAGE):$(VERSION))"
 	@echo "  make docker-build-arm64 build linux/arm64 docker image"

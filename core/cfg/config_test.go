@@ -71,7 +71,7 @@ func TestConfigSaveLoadRoundTrip(t *testing.T) {
 		t.Fatalf("round trip = %+v, want %+v", *got, want)
 	}
 	// 文件权限 0600
-	p, _ := Path()
+	p, _ := GlobalPath()
 	st, err := os.Stat(p)
 	if err != nil {
 		t.Fatal(err)
@@ -94,11 +94,11 @@ func TestConfigSaveNormalizesHost(t *testing.T) {
 
 func TestConfigPathIsolated(t *testing.T) {
 	dir := isolateConfigDir(t)
-	p, err := Path()
+	p, err := GlobalPath()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filepath.Dir(p) != filepath.Join(dir, ".aic") || filepath.Base(p) != "config.yaml" {
+	if filepath.Dir(p) != filepath.Join(dir, ".aic") || filepath.Base(p) != "global_config.yaml" {
 		t.Fatalf("unexpected path %s", p)
 	}
 }
@@ -114,9 +114,9 @@ func TestStateDir(t *testing.T) {
 	if want := filepath.Join(dir, ".aic"); got != want {
 		t.Fatalf("StateDir = %q, want %q", got, want)
 	}
-	// Path/LogPath 与 StateDir 同根派生
-	p, _ := Path()
-	if want := filepath.Join(dir, ".aic", "config.yaml"); p != want {
+	// GlobalPath/LogPath 与 StateDir 同根派生
+	p, _ := GlobalPath()
+	if want := filepath.Join(dir, ".aic", "global_config.yaml"); p != want {
 		t.Fatalf("Path = %q, want %q", p, want)
 	}
 	l, err := LogPath()
@@ -187,7 +187,7 @@ func TestInvalidConfigFallsBackWithoutBlockingLoad(t *testing.T) {
 	if _, err := load(); err != nil {
 		t.Fatal(err)
 	}
-	p, _ := Path()
+	p, _ := GlobalPath()
 	for _, body := range []string{
 		"::::broken yaml::::\n[\n", "fspolicy: open\n", "fs_policy: typo\n", "fs_allow: [ 'ro:' ]\n",
 		"fs_allow: [ {path: /, access: rw} ]\n", "fs_deny: [ 'ro:/secret' ]\n", "exec_rules: [ 'git*' ]\n", "net_allow: [ '*:443' ]\n",
@@ -215,7 +215,7 @@ func TestInvalidConfigFallsBackWithoutBlockingLoad(t *testing.T) {
 
 func TestConfigIgnoresBadFieldsAndPreservesValidFields(t *testing.T) {
 	isolateConfigDir(t)
-	p, _ := Path()
+	p, _ := GlobalPath()
 	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -241,13 +241,8 @@ func TestConfigIgnoresBadFieldsAndPreservesValidFields(t *testing.T) {
 // TestMalformedAuthorizationDoesNotBlockSave：坏授权（含整体解析失败）不再是保存门——
 // 保存永远落盘（工具仍 fail-closed）；坏内容以原样或 INVALID 标记留在文件里，可见可修。
 func TestMalformedAuthorizationDoesNotBlockSave(t *testing.T) {
-	isolateConfigDir(t)
 	saved := Global
 	t.Cleanup(func() { Global = saved })
-	p, _ := Path()
-	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
-		t.Fatal(err)
-	}
 	for _, tc := range []struct {
 		body  string
 		gated bool   // ValidateAuth 仍失败（工具 fail-closed）
@@ -262,6 +257,11 @@ func TestMalformedAuthorizationDoesNotBlockSave(t *testing.T) {
 		{"ssh_policy: open\nssh_allow: [example.com, '*:22']\n", false, ""},
 	} {
 		t.Run(tc.body, func(t *testing.T) {
+			isolateConfigDir(t) // 独立状态根：服务器层存档不在子用例间残留
+			p, _ := GlobalPath()
+			if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.WriteFile(p, []byte(tc.body), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -284,8 +284,17 @@ func TestMalformedAuthorizationDoesNotBlockSave(t *testing.T) {
 			if !strings.Contains(string(data), "home_path: /agents") {
 				t.Fatalf("save did not land: %s", data)
 			}
-			if tc.keep != "" && !strings.Contains(string(data), tc.keep) {
-				t.Fatalf("malformed content lost (want %q): %s", tc.keep, data)
+			// 授权与 INVALID 标记分流到当前服务器层（layered.go），不留在 global。
+			sp, err := serverConfigPath(o.Host)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sdata, err := os.ReadFile(sp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.keep != "" && !strings.Contains(string(sdata), tc.keep) {
+				t.Fatalf("malformed content lost (want %q): %s", tc.keep, sdata)
 			}
 			// 重载：坏内容没有被静默修好（门控状态一致）
 			if _, err := load(); err != nil {
@@ -308,7 +317,7 @@ func TestMalformedAuthorizationDoesNotBlockSave(t *testing.T) {
 // 加载忽略（不迁移），保存永远落盘，旧键随重写自然清除。
 func TestDeprecatedAuthKeysIgnoredAndDroppedOnSave(t *testing.T) {
 	isolateConfigDir(t)
-	p, _ := Path()
+	p, _ := GlobalPath()
 	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +353,7 @@ func TestDeprecatedAuthKeysIgnoredAndDroppedOnSave(t *testing.T) {
 
 func TestUnreadableConfigFallsBack(t *testing.T) {
 	isolateConfigDir(t)
-	p, _ := Path()
+	p, _ := GlobalPath()
 	// 配置路径为目录，模拟读文件失败（root 运行时 chmod 仍可能可读）。
 	if err := os.MkdirAll(p, 0700); err != nil {
 		t.Fatal(err)

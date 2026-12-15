@@ -60,8 +60,15 @@ func main() {
 
 	cmd := flags.New("aic", "AIC host agent (local client)")
 	cmd.AutoRegister(cfg.Global)
-	if p, err := cfg.Path(); err == nil {
-		cmd.ConfigFile(p)
+	// 分层配置（core/cfg/layered.go）：global_config.yaml 打底 + 当前服务器层覆盖。
+	// 先迁移旧单文件，再把分层结果整体赋给 Global；之后 cmd.Parse 叠加 env/flag
+	// （applyDefaults 只填零值字段，不会冲掉已加载的配置）。不再 cmd.ConfigFile——
+	// 那只读 global 层，会丢掉服务器层的凭证与授权。
+	if err := cfg.MigrateLegacy(); err != nil {
+		logv.Warn().Msgf("legacy config migration: %v", err)
+	}
+	if loaded, err := cfg.LoadFile(); err == nil {
+		*cfg.Global = *loaded
 	}
 
 	// 子命令（2026-09-22 去本地管理 API）：设置面与绑定直接读写 config.yaml，

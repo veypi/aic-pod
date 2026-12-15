@@ -31,7 +31,7 @@ var (
 	settingsTop    = s.Of(s.Width(s.Fill), s.Height(40), s.Align(s.Center), s.Gap(8))
 	settingsTitle  = s.Of(s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
 	settingsHead   = s.Of(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.Padding(0, 4, 0, 4))
-	settingsCard   = s.Of(s.Width(s.Fill), s.Radius(10), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Background(s.Palette.Surface))
+	settingsCard   = s.Of(s.Width(s.Fill), s.Radius(10), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Background(brandSurface))
 	settingsLine   = s.Of(s.Width(s.Fill), s.MinHeight(44), s.Padding(10, 14, 10, 14), s.Align(s.Center), s.Gap(12))
 	settingsBody   = s.Of(s.Width(s.Fill), s.Padding(12, 14, 12, 14), s.Gap(10))
 	settingsLabel  = s.Of(s.FontSize(14), s.TextColor(s.Palette.Text), s.NoShrink(true))
@@ -83,20 +83,23 @@ func setPreference(kind, value string) error {
 	return err
 }
 
-// reconnect 切到新的平台地址：落盘后旧地址的登录态与设备凭证作废，回到登录窗；
-// 地址没变返回 false。
+// reconnect 切到新的平台地址：分层配置切换（各服务器身份与授权各自保留，不串权限），
+// 重启执行层并按新服务器重建 web 会话；地址没变返回 false。
 func reconnect(raw string, t func(string) string) (bool, error) {
-	if strings.TrimSpace(raw) == "" {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
 		return false, errors.New(t("settings.invalid_server"))
 	}
-	switched, err := switchServer(raw)
+	before := cfg.Global.Host
+	next, err := cfg.SwitchServer(raw)
 	if err != nil {
 		return false, errors.New(t("settings.invalid_server"))
 	}
-	if !switched {
-		return false, nil
+	if next.Host == before {
+		return false, nil // 地址没变
 	}
-	signOutAll()
+	*cfg.Global = *next
+	restartWorkspace()
 	return true, nil
 }
 
@@ -114,6 +117,8 @@ func settingsView() {
 	busy := ui.NewSignal(false)
 	failure := ui.NewSignal("")
 	docs := ui.NewSignalFunc([]legalDoc(nil), nil)
+	// 历史服务器（servers/ 存档）：地址栏下方的可点列表，点击即填入并切换。
+	history := ui.NewSignalFunc([]cfg.ServerInfo(nil), nil)
 
 	// 本机配置：运行三项 + 四张访问授权表（规则行带稳定 ID，重排 / 删除时输入框不重建）。
 	snap := cfg.SettingsSnapshot()
@@ -143,6 +148,10 @@ func settingsView() {
 		_, legal, _ := appAuth.fetchConfig(ctx)
 		c.Post(func() { docs.Set(legal) })
 	}()
+	go func() {
+		list, _ := cfg.ListServers()
+		c.Post(func() { history.Set(list) })
+	}()
 
 	open := func(url string) { c.OpenURL(url) }
 	save := func() {
@@ -159,8 +168,7 @@ func settingsView() {
 				case err != nil:
 					failure.Set(err.Error())
 				case switched:
-					// 换了服务器：登录窗按新地址重搭，设置窗收起。
-					resetLogin()
+					// 换了服务器：restartWorkspace 已按新地址重建工作区与登录窗，设置窗收起即可。
 					closeSettings()
 				default:
 					signedIn.Set(appAuth.signedIn())
@@ -297,6 +305,12 @@ func settingsView() {
 					ui.Column().Style(settingsBody).Children(func() {
 						ui.Text(t("settings.server_address")).Style(settingsLabel)
 						ui.TextInput(server).Placeholder("https://ivec-ai.com").Style(loginInput)
+						ui.For(history, func(sv cfg.ServerInfo) string { return sv.Key }, func(sv cfg.ServerInfo) {
+							loginTextButton(sv.Host, loginLink, func() {
+								server.Set(sv.Host)
+								save()
+							})
+						})
 						ui.ButtonBase().Style(settingsAction).OnClick(save).Children(func() {
 							ui.Show(busy, func() { ui.Spinner().Style(s.Width(14), s.Height(14)) })
 							ui.Text(t("settings.save_reconnect"))
@@ -346,12 +360,12 @@ func settingsView() {
 							ui.Row().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(8))).Children(func() {
 								ui.Text(t("settings.grant_" + kind)).Style(settingsLabel)
 								ui.Spacer()
+								loginTextButton(t("settings.add"), loginLink, func() { addRule(kind) })
 								ui.Row().Style(s.Width(168)).Children(func() {
 									segmented(policy[kind], []segment{{cfg.PolicyDeny, t("settings.policy_deny")}, {cfg.PolicyOpen, t("settings.policy_open")}}, func(v string) { policy[kind].Set(v) })
 								})
 							})
 							ui.For(rules[kind], func(r grantRule) int { return r.ID }, func(r grantRule) { ruleRow(kind, r) })
-							loginTextButton(t("settings.add"), loginLink, func() { addRule(kind) })
 						})
 					}
 					ui.ButtonBase().Style(s.Of(settingsAction, s.Width(s.Fill))).OnClick(saveLocal).Children(func() {

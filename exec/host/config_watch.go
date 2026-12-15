@@ -10,8 +10,9 @@ import (
 	"github.com/veypi/aic-pod/core/cfg"
 )
 
-// 命令配置热加载：设备所有者改 ~/.aic/config.yaml 的 commands/command_config
+// 命令配置热加载：设备所有者改 ~/.aic/global_config.yaml 的 commands/command_config
 // 段后，统一 command hub 按定义差异重装配；未落盘的运行期命令保留。
+// commands 属本机项（只在 global 层），服务器层没有这段，所以只需监听全局文件。
 //
 // 边界（刻意收窄）：只覆盖命令段。权限域（exec/fs/net/ssh）与其它配置域参与
 // permissionState 编译，仍需重启后端才生效——那是安全边界，不是功能缺口。
@@ -101,7 +102,7 @@ func (g *configReloadGate) applied(fingerprint string) {
 
 // watchCommandConfig 轮询配置文件指纹，变化时重装配统一命令段。
 func (c *Client) watchCommandConfig(ctx context.Context) {
-	path, err := cfg.Path()
+	path, err := cfg.GlobalPath()
 	if err != nil {
 		return
 	}

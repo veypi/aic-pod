@@ -201,7 +201,10 @@ func asAuthError(err error, target **authError) bool {
 }
 
 // fakeOpaque 是 OPAQUE WASM 的假实现：按方法名回固定消息，并记下调用。
-type fakeOpaque struct{ calls [][]any }
+type fakeOpaque struct {
+	calls    [][]any
+	releases int
+}
 
 func (f *fakeOpaque) call(method string, args ...any) (json.RawMessage, error) {
 	f.calls = append(f.calls, append([]any{method}, args...))
@@ -217,6 +220,9 @@ func (f *fakeOpaque) call(method string, args ...any) (json.RawMessage, error) {
 	}
 	return nil, fmt.Errorf("unexpected OPAQUE call %s", method)
 }
+
+// release 记一次释放：密码仪式结束即释放桥窗口（WASM 运行时占 160+ MB）。
+func (f *fakeOpaque) release() { f.releases++ }
 
 type recorded struct {
 	Path string
@@ -263,6 +269,9 @@ func TestLoginPassword(t *testing.T) {
 	if want := [][]any{{"loginInit", "secret"}, {"loginFinish", "l1", "server-message"}}; !reflect.DeepEqual(opaque.calls, want) {
 		t.Fatalf("OPAQUE 调用 = %v", opaque.calls)
 	}
+	if opaque.releases != 1 {
+		t.Fatalf("桥释放次数 = %d，want 1（仪式结束即释放）", opaque.releases)
+	}
 	if len(*log) != 2 || (*log)[0].Path != "/vb/api/auth/password/login/begin" || (*log)[1].Path != "/vb/api/auth/password/login/finish" {
 		t.Fatalf("请求 = %+v", *log)
 	}
@@ -281,6 +290,9 @@ func TestRegister(t *testing.T) {
 	}))
 	if want := [][]any{{"registrationInit", "secret"}, {"registrationFinalize", "r1", "server-message"}}; !reflect.DeepEqual(opaque.calls, want) {
 		t.Fatalf("OPAQUE 调用 = %v", opaque.calls)
+	}
+	if opaque.releases != 1 {
+		t.Fatalf("桥释放次数 = %d，want 1（仪式结束即释放）", opaque.releases)
 	}
 	if len(*log) != 2 || (*log)[0].Path != "/vb/api/auth/password/register/begin" || (*log)[1].Path != "/vb/api/auth/password/register/finish" {
 		t.Fatalf("请求 = %+v", *log)

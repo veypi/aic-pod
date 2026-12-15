@@ -19,9 +19,10 @@ var (
 // 登录后 enterWorkspace 加载平台页并显示。
 func open() {
 	home := cfg.Global.HomeURL()
-	// 两窗共用同一具名 session：同源同存储，SharedWorker 才能共享；
-	// 存储按实例名隔离（见 isolate）。
-	web := mygo.NewSession(appName)
+	// 每个服务器一个独立、持久化的 WebView2 profile（具名 session）：登录 cookie
+	// 随 profile 落盘、按服务器隔离，切换时随 session 自动加载，无需手动存档/恢复。
+	// 两窗共用同一 session：同源同存储，SharedWorker 才能共享。
+	web := mygo.NewSession(appName + "-" + cfg.ServerKey(cfg.Global.Host))
 	appHost.attach(web, nil)
 	signedIn := appAuth.signedIn()
 	start := home
@@ -56,7 +57,7 @@ func open() {
 	go func() {
 		// 记一行：原生「跟随系统」与 webview 的 navigator.language 应当同源，便于排查两边语言不一致。
 		if lang, err := mygo.EvalAs[string](win.Page(), "navigator.language"); err == nil {
-			logv.Info().Msgf("界面语言：用户首选 %v，webview navigator.language=%s", mygo.App.PreferredLanguages(), lang)
+			logv.Info().Msgf("界面语言：用户首选 %v，应用 %s，webview navigator.language=%s", mygo.App.PreferredLanguages(), mygo.App.Locale(), lang)
 		}
 	}()
 	// 图标：终端里跑的裸二进制没有 .app 可读，macOS 会给 Dock 一个通用图标；这里运行期补上。
@@ -82,8 +83,8 @@ func open() {
 		default:
 		}
 	})
-	go link(web, trigger)
-	installTray()
+	startLink(web, trigger)
+	trayOnce.Do(installTray)
 	if signedIn {
 		ensureKeepalive()
 	} else {

@@ -63,7 +63,7 @@ func isolateConfigDir(t *testing.T) {
 // writeRawConfig 写入原始配置文本（可为坏 YAML）。
 func writeRawConfig(t *testing.T, body string) {
 	t.Helper()
-	p, err := cfg.Path()
+	p, err := cfg.GlobalPath()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestConfigSetRejectsBadValues(t *testing.T) {
 		t.Run(body, func(t *testing.T) {
 			isolateConfigDir(t)
 			writeRawConfig(t, "host: https://ivec-ai.com\n")
-			p, _ := cfg.Path()
+			p, _ := cfg.GlobalPath()
 			before, _ := os.ReadFile(p)
 			if err := withStdin(t, body, runConfigSet); err == nil {
 				t.Fatalf("invalid settings accepted: %s", body)
@@ -204,7 +204,7 @@ func TestSaveLandsDespiteLegacyOrBrokenFile(t *testing.T) {
 			if index != 0 {
 				return
 			}
-			p, _ := cfg.Path()
+			p, _ := cfg.GlobalPath()
 			data, err := os.ReadFile(p)
 			if err != nil {
 				t.Fatal(err)
