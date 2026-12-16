@@ -6,7 +6,6 @@ SRC="${VBASE_UI:-${ROOT}/../vbase/ui/assets}"
 FILES=(opaque.wasm wasm_exec.js opaque-bridge.js opaque-bridge.html)
 TARGETS=(
   "${ROOT}/client-bridge/opaque"
-  "${ROOT}/desktop/opaque"
   "${ROOT}/mobile/ios/IvecAI/Resources/Opaque"
   "${ROOT}/mobile/harmonyos/entry/src/main/resources/rawfile/opaque"
   "${ROOT}/mobile/android/app/src/main/assets/opaque"

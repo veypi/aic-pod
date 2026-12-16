@@ -80,6 +80,12 @@ func reconcile(web *mygo.Session, seen bool, lastDerive time.Time) (bool, time.T
 	if token == "" {
 		return true, lastDerive // access token 过期，页面会自己刷新；下一轮再来
 	}
+	// 已登录且登录窗还开着（三方授权回跳 / 密码登录后）：进工作区收尾。
+	// 放在 reconcile（link goroutine）而不是 webview 导航回调里——导航回调中做
+	// signedIn + enterWorkspace 会在 Windows WebView2 上死锁（登录转圈、设置白屏）。
+	if loginWin.Load() != nil {
+		enterWorkspace()
+	}
 	cur := creds.Current()
 	uid, _ := tokenUID(token)
 	if !seen {
@@ -148,6 +154,11 @@ func credentialInvalid() bool {
 	if !ok {
 		return false
 	}
+	// 持续 Authorization Violation 也算：pod 初次连接把它当暂时性（NATS 槽位未释放）
+	// 退避重试，但运行期持续鉴权拒绝就是凭证问题（与平台不匹配/被吊销）——必须
+	// 重新派生，否则旧凭证一直失效、只能用户手动删配置才能自愈（2026-12-16 踩中）。
+	// Derive 对仍有效的凭证会重用（reused=true，无害），对失效/不匹配的才派新凭证。
 	return strings.Contains(st.LastError, "invalid credential key") ||
-		strings.Contains(st.LastError, "credential expired or revoked")
+		strings.Contains(st.LastError, "credential expired or revoked") ||
+		strings.Contains(st.LastError, "Authorization Violation")
 }

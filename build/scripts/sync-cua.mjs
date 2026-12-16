@@ -1,20 +1,22 @@
 #!/usr/bin/env node
 /**
- * sync-cua.mjs — 把固定版本的 cua-driver 发行物同步到 desktop/vendor/cua/<platform>/
+ * sync-cua.mjs — 把固定版本的 cua-driver 纯二进制（-binary 资产）同步到
+ * resources/<mygo 平台>/aic_cua/，供 MyGo 桌面版内嵌（mygo build 打进产物资源目录）。
  *
- * 用途：内置进安装包（electron-builder extraResources → resources/cua/），运行时由
- * main.js 注入 AIC_CUA_BUNDLE_DIR，Pod 直接启动官方 cua-driver mcp。
+ * 运行时由 cmd/aic 注入 AIC_CUA_BUNDLE_DIR，cua 启动器以 embedded 模式
+ * （CUA_DRIVER_EMBEDDED=1）spawn 官方 cua-driver：macOS 的 TCC 授权归宿主
+ * com.ivec.ai，与系统已装的 CuaDriver（com.trycua.driver）完全隔离。
  *
- * 版本固定 + sha256 校验：desktop/cua.json（升级 = 改 tag/sha256 后重跑；--force 强制重下）。
- * 布局（vendor/ 已 gitignore，不进仓库）：
- *   vendor/cua/darwin/CuaDriver.app + LICENSE  ← darwin-universal.tar.gz
- *     （Developer ID 签名 + 公证，ditto 原样拷贝保持签名；TCC 授权归 com.trycua.driver）
- *   vendor/cua/win32/cua-driver.exe + LICENSE  ← windows-x86_64.zip
- *   vendor/cua/linux/cua-driver + LICENSE      ← linux-x86_64.tar.gz
- *   仅复制 keep 集合与上游许可证、第三方声明。
+ * 版本固定 + sha256 校验：build/cua.json（升级 = 改 tag/sha256 后重跑；--force 强制重下）。
+ * 平台：--platform <mygo 平台目录>（darwin/darwin-arm64/windows-amd64/linux-amd64），
+ * 缺省按构建机；darwin 为 universal 纯二进制，输出 resources/darwin/aic_cua（全架构共享）。
+ * 布局（resources/<平台>/ 的生成物已 gitignore，不进仓库）：
+ *   darwin/aic_cua/{cua-driver, cua-cursor-theme}   ← darwin-universal-binary.tar.gz
+ *   windows-amd64/aic_cua/{cua-driver.exe, ...}     ← windows-x86_64-binary.zip
+ *   linux-amd64/aic_cua/{cua-driver, ...}           ← linux-x86_64-binary.tar.gz
+ *   仅复制 keep 集合与上游许可证、第三方声明（SDK dylib/node runtime 不需要，走 MCP stdio）。
  *
- * 幂等：vendor/cua/.stamp-<platform> 记录 tag+file+sha256，命中即跳过
- * （stamp 放平台目录外，不随安装包分发）。
+ * 幂等：resources/<平台>/.stamp-aic_cua 记录 tag+file+sha256，命中即跳过。
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -24,19 +26,28 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { extractTarGz, extractZip } from "./extract-archive.mjs";
 
-const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const cfg = JSON.parse(fs.readFileSync(path.join(desktopDir, "cua.json"), "utf8"));
+const buildDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const rootDir = path.resolve(buildDir, "..");
+const cfg = JSON.parse(fs.readFileSync(path.join(buildDir, "cua.json"), "utf8"));
 
-const platformKey =
-  process.platform === "darwin" ? "darwin" : process.platform === "win32" ? "win32" : "linux";
+// --platform <mygo 平台目录>：darwin / darwin-arm64 / windows-amd64 / linux-amd64。
+// 缺省按构建机平台。cua.json 的资产按 darwin/win32/linux 索引；darwin 是 universal
+// 纯二进制，统一输出到 resources/darwin/aic_cua（全 darwin 架构共享）。
+const platformArg = process.argv.indexOf("--platform");
+const mygoPlatform = platformArg > -1
+  ? process.argv[platformArg + 1]
+  : (process.platform === "darwin" ? "darwin" : process.platform === "win32" ? "windows-amd64" : "linux-amd64");
+const platformKey = mygoPlatform.startsWith("darwin") ? "darwin" : mygoPlatform.startsWith("windows") ? "win32" : "linux";
 const asset = cfg.assets[platformKey];
 if (!asset) {
-  console.error(`[sync-cua] desktop/cua.json 缺少 ${platformKey} 资产配置`);
+  console.error(`[sync-cua] build/cua.json 缺少 ${platformKey} 资产配置`);
   process.exit(1);
 }
 
-const destDir = path.join(desktopDir, "vendor", "cua", platformKey);
-const stampPath = path.join(desktopDir, "vendor", "cua", `.stamp-${platformKey}`);
+const resourcesRoot = path.join(rootDir, "resources");
+const outPlatform = platformKey === "darwin" ? "darwin" : mygoPlatform;
+const destDir = path.join(resourcesRoot, outPlatform, "aic_cua");
+const stampPath = path.join(resourcesRoot, outPlatform, `.stamp-aic_cua`);
 const stamp = `${cfg.tag} ${asset.file} ${asset.sha256}`;
 const force = process.argv.includes("--force");
 
@@ -97,8 +108,10 @@ try {
       copyEntry(path.join(payloadRoot, name), path.join(destDir, name));
     }
   }
+  // -binary 资产不含合规文件，从上游仓库补（MIT 许可 + 第三方声明必须随二进制分发）。
+  await downloadLicenses(destDir);
   fs.writeFileSync(stampPath, `${stamp}\n`);
-  console.log(`[sync-cua] → ${path.relative(desktopDir, destDir)} (${asset.payload})`);
+  console.log(`[sync-cua] → ${path.relative(rootDir, destDir)} (${asset.payload})`);
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
@@ -121,6 +134,19 @@ async function download(dest, url) {
   } catch (err) {
     console.error(`[sync-cua] 下载失败：${err.message}\n  手动下载后重跑：node scripts/sync-cua.mjs --asset <下载的文件>\n  URL: ${url}`);
     process.exit(1);
+  }
+}
+
+// downloadLicenses 补齐 -binary 资产不含的合规文件（上游仓库 main 分支；MIT 许可与
+// 第三方声明稳定）。下载失败即失败——合规文件必须随二进制分发。
+async function downloadLicenses(destDir) {
+  const files = [
+    ["https://raw.githubusercontent.com/trycua/cua/main/LICENSE.md", "LICENSE"],
+    ["https://raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/rust/THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"],
+  ];
+  for (const [url, name] of files) {
+    console.log(`[sync-cua] 合规文件: ${name}`);
+    await download(path.join(destDir, name), url);
   }
 }
 

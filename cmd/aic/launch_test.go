@@ -16,13 +16,13 @@ func TestBundleIdentifier(t *testing.T) {
 	plist := `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 	<key>CFBundleName</key><string>ivec ai</string>
-	<key>CFBundleIdentifier</key><string>ai.ivec.desktop</string>
+	<key>CFBundleIdentifier</key><string>com.ivec.ai</string>
 </dict></plist>`
 	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(plist), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	exe := filepath.Join(contents, "MacOS", "aic")
-	if got := bundleIdentifier(exe); got != "ai.ivec.desktop" {
+	if got := bundleIdentifier(exe); got != "com.ivec.ai" {
 		t.Fatalf("bundleIdentifier = %q", got)
 	}
 	// 不在 .app 里（CLI 软链、go build 产物）→ 空
@@ -44,7 +44,7 @@ func TestLaunchedAsAppNeedsOwnBundleID(t *testing.T) {
 	if launchedAsApp() {
 		t.Fatal("terminal-inherited bundle id must not count as an app launch")
 	}
-	t.Setenv("__CFBundleIdentifier", "ai.ivec.desktop")
+	t.Setenv("__CFBundleIdentifier", "com.ivec.ai")
 	if launchedAsApp() {
 		t.Fatal("test binary is not inside an .app")
 	}

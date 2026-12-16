@@ -67,12 +67,14 @@ func main() {
 	if err := cfg.MigrateLegacy(); err != nil {
 		logv.Warn().Msgf("legacy config migration: %v", err)
 	}
+	var loadedHost string
 	if loaded, err := cfg.LoadFile(); err == nil {
 		*cfg.Global = *loaded
+		loadedHost = loaded.Host
 	}
 
-	// 子命令（2026-09-22 去本地管理 API）：设置面与绑定直接读写 config.yaml，
-	// Electron 设置窗口由主进程 spawn 这些子命令（无端口、无 code、无常驻服务）。
+	// 子命令（2026-09-22 去本地管理 API）：设置面与绑定直接读写分层配置，
+	// 无端口、无 code、无常驻本地管理服务。
 	cfgCmd := cmd.SubCommand("config", "read or write config.yaml")
 	cfgCmd.SubCommand("get", "print effective configuration as JSON").Command = func() error { return runConfigGet() }
 	cfgCmd.SubCommand("set", "apply settings JSON from stdin to config.yaml").Command = func() error { return runConfigSet() }
@@ -135,6 +137,11 @@ func main() {
 		}
 		logv.Error().Msg(err.Error())
 		os.Exit(2)
+	}
+	// env/flag 覆盖了 host 时，LoadFile 按旧 host 加载的 key 与新 host 不匹配——
+	// 清空让 reconcile 重新派生（否则拿旧服务器的凭证连新服务器，NATS 必 Authorization Violation）。
+	if loadedHost != "" && cfg.Global.Host != loadedHost {
+		cfg.Global.Key = ""
 	}
 	cfg.Global.ApplyConfigIssues(cmd.ConfigIssues())
 	for _, issue := range cmd.ConfigIssues() {

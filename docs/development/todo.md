@@ -14,17 +14,14 @@
 - **HarmonyOS**：P0 工程与未签名 HAP 构建已完成并于 2026-12-05 复验；待模拟器 / 真机全流程、阶段 6 能力、签名 signed.app 与 AGC 发布验收。
 - **三端共同**：按 [mobile.md](mobile.md) 的验收矩阵验证登录持久化、单一刷新、登出 / 注销 / 账户切换、受信任 origin、生命周期与无网络降级。
 
-### macOS 分发签名与公证（2026-11-05）
+### MyGo 桌面分发验收（2026-12-16）
 
-Desktop 的 mac 产物改为 Developer ID 签名 + Apple 公证（代码已落地）：afterPack 钩子按可用
-证书分流真签名/ad-hoc，并给 `Contents/Resources` 下的裸 Mach-O 补签（osx-sign 不签
-Resources，不补会被公证拒）；`electron-builder.yml` 置 hardenedRuntime + entitlements +
-notarize；2025 起的 G2 签发链证书随仓库（`desktop/build/certs/`）带走；CI 已接入
-G2 链导入、公证凭据与验签步骤。完整方案见 [macos-signing.md](macos-signing.md)。
+MyGo macOS DMG、Windows 单 exe、Linux tar.gz/deb/rpm 已在 mbp 以已发布依赖实际构建；macOS
+ad-hoc strict 验签通过。CI 已改为 Developer ID + `aic-notary` profile 的签名公证流程，公开 G2
+链证书在 `build/certs/`。方案见 [macos-signing.md](macos-signing.md)。
 
-待办：CI 首次跑通验证（本地 mbp 钥匙串信任库异常，签名改由 runner 执行）；GitHub Secrets
-配置与推送许可；notary 是否接受混编 Team ID 的嵌套第三方 app（Chrome for Testing /
-CuaDriver）实测；p12 口令轮换。
+待办：正式 tag 的 GitHub runner 签名/Apple 公证首跑；干净机器安装与登录验收；Windows/Linux
+图形和 CUA 权限实机验收；p12 口令轮换。
 
 ### 官方包预装后的收尾（2026-11-02）
 

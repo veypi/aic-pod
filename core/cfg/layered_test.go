@@ -9,12 +9,12 @@ import (
 
 func TestServerKey(t *testing.T) {
 	cases := map[string]string{
-		"http://localhost:4002":    "localhost_4002",
+		"http://localhost:4002":    "localhost_4002_http",
 		"https://ivec-ai.com":      "ivec-ai.com",
 		"https://ivec-ai.com:443":  "ivec-ai.com",
-		"http://ivec-ai.com:80":    "ivec-ai.com",
+		"http://ivec-ai.com:80":    "ivec-ai.com_http",
 		"https://ivec-ai.com:8443": "ivec-ai.com_8443",
-		"http://192.168.31.3:4002": "192.168.31.3_4002",
+		"http://192.168.31.3:4002": "192.168.31.3_4002_http",
 		"https://IVEC-AI.com":      "ivec-ai.com",
 		"https://ivec-ai.com/":     "ivec-ai.com",
 		"ivec-ai.com":              "ivec-ai.com",
@@ -24,6 +24,15 @@ func TestServerKey(t *testing.T) {
 		if got := ServerKey(host); got != want {
 			t.Errorf("ServerKey(%q) = %q, want %q", host, got, want)
 		}
+	}
+	if ServerKey("https://example.com/a") == ServerKey("https://example.com/b") {
+		t.Fatal("different server paths must not share a profile")
+	}
+	if ServerKey("https://example.com/a/") != ServerKey("https://EXAMPLE.com/a") {
+		t.Fatal("equivalent server URLs must share a profile")
+	}
+	if ServerKey("http://example.com") == ServerKey("https://example.com") {
+		t.Fatal("different schemes must not share a profile")
 	}
 }
 

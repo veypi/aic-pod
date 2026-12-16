@@ -30,11 +30,14 @@ go.work.sum
 # go-winres generated Windows resources (built by make windows-amd64)
 cmd/aic/rsrc_*.syso
 
-# Electron desktop（Node 依赖 + Go 后端二进制，make backend-bin 产出）
-desktop/node_modules/
-desktop/bin/
-# 临时国内镜像配置（网络恢复后删除）
-desktop/.npmrc
+# MyGo / CUA 构建期生成资源（make mygo-resources-* 重建）
+core/cuares/embed/
+resources/darwin/
+resources/darwin-arm64/
+resources/darwin-amd64/
+resources/linux-amd64/
+resources/linux-arm64/
+resources/windows-amd64/
 
 # Editor/IDE
 .idea/
@@ -44,8 +47,8 @@ dist
 
 # macOS
 .DS_Store
-desktop/build/*.provisionprofile
-desktop/build/*.p12
+build/*.provisionprofile
+build/*.p12
 
 # 移动端签名材料（私钥与证书，禁止入库；口令见 signing/PASSWORDS.md，本地私密）
 signing/

@@ -24,19 +24,19 @@ and the shared manifest parser lives in `aic-skills/manifest`.
 
 ## Layout
 
-- `core/` — shared kernel: `cfg` (one config file) and `protocol` (wire contracts); `creds` owns
-  the device credential.
+- `core/` — shared kernel: layered `cfg` (global + per-server files), `protocol` (wire
+  contracts), `creds` (device credential), and `cuares` (generated desktop CUA resources).
 - `exec/` — the optional execution layer (device host, execution engine, fsx/hostfs, rtc,
   mcpx/vtools, gitx/sshx, imageutil, walkrules); `exec/pod` assembles the host session.
 - `cmd/aic/` — the single binary `aic` (`go build ./cmd/aic`): the `config` / `bind` / `unbind`
-  settings surface, the execution-layer lifecycle commands (`start` / `stop` / `restart` / `status` / `gui`,
+  settings surface, the execution-layer lifecycle commands (`start` / `stop` / `restart` / `status`,
   `cmd/aic/lifecycle.go`), and the terminal interaction layer entry (`agent`, `cmd/aic/agent.go`).
 - `interact/` — the CLI interaction layer kernel (session client + SSE + REPL). Orthogonal to the
   execution layer: it only uses `core/cfg` / `core/protocol`, never `exec/host` or `exec/execution`; no local
   execution, no command forwarding, no execution-layer status in the REPL.
-- `desktop/` — Electron shell with the Go backend as a child process, plus the settings UI and
-  packaging (`electron-builder.yml`, `cua.json`). `node_modules/` and
-  `vendor/` are build artifacts: do not scan, link or "fix" them.
+- `gui/` — MyGo native login/settings/tray windows plus the platform WebView; GUI and execution
+  layer share one process. `build/` holds MyGo entitlements, public CA certificates and the
+  fixed-version CUA downloader; generated binaries stay out of Git.
 - `docs/` — Chinese design and operational docs, unified layout (shared across the ivec
   repos): `index.md` is the map; `architecture/overview.md` (current architecture),
   `reference/` (`host-sandbox.md` = security/authorization contract, `hosts-tools.md` =
@@ -47,7 +47,8 @@ and the shared manifest parser lives in `aic-skills/manifest`.
   this file; completed changes go to the changelog, future plans only to
   `docs/development/todo.md`. Move a document ⇒ update every `docs/...` pointer in code
   comments in the same turn.
-- `Makefile`, `Dockerfile`, `resources/` (icons + `winres.json`), `desktop/scripts/` (packaging hooks), `dist/` (build output).
+- `Makefile`, `Dockerfile`, `resources/` (generated platform resources + `winres.json`),
+  `build/scripts/` (resource sync), `dist/` (build output).
 
 ## Build & test
 
@@ -57,13 +58,12 @@ go build ./cmd/aic ; go run ./cmd/aic
 
 make             # cli for the current platform → dist/aic-cli-<os>-<arch>
 make cli-all     # cli for every platform
-make backend-bin ; make desktop-deps ; make desktop-darwin-arm64 ; make desktop-windows-amd64
+make mygo-darwin-arm64 ; make mygo-windows-amd64 ; make mygo-linux-amd64
 make docker-build ; make docker-push ; make release ; make clean ; make help
 ```
 
-- Go 1.27 (see `go.mod`). The desktop build needs Node 22+; Windows CLI resources need `go-winres`
-  (`cmd/aic/rsrc_windows_amd64.syso`); the Windows desktop build needs `mingw-w64`
-  (`brew install mingw-w64`).
+- Go 1.27 (see `go.mod`). Desktop resource sync needs Node 22+; Windows CLI resources need
+  `go-winres`. MyGo builds desktop targets without cgo or Electron.
 - Sandbox behavior needs real backends: Seatbelt on macOS, bubblewrap + usable user namespaces on
   Linux, a real token/handles on Windows. Cross-compiling is not verification — write "not
   verified" instead of "passes".
@@ -71,7 +71,8 @@ make docker-build ; make docker-push ; make release ; make clean ; make help
 - **Fixture names must avoid the built-in credential deny patterns** (`*.pem`, `.env`, `id_rsa*`,
   `.ssh/**`, …). The exec sandbox denies writes to those paths, so such a case fails with EPERM and
   looks like a product bug. This bites whenever a test writes a `.env`-style temp file.
-- Desktop shell tests: `node --test desktop/*.test.cjs` (`host-state`, `backend-startup`).
+- Desktop UI tests: `go test ./gui`; embedded resources: run the matching
+  `make mygo-resources-<os>-<arch>` target, then `go test -tags=aic_desktop ./core/cuares ./exec/host ./gui`.
 
 ## Invariants (do not break without an explicit decision)
 
@@ -96,9 +97,8 @@ make docker-build ; make docker-push ; make release ; make clean ; make help
   unsupported platform capabilities are distinct; an unsupported vbox policy rejects only the
   dependent native command before launch and never disables unrelated commands, drops rules or
   reroutes to another command implementation.
-- **No local listening port**: the settings surface is the shared config file plus
-  `aic config`/`aic bind` (the desktop window spawns the same subcommands over Electron IPC). Do
-  not reintroduce a local management API.
+- **No local listening port**: the settings surface is the layered config files plus native
+  MyGo settings and `aic config`/`aic bind`. Do not reintroduce a local management API.
 - **Lifecycle semantics**: bare `aic` = Agent REPL on an interactive TTY, `start` otherwise
   (never foreground-blocking). Foreground requires explicit `aic start -foreground`; there is
   no daemonize path. Service units (systemd / launchd plist) and the Docker ENTRYPOINT must use that
@@ -111,21 +111,17 @@ make docker-build ; make docker-push ; make release ; make clean ; make help
   wire changes bump the version, and `core/protocol/tool` `Request{protocol, request_id, action,
   exec|cancel_id|fs}` stays the single action face — exec carries the whole script only, native fs
   goes through the same face.
-- **Version source of truth is `git describe`**, injected into `cfg.Version` at build time (the
-  fallback default lives in `core/cfg/config.go`, with a `v` prefix). `desktop/package.json` is a second
-  stored copy — electron-builder takes the product version from it — synced only by `make
-  desktop-version` (the desktop make targets run it; packaging that bypasses make ships a stale
-  version). Pushing a `v*` tag triggers the release workflow.
+- **Version source of truth is `git describe`**, injected into `cfg.Version` for CLI builds and
+  passed as `mygo build -version` for desktop builds. The fallback lives in `core/cfg/config.go`;
+  `mygo.json` is only a development fallback. Pushing a `v*` tag triggers the release workflow.
 - **Skills are ordinary packages**: pod embeds no skill code and ships no package-specific
   branches. browser/cua/blender live in `aic-skills` as packages with their own services (browser
   drives Chrome over CDP; cua launches the official `cua-driver mcp`; blender runs the
   off-the-shelf `blender-mcp` service). The Pod only registers, starts and streams them: package commands are
-  vsh root commands, package streams are `<alias>:<stream>` RTC labels. The desktop build still
-  ships the runtime binaries (`desktop/*.json`) and injects their **executable paths**
-  (`AIC_BROWSER_PATH` for the bundled Chrome — the package only accepts a file path, never a
-  directory; `desktop/runtime-paths.cjs` is the single source of the per-platform file names).
-  The browser package otherwise falls back to `AGENT_BROWSER_EXECUTABLE_PATH` and the owner's
-  `~/.aic/browser/config.env`.
+  vsh root commands, package streams are `<alias>:<stream>` RTC labels. Desktop builds embed
+  CUA launchers and the pinned cua-driver via `core/cuares`; the build regenerates them from
+  `build/cua.json` (version + SHA-256). Browser keeps its package-owned Chrome discovery and
+  `AIC_BROWSER_PATH` / `AGENT_BROWSER_EXECUTABLE_PATH` fallbacks.
 - **MCP services are lazily started and shared**, and a service with `idle_timeout` is released
   after that much idleness (in-flight requests count as activity; a call renews it) — release is a
   control action and must not log as a failure. Skill packages declare their own `idle_timeout`
@@ -144,8 +140,7 @@ make docker-build ; make docker-push ; make release ; make clean ; make help
 - `docs/*.md` stay Chinese: they are the normative design/security docs, and the READMEs link to
   them directly.
 - `CHANGELOG.md`: one section per version (`## 未发布` while unreleased), breaking changes first,
-  and note anything that requires a device restart (e.g. backend-only changes need the desktop shell
-  rebuilt via `make backend-bin`).
+  and note anything that requires a device restart or a desktop rebuild.
 
 ## Commits & releases
 

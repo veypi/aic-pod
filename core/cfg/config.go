@@ -1,8 +1,8 @@
 // Copyright (C) 2025 veypi <i@veypi.com>
 // Distributed under terms of the MIT license.
 
-// Package cfg 是 aic-pod 的配置中心（cli/desktop 共用同一份配置）：
-// Options 结构体 + Global 全局有效配置，落盘 $HOME/.aic/config.yaml。
+// Package cfg 是 aic-pod 的配置中心（cli/desktop 共用同一份生效配置）：
+// Options 结构体 + Global 全局有效配置，落盘 global_config.yaml 与 servers/<key>/config.yaml。
 package cfg
 
 import (

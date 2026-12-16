@@ -13,7 +13,7 @@
 //	interact/      交互层内核：会话客户端 + SSE + 终端 REPL（与执行层正交）
 //	gui/           桌面界面：MyGo 窗口，与执行层同进程（aic start 的 GUI 形态）
 //	cmd/aic/       命令行入口（aic）：生命周期命令 + 设置面 + 终端 REPL
-//	desktop/       旧 Electron 壳：已被 gui/ 取代，待移除
+//	build/         MyGo 签名资源与固定版本 CUA 下载脚本
 //
 // 本地不监听任何端口：设置面 = config.yaml（Go 侧 flags 原子写）；变更生效 = 重启执行层。
 package pod

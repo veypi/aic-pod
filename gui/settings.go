@@ -376,12 +376,12 @@ func settingsView() {
 				})
 			})
 			ui.Show(func() bool { return len(docs.Get()) > 0 }, func() {
-				rows := make([]func(), 0, len(docs.Get()))
-				for _, d := range docs.Get() {
-					doc := d
-					rows = append(rows, settingsLinkRow(t("login."+doc.Kind), func() { open(doc.URL) }))
-				}
-				settingsSection(t("settings.privacy"), rows...)
+				settingsSection(t("settings.privacy"), func() {
+					ui.For(docs, func(d legalDoc) string { return d.Kind }, func(d legalDoc) {
+						doc := d
+						settingsLinkRow(t("login."+doc.Kind), func() { open(doc.URL) })()
+					})
+				})
 			})
 			settingsSection(t("settings.about"),
 				settingsRow(t("settings.version"), func() { ui.Text(cfg.Version).Style(settingsValue) }),

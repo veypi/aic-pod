@@ -1,5 +1,9 @@
 # 客户端桥与设备自动接入统一设计
 
+> 当前 Desktop 实现已迁到 `gui/`（MyGo 单进程）。本文 `aicHost` 协议与移动端契约仍有效；
+> 下文 Electron IPC、`desktop/*.cjs`、safeStorage 与 `aic ensure` 段落是历史实施记录，
+> 现行桌面配置/认证/生命周期见 `../architecture/interaction-exec.md`。
+
 > 2026-11-17 整篇重写。阶段 1（服务端）、阶段 2（Go Pod）、阶段 3（aic 客户端适配）、阶段 4（Desktop）与阶段 5 第一版（iOS / Android）已实施；阶段 6（其余原生能力）仍为待实施设计。
 > 2026-12-05 机制替换：Session Host（`s1.` CONNECT + `auth_mode` + 独立 protocol secret）退役；Desktop 改走「登录 → `POST /api/nc/ensure` → 派生静态设备凭证」。`libs/host/session_config.go`、`protocol/session_cred.go` 与 `natsauth` 的 session 分支已删除。第二至四章按新机制改写，其后的阶段记录保留为历史。
 > 2026-12-04 状态校正：iOS 阶段 5 基本落地，完整构建与设备验收待闭环；Android 第一版尚未构建验证；HarmonyOS P0 已落地并通过 Debug / Release 未签名 HAP 构建，设备验收与 signed.app 待做。三端统一产品设计与验收见 [mobile.md](mobile.md)。

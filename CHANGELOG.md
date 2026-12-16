@@ -2,8 +2,15 @@
 
 本仓库 0.x 阶段遵循 SemVer：破坏性变更进位 minor。
 发版改 `core/cfg/config.go` 的 `Version`（带 `v` 前缀）并在本文新增版本节；
-`desktop/package.json` 由 `make desktop-version` 从 `git describe` 自动同步。
+构建产物版本统一从 `git describe` 注入，桌面使用 `mygo build -version`。
 更早版本见 GitHub Releases。
+
+## 未发布
+
+- **桌面壳切换为 MyGo 单进程，Electron 整体移除**：原生登录、注册、设置、托盘与平台 WebView 和执行层同进程；macOS `.app` 兼具 CLI 软链，Windows 桌面版为纯 GUI 单 exe，Linux 使用 MyGo 标准包。删除 Electron 壳、Node 测试、`aic ensure/gui/wake` 旧入口和 electron-builder 发布链；CI 改为 MyGo macOS DMG / Windows exe / Linux tar.gz·deb·rpm，macOS 使用 Developer ID + `aic-notary` 公证 profile。
+- **分层配置与服务器切换**：`global_config.yaml` 保存本机项与当前服务器，`servers/<key>/config.yaml` 保存各平台凭证和授权；WebView session 按服务器隔离。ServerKey 区分 scheme、端口和路径部署；设备凭证写回纳入统一配置事务锁，避免与授权/设置保存互相覆盖。`AIC_STATE_DIR` 支持同机多实例。
+- **CUA 0.76.3 embedded + 预装启动器内嵌**：aic-skills 升 v0.4.13（cua 1.4.0），桌面版内嵌 browser/cua/cua_cast 启动器和 cua-driver 纯二进制；按包释放、恢复执行位并支持重复定版。macOS TCC 归 `com.ivec.ai`，CLI 显式路径和系统驱动保持 standalone。
+- **独立构建与 UI 收口**：vigo 升 v0.8.6，使用正式发布的 `flags.ApplyCfg`；`go mod tidy -diff`、全量 Go 测试、MyGo native UI vet、嵌入资源测试和三平台实际打包通过。登录协议列表改为响应式 `ui.For`，三方登录主窗流程与失效凭证重派生同步修正。
 
 ## v0.12.4（2026-12-13）
 

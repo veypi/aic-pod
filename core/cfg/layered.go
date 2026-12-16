@@ -7,6 +7,8 @@
 package cfg
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -44,8 +46,8 @@ func legacyPath() (string, error) {
 	return filepath.Join(dir, "config.yaml"), nil
 }
 
-// ServerKey 把平台地址规范成目录名：去默认端口（https:443 / http:80）、小写、
-// 端口用 _ 连接。http://localhost:4002 → localhost_4002；https://ivec-ai.com → ivec-ai.com。
+// ServerKey 把平台地址规范成目录名。HTTPS 根部署保留可读的主机名；HTTP 与非默认端口
+// 显式编码，路径部署追加规范化 URL 哈希，避免同主机的不同产品路径共享凭证和授权。
 func ServerKey(host string) string {
 	h := strings.TrimSpace(host)
 	if h == "" {
@@ -58,12 +60,28 @@ func ServerKey(host string) string {
 	if err != nil || u.Hostname() == "" {
 		return ""
 	}
-	name := strings.ToLower(u.Hostname())
+	scheme := strings.ToLower(u.Scheme)
+	hostname := strings.ToLower(u.Hostname())
+	name := strings.ReplaceAll(hostname, ":", "_")
 	port := u.Port()
-	if port == "" || (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {
-		return name
+	defaultPort := (scheme == "https" && port == "443") || (scheme == "http" && port == "80")
+	if port != "" && !defaultPort {
+		name += "_" + port
 	}
-	return name + "_" + port
+	if scheme != "https" {
+		name += "_" + scheme
+	}
+	path := strings.TrimSuffix(u.EscapedPath(), "/")
+	if path != "" {
+		canonical := scheme + "://" + hostname
+		if port != "" && !defaultPort {
+			canonical += ":" + port
+		}
+		canonical += path
+		sum := sha256.Sum256([]byte(canonical))
+		name += "_" + hex.EncodeToString(sum[:4])
+	}
+	return name
 }
 
 // ServerDir 返回某服务器的存档目录：$HOME/.aic/servers/<key>/。

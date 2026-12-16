@@ -22,6 +22,7 @@ import (
 	"sort"
 
 	"github.com/veypi/aic-pod/core/cfg"
+	"github.com/veypi/aic-pod/core/cuares"
 	aicskills "github.com/veypi/aic-skills"
 )
 
@@ -137,8 +138,20 @@ func (c *Client) preinstallCommandPackage(root string, state *commandPackageStat
 	// 旧包里的设备构建产物先带过来，随后被随发行预编译的二进制覆盖；
 	// 没有附带二进制的环境（如源码运行）仍可使用设备自行构建的 bin/。
 	preserveCommandPackageArtifacts(final, tmp)
-	if err := copyPreinstalledBinaries(tmp, id); err != nil {
-		return nil, err
+	// 桌面版按包释放内嵌启动器与驱动；显式 AIC_SKILL_BIN_DIR 优先，便于开发覆盖。
+	// CLI 无内嵌资源，回退到随发行附带的资源目录（AIC_SKILL_BIN_DIR / exe 旁 skill-bin）。
+	released := false
+	if (id == "cua" || id == "browser") && os.Getenv("AIC_SKILL_BIN_DIR") == "" {
+		var err error
+		released, err = cuares.Release(tmp, id)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !released {
+		if err := copyPreinstalledBinaries(tmp, id); err != nil {
+			return nil, err
+		}
 	}
 
 	record, exists := state.Packages[id]

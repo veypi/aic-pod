@@ -2,7 +2,7 @@
 
 统一架构：根目录只放 `README.md` / `README.en.md` / `CHANGELOG.md` / `AGENTS.md`，
 其余文档进 `docs/`，按 `architecture/`（架构设计）、`reference/`（契约规范）、
-`guides/`（使用操作）、`development/`（计划与过程文档）分类。桌面壳文档留在 `desktop/`。
+`guides/`（使用操作）、`development/`（计划与过程文档）分类。
 
 ## 入口
 
@@ -11,7 +11,6 @@
 | [README.md](../README.md) / [README.en.md](../README.en.md) | 定位、安装、设备接入、能力边界 | 部署或使用 pod 前 |
 | [AGENTS.md](../AGENTS.md) | 工程约定、构建测试、权限不变式、发版纪律 | 在本仓写代码前必读 |
 | [CHANGELOG.md](../CHANGELOG.md) | 已完成变更（含生效条件：重启设备 / 重建桌面壳） | 发版与升级时 |
-| [desktop/README.md](../desktop/README.md) | Electron 桌面壳：固定视口、窗口模型、打包 | 改桌面壳前 |
 
 ## architecture
 
@@ -45,7 +44,7 @@
 | [development/interaction-exec-plan.md](development/interaction-exec-plan.md) | 客户端分层的实施计划快照（历史记录，阶段已全部落地） | 考古用；现行结构见 architecture/interaction-exec.md |
 | [development/brand-assets.md](development/brand-assets.md) | 品牌素材（图标、字体等）的来源与使用约定 | 改图标、字体或对外物料前 |
 | [development/mobile.md](development/mobile.md) | iOS / Android / HarmonyOS 统一产品设计、平台映射、实施顺序与验收 | 改任一移动端或接原生能力前 |
-| [development/client-bridge.md](development/client-bridge.md) | 统一 `aicHost`、原生认证、设备接入的现行协议与实施记录 | 改客户端桥、登录态或 Host 接入前 |
+| [development/client-bridge.md](development/client-bridge.md) | 统一 `aicHost` 与移动端契约，含 Electron 历史实施记录（现行 Desktop 见 architecture/interaction-exec.md） | 改客户端桥、登录态或 Host 接入前 |
 | [development/mobile-signing.md](development/mobile-signing.md) | 移动端三端签名、证书与发布材料 | 创建签名工程或准备上架前 |
 | [development/macos-signing.md](development/macos-signing.md) | macOS 分发签名与公证方案（Developer ID + 公证 + CI 接入） | 改桌面壳 macOS 打包或接签名公证前 |
 | [development/baselines/](development/baselines/) | browser 稳定性/性能基线数据（JSON） | 对比回归数据时 |

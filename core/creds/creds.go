@@ -1,5 +1,5 @@
 // Package creds 是设备凭证状态的唯一所有者：执行层、交互层、界面都从这里读，
-// 也只有这里写。落盘在 config.yaml 的 key（flag/env 覆盖优先），同进程调用方
+// 也只有这里写。落盘在当前服务器配置层的 key（flag/env 覆盖优先），同进程调用方
 // 立刻看到新值。
 package creds
 
@@ -25,8 +25,10 @@ func Bind(key string) error {
 // Clear 清除设备凭证（保留 host / work_dir 等其余设置）。
 func Clear() error { return save("") }
 
-// save 写回 config.yaml（唯一落盘处）并同步 cfg.Global.Key。
+// save 写回当前服务器配置层并同步 cfg.Global.Key。
 func save(key string) error {
+	unlock := cfg.LockUpdate()
+	defer unlock()
 	o, err := cfg.LoadFile()
 	if err != nil {
 		return err

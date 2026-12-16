@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/veypi/aic-pod/core/cfg"
 	"github.com/veypi/aic-pod/core/protocol"
@@ -42,6 +43,32 @@ func readSavedKey(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return o.Key
+}
+
+func TestBindWaitsForConfigUpdate(t *testing.T) {
+	isolate(t)
+	_, key := newCredential("0006")
+	unlock := cfg.LockUpdate()
+	done := make(chan error, 1)
+	go func() { done <- Bind(key) }()
+	select {
+	case err := <-done:
+		unlock()
+		t.Fatalf("Bind completed while another config transaction held the lock: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Bind did not finish after releasing the config lock")
+	}
+	if got := readSavedKey(t); got != key {
+		t.Fatalf("saved key = %q", got)
+	}
 }
 
 func TestDeriveNewCredential(t *testing.T) {

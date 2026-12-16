@@ -380,7 +380,7 @@ func loginView() {
 					})
 					ui.Show(func() bool { return !registering.Get() && mode.Get() == modeCode }, func() {
 						ui.Column().Style(loginFields).Children(func() {
-							ui.TextInput(target).Placeholder(targetPlaceholder()).OnSubmit(submit).Style(loginInput)
+							ui.TextInput(target).Placeholder(targetPlaceholder).OnSubmit(submit).Style(loginInput)
 							codeRow(code, func() string { return codeKind(target.Get()) }, target.Get, "login")
 						})
 					})
@@ -412,15 +412,12 @@ func loginView() {
 							ui.Checkbox(agreed, "")
 							ui.Row().Style(s.Gap(4)).Children(func() {
 								ui.Text(t("login.agree")).Style(loginConsentText)
-								for i, d := range docs.Get() {
-									if i > 0 {
-										ui.Text(t("login.and")).Style(loginConsentText)
-									}
+								ui.For(docs, func(d legalDoc) string { return d.Kind }, func(d legalDoc) {
 									doc := d
 									ui.ButtonBase().Style(loginConsentLink).OnClick(func() { c.OpenURL(doc.URL) }).Children(func() {
 										ui.Text(t("login." + doc.Kind))
 									})
-								}
+								})
 							})
 						})
 					})
@@ -679,7 +676,9 @@ func signOutAll() {
 	openLogin()
 }
 
-// thirdParty 在应用内窗口里完成三方授权（与主窗口同一 web 会话）：回调落回平台后关窗进工作区。
+// thirdParty 在主窗口 webview 里完成三方授权：授权成功平台回跳首页，主窗自然落在
+// 已登录的平台页，无需独立授权小窗与关窗时机判断。授权期间保留原生登录窗作为取消
+// 授权的退路；授权成功后由主窗导航收尾（见 window.go 的 OnDidNavigate）关闭登录窗。
 func thirdParty(code string, fail func(string)) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -689,28 +688,16 @@ func thirdParty(code string, fail func(string)) {
 			fail(err.Error())
 			return
 		}
-		base, err := platform()
-		if err != nil {
+		win := main.Load()
+		if win == nil || win.Page() == nil {
+			fail("主窗口尚未就绪")
+			return
+		}
+		if err := win.Page().LoadURL(u); err != nil {
 			fail(err.Error())
 			return
 		}
-		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:  "登录",
-			URL:    u,
-			Width:  520,
-			Height: 680,
-			Page:   mygo.PageOptions{Session: appHost.session()},
-		})
-		win.Page().OnDidNavigate(func(to string) {
-			// 登录完成的信号是跳回平台前端页（redirect 目标，默认 /）。必须排除平台 API 与
-			// 三方回调路径——微信回调 /vb/callback/wechat、GitHub 的 SPA 回调页 /callback/github，
-			// 否则回调还在处理中（登录未完成）就提前关窗，主窗落到未登录的 /about。
-			if strings.HasPrefix(to, base) &&
-				!strings.Contains(to, "/vb/") &&
-				!strings.Contains(to, "/callback/") {
-				win.Destroy()
-				enterWorkspace()
-			}
-		})
+		win.Show()
+		win.Focus()
 	}()
 }

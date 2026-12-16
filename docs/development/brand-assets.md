@@ -23,9 +23,8 @@ favicon / 分享卡 / 网页 logo / 应用图标**共用同一份带底色的 SV
 | **平台 logo（矢量）** | `aic/ui/assets/logo.svg` | **唯一真源**：240×240，squircle 底 `#f1f8ff`（**占画布 84%**，96 段 path）+ 黑色描边标记（开口圆环 + A 字，stroke-width 12，**占画布 54%**） |
 | 暗色反色规则 | `aic/ui/assets/global.css` | `:root[theme="dark"]` 与 `body[theme="dark"]` 两套选择器都覆盖 `img.brand-mark` / `.brand-mark img`（主题属性有两个落点：`root.html` 写 documentElement，`layout/theme.html` 写 body） |
 | 网页引用 | favicon / og:image / twitter:image / JSON-LD logo / header / dock —— 全部指这一个 logo.svg | 只有一份，不分 favicon 版 |
-| 桌面端托盘 | `aic-pod/desktop/assets/trayTemplate.png` / `@2x.png`（macOS 模板单色，系统自动反色）、`tray.png`（Linux/Windows，黑标记透明底） | 托盘是唯一保留透明底的场景（要叠在系统托盘上） |
-| 桌面端应用图标 | `aic-pod/desktop/assets/icon.png` | 透明底 + 圆角 `#f1f8ff` 方块 + 黑标记 |
-| 旧 Agent 六边形图标 | `aic-pod/desktop/assets/icon-agent-hexagon.png` | 保留备查（Agent 运行时专用视觉），勿用于商店 |
+| 桌面端托盘 | `aic-pod/mobile/brand/ivec-tray-128.png`，由 `mobile/brand/brand.go` 嵌入 | 黑标记透明底；macOS 按模板图着色 |
+| 桌面端应用图标 | `aic-pod/mobile/brand/ivec-desktop-icon-{1024,512}.png`，由 MyGo / `brand.go` 使用 | 桌面专用 squircle，见下方导出约定 |
 
 ## 3. 图标包
 
@@ -38,7 +37,7 @@ favicon / 分享卡 / 网页 logo / 应用图标**共用同一份带底色的 SV
 | `ivec-desktop-icon-{1024,512,256}.png` | 桌面端应用图标 | squircle（占画布 84%，四周透明）+ `#f1f8ff` 底 + 黑标记（54%） |
 | `ivec-adaptive-fg-{432,1024}.png` | Android 自适应图标**前景层** | 透明底 + 黑标记，图形收在中心 66% 安全区（背景层用 `#f1f8ff`） |
 | `ivec-mark-{1024,512,256,128}.png` | 透明底标记 | 托盘 / 深色底反色等特殊场景 |
-| `ivec-tray-128.png` | 托盘图标 | 透明底 + 黑标记（已接入 `aic-pod/desktop/assets/tray.png`） |
+| `ivec-tray-128.png` | 托盘图标 | 透明底 + 黑标记（已接入 `aic-pod/mobile/brand/brand.go`） |
 
 **重跑方式**（mbp 上需 python3 + Pillow；系统自带 python3.9 带 PIL 11.3）：
 
@@ -64,4 +63,4 @@ mbp 上 **Chrome 不在 exec 白名单**（`denied: not in allowlist`）、`qlma
 
 - 应用名（商店 = 备案 = 软著）：**ivec AI**
 - 包名（三端统一）：**com.ivec.ai**
-- 代码层：**aic**；产品层：**ivec**；桌面端 `artifactName` 保持 `aic-desktop-*`
+- 代码层：**aic**；产品层：**ivec ai**；桌面产物由 MyGo slug 生成 `ivec-ai-*`

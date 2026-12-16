@@ -1,7 +1,7 @@
 // 本机设置面（原 settings 包，2026-10-06 批次 6 §4 并入 cfg——cfg 负责
 // 配置的读取、校验、修改与原子保存）：
-//   - cli 的 `aic config get|set` 子命令（Electron 设置窗口经主进程 spawn 调用）
-//   - 读写同一份 config.yaml；Apply 只落盘，生效由调用方重启后端进程完成
+//   - cli 的 `aic config get|set` 子命令与 MyGo 原生设置窗
+//   - 读写分层配置；Apply 只落盘，生效由调用方重启执行层完成
 package cfg
 
 import (

@@ -24,7 +24,7 @@ aic-pod 是 AIC 平台的设备端客户端：它通过 NATS WebSocket 主动连
 
 | 客户端 | 形态 | 核心能力 |
 | --- | --- | --- |
-| **desktop**（主产品） | Electron 壳 + Go 后端子进程 | exec（统一准入 + 命令策略 + 原生沙箱）、fs、browser、cua（原生 GUI 自动化） |
+| **desktop**（主产品） | MyGo 单进程原生界面 + 平台 WebView + 执行层 | exec（统一准入 + 命令策略 + 原生沙箱）、fs、browser、cua（原生 GUI 自动化） |
 | **cli** | 单二进制 `aic` | exec（统一准入 + 命令策略 + 原生沙箱，含 browser/cua/ssh/scp）、fs |
 
 设备 fs/exec 直接调用执行器和文件服务；独立服务使用 [MCP 连接](docs/reference/hosts-tools.md)。
@@ -64,12 +64,12 @@ docker run -d --name aic-pod -e KEY="<你的 KEY>" veypi/aic-pod:latest
 
 ## 配置
 
-CLI 与 Desktop 共享同一份配置文件：`os.UserConfigDir()/aic/config.yaml`
-（macOS: `~/Library/Application Support/aic/config.yaml`），任一端的修改（编辑文件 /
-页面绑定）另一端启动即生效。
+CLI 与 Desktop 共享状态根 `~/.aic`。配置分为 `global_config.yaml`（本机项与当前服务器）
+和 `servers/<key>/config.yaml`（该平台地址的 host、设备凭证与授权）；切换服务器不会串用
+另一台平台的凭证或权限。旧单文件 `config.yaml` 启动时自动迁移。
 
-解析由 vigo/flags 承担：`AutoRegister` 声明字段，`ConfigFile` 声明文件，`Parse` 统一合并，
-优先级：**显式 flag > 环境变量 > 配置文件 > 结构体默认**。
+解析由 vigo/flags 承担：`LoadCfg` 读全局层，`ApplyCfg` 叠加服务器层，`Parse` 再合并环境与
+命令行，优先级：**显式 flag > 环境变量 > 服务器配置 > 全局配置 > 结构体默认**。
 
 配置读取允许容错：未知字段忽略，错误字段使用默认值并保留其他有效字段；文件无法读取或
 YAML 整体损坏时使用默认配置启动，仍可用 `aic config get|set` 修复。读取时不覆盖原文件，
@@ -96,9 +96,9 @@ YAML 整体损坏时使用默认配置启动，仍可用 `aic config get|set` �
 > 统一 exec 准入、fs/net/ssh 配置归属、内置根与会话级临时 grant 语义见
 > [docs/reference/host-sandbox.md](docs/reference/host-sandbox.md)。
 
-本机不监听任何端口（2026-09-22 去本地管理 API）：设置面 = `UserConfigDir/aic/config.yaml`，
-CLI 用 `aic config get|set` / `aic bind|unbind` 读写（JSON/凭证走 stdin/stdout），
-desktop 设置窗经 Electron IPC spawn 同一套子命令；保存后重启后端进程生效。
+本机不监听任何端口：CLI 用 `aic config get|set` / `aic bind|unbind` 读写分层配置
+（JSON/凭证走 stdin/stdout），Desktop 使用同一份配置的原生 MyGo 设置窗；本机设置保存后
+重启执行层生效。
 
 ## 安全模型
 
@@ -129,8 +129,6 @@ aic start [-foreground]       # 启动执行层（有托管走 systemd/launchd�
 aic stop                       # 停止执行层（托管走服务管理器，否则按 state.json 的 pid 发 SIGTERM）
 aic restart [-foreground]     # 重启执行层
 aic status                           # 执行层状态（版本/托管/连接/工作目录，不打印凭证）
-aic gui                              # 拉起/聚焦桌面窗口（ivec）
-aic ensure                           # 从登录会话派生设备凭证（stdin JSON；写入 config.yaml，不回显）
 aic config get | config set          # 读写本机设置（JSON 走 stdin/stdout）
 aic bind | unbind                    # 绑定/解绑平台凭证（凭证走 stdin）
 aic version                          # 客户端版本
@@ -144,8 +142,8 @@ aic -key "<key>"                     # 临时参数覆盖
 `stop` 绝不对身份未核实的 pid 发信号。
 
 临时参数（-host / -key / -work_dir / -exec_timeout / -home_path，或对应环境变量）只影响本次运行；
-**永久生效请直接编辑 `UserConfigDir/aic/config.yaml`**（或 `aic config set` / desktop 设置窗，
-保存后重启后端生效）。
+**永久生效请编辑 `~/.aic/global_config.yaml` 或对应服务器配置**（也可用 `aic config set` /
+desktop 设置窗，保存后重启执行层生效）。
 
 ### 后台运行 (macOS/Linux)
 
@@ -204,7 +202,8 @@ browser 与 cua 是普通技能包（与第三方包同形态），由 Pod 启�
   通过 `cua_cast:view` 提供主桌面 H.264 实时流。Windows 使用 DXGI `ddagrab`，macOS 使用
   `avfoundation`，浏览器以 WebCodecs 硬解；不再使用截图轮询。测试期 FFmpeg 需在 PATH 中。
 
-Desktop 附带 Chrome 与官方原生程序；独立 CLI 按包内手册构建与安装。
+Desktop 内嵌 CUA 启动器与官方驱动；browser 的 Chrome 发现与运行环境见包内手册。独立 CLI
+使用随发行附带的设备启动器，上游运行依赖按包内手册安装。
 
 ```sh
 browser                            # 工具目录
@@ -218,33 +217,31 @@ cua                                # 工具目录
 普通 `go build ./cli` / `go run ./cli` 包含原生执行、文件服务与 MCP 服务注册。
 Pod 只内嵌官方预装包（browser/cua）的包内容，启动时定版到设备并铺入随发行预编译的
 `bin/<name>`；其余技能包的清单与程序源码都在 aic-skills 仓，设备侧 `commands install <id>` 后运行。
-Desktop 打包时附带浏览器运行时、官方原生程序与预装包设备程序，供对应技能包使用。
+Desktop 构建时把 CUA 启动器和官方驱动嵌入单进程应用，供技能包使用。
 
-产物：desktop 是主产品（`aic-*`），cli 是 `aic-cli-*`。
+产物：desktop 是 MyGo 应用，cli 是 `aic-cli-*`。
 
 ```bash
 make                            # cli 当前平台 → dist/aic-cli-<os>-<arch>
 make cli-all                    # cli 全平台（linux/darwin/windows × amd64/arm64）
-make desktop-darwin-arm64       # desktop macOS → dist/ivec.app + aic-desktop-darwin-arm64.dmg
-make desktop-darwin-amd64       # desktop macOS（Intel）
-make desktop-windows-amd64      # desktop Windows exe（需先: brew install mingw-w64）
-make desktop-all                # desktop 全平台（linux desktop 需容器/CI）
+make mygo-darwin-arm64          # desktop macOS → .app + DMG
+make mygo-windows-amd64         # desktop Windows 纯 GUI 单 exe
+make mygo-linux-amd64           # desktop Linux tar.gz / deb / rpm
 make docker-build               # 编译 cli + Docker 镜像
 make docker-push                # 推送镜像
 make release                    # 本地全量构建 + gh release create（需各平台工具链）
 make clean                      # 清理
 ```
 
-desktop 打包前自动同步 cua-driver 运行时（`desktop/cua.json` 固定版本 + sha256 →
-`vendor/cua → resources/cua`，三平台），供 cua 技能包拉起官方驱动；离线/受限网络用
-`npm run cua-sync -- --asset <已下载资产>`。
+desktop 打包前自动构建 CUA 启动器并同步 cua-driver（`build/cua.json` 固定版本 + sha256），
+生成物进入 `core/cuares/embed/<平台>` 后由 go:embed 打进应用；离线/受限网络用
+`node build/scripts/sync-cua.mjs --asset <已下载资产>`。
 
 **发版流程**：推送 tag `v*` 触发 CI（`.github/workflows/build.yml`）构建 desktop 全平台 +
-cli 全平台 并创建 GitHub Release；版本号只改 `cfg/config.go`（带 `v` 前缀），`desktop/package.json`
-由 `make desktop-version` 从 git describe 自动同步。
+cli 全平台并创建 GitHub Release；版本来自 git describe，分别注入 CLI 和 `mygo build -version`，
+`core/cfg/config.go` 与 `mygo.json` 只是开发回退值。
 
-依赖：Node 22+（Electron/electron-builder）、Go（后端二进制 `make backend-bin`）、
-`go-winres`（windows cli 资源）。
+依赖：Go、Node 22+（同步 CUA 资源）、`go-winres`（Windows CLI 资源）。
 
 ## 许可
 

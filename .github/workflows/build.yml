@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '发布版本号（vX.Y.Z）。手动触发时用它作为构建版本与 Release tag —— 不用先推 tag 也能出正式产物'
+        description: '发布版本号（vX.Y.Z）'
         required: true
         type: string
       notarize:
-        description: 'macOS 是否同时提交 Apple 公证（对外分发建议开；tag 触发时始终公证）'
+        description: 'macOS 是否提交 Apple 公证（tag 构建始终公证）'
         required: false
         default: false
         type: boolean
@@ -16,28 +16,32 @@ on:
     tags: ["v*"]
 
 env:
-  # 构建版本号：tag 触发取 tag 名，手动触发取 inputs.version。
-  # Makefile 的 VERSION ?= 不会覆盖已存在的环境变量，所以这里直接生效。
   VERSION: ${{ inputs.version || github.ref_name }}
 
 jobs:
   desktop:
     name: desktop (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
-    # macOS 桌面包只出 arm64：GitHub 于 2026-11-02 退役 macos-14 runner，Intel x64
-    # 只剩付费的 larger runner label（macos-15-intel），不再发布 Intel 桌面包。
-    # CLI 仍出 darwin-amd64（arm64 runner 上交叉编译的纯 Go 产物，不依赖 Intel runner）。
     timeout-minutes: 360
+    env:
+      MYGO_SIGN: '-'
+      MYGO_NOTARIZE: '0'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15          # arm64
-            target: desktop-darwin-arm64
+          - os: macos-15
+            target: mygo-darwin-arm64
+            artifacts: dist/darwin-arm64/*.dmg
           - os: windows-latest
-            target: desktop-windows-amd64
+            target: mygo-windows-amd64
+            artifacts: dist/windows-amd64/*.exe
           - os: ubuntu-latest
-            target: desktop-linux-amd64
+            target: mygo-linux-amd64
+            artifacts: |
+              dist/linux-amd64/*.tar.gz
+              dist/linux-amd64/*.deb
+              dist/linux-amd64/*.rpm
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,39 +53,37 @@ jobs:
           cache: false
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: desktop/package-lock.json
-      - name: Install npm dependencies
-        run: npm ci --prefix desktop
-      - name: Test protocol, fs layer and desktop shell
+          node-version: '22'
+      - name: Test core and desktop UI
         run: |
-          go test ./core/protocol ./exec/fsx
-          npm test --prefix desktop
+          go test ./core/protocol ./exec/fsx ./exec/hostfs ./core/cfg
+          go test ./core/creds ./gui ./cmd/aic
       - name: Test exec engine (unix runners)
         if: runner.os != 'Windows'
         run: go test ./exec/execution
-      - name: Test native files and authorization config
-        run: go test ./exec/hostfs ./core/cfg
+      - name: Check MyGo native UI
+        if: runner.os == 'macOS'
+        run: go tool mygo vet
+      - name: Check module metadata
+        if: runner.os == 'Linux'
+        run: go mod tidy -diff
       - name: Prepare signing credentials (macOS)
-        # 签名凭据自己装，不走 electron-builder 的 CSC_LINK 导入路径：后者建钥匙串用随机
-        # 口令、却拿 p12 口令去 set-key-partition-list，那一步必然失败（且 CSC_* 跨平台，
-        # 会把 mac 证书带去签 Windows exe）。
-        # 2025 起 Developer ID 走 G2 签发链：经典 Apple Root CA 是信任锚，G2 中间证书
-        # 必须作为普通证书导入实际签名钥匙串；只装进系统钥匙串时 codesign 仍可能报
-        # “unable to build chain to self-signed root”。不要把中间证书标成信任根。
-        # 注意：runner.os 的取值是 macOS / Linux / Windows，没有 Darwin。
         if: runner.os == 'macOS'
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
         run: |
+          set -e
           if [ -z "$CSC_LINK" ]; then
-            echo "未配置 CSC_LINK：跳过签名（产物走 ad-hoc 兜底）"
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+              echo '正式 tag 缺少 CSC_LINK，拒绝发布未签名桌面包'
+              exit 1
+            fi
+            echo '手动构建未配置 CSC_LINK：使用 ad-hoc 签名'
             exit 0
           fi
           sudo security add-trusted-cert -d -r trustRoot \
-            -k /Library/Keychains/System.keychain desktop/build/certs/AppleRootCA.cer
+            -k /Library/Keychains/System.keychain build/certs/AppleRootCA.cer
           echo "$CSC_LINK" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
           KC="$RUNNER_TEMP/aic-sign.keychain"
           KCPW="$(openssl rand -base64 32)"
@@ -92,121 +94,81 @@ jobs:
           security list-keychains -d user -s "$KC" $LIST
           security import "$RUNNER_TEMP/developer-id.p12" -k "$KC" \
             -T /usr/bin/codesign -T /usr/bin/productbuild -P "$CSC_KEY_PASSWORD"
-          security add-certificates -k "$KC" desktop/build/certs/DeveloperIDG2CA.cer
+          security add-certificates -k "$KC" build/certs/DeveloperIDG2CA.cer
           security set-key-partition-list -S apple-tool:,apple: -s -k "$KCPW" "$KC"
           IDENTITY=$(security find-identity -v -p codesigning "$KC" | awk '/Developer ID Application:/ {print $2; exit}')
           if [ -z "$IDENTITY" ]; then
-            echo "未找到有效 Developer ID Application 身份"
+            echo '未找到有效 Developer ID Application 身份'
             exit 1
           fi
-          # 完整打包前先签最小 Mach-O，避免证书链问题拖到数十分钟构建后才暴露。
           cp /bin/echo "$RUNNER_TEMP/aic-sign-smoke"
           codesign --force --sign "$IDENTITY" --keychain "$KC" \
             --options runtime --timestamp "$RUNNER_TEMP/aic-sign-smoke"
           codesign --verify --strict "$RUNNER_TEMP/aic-sign-smoke"
-          echo "Developer ID 最小签名验证通过: $IDENTITY"
-      - name: Prepare notarization key (macOS, release only)
-        # tag 触发始终公证；手动触发由 inputs.notarize 决定（默认只签名）。
+          echo "MYGO_SIGN=$IDENTITY" >> "$GITHUB_ENV"
+      - name: Prepare notarization profile (macOS)
         if: runner.os == 'macOS' && (startsWith(github.ref, 'refs/tags/') || inputs.notarize)
         env:
           APPLE_API_KEY_B64: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
-          if [ -z "$APPLE_API_KEY_B64" ]; then
-            echo "未配置 APPLE_API_KEY：跳过公证（产物为已签名未公证）"
-            exit 0
+          set -e
+          if [ "$MYGO_SIGN" = '-' ]; then
+            echo '公证需要 Developer ID 签名'
+            exit 1
           fi
-          # Secret 可存原始 PEM 或 base64；落盘后立即验证，避免完整签名后才暴露密钥错误。
-          if [[ "$APPLE_API_KEY_B64" == *"-----BEGIN PRIVATE KEY-----"* ]]; then
+          if [ -z "$APPLE_API_KEY_B64" ] || [ -z "$APPLE_API_KEY_ID" ] || [ -z "$APPLE_API_ISSUER" ]; then
+            echo '公证凭据未完整配置'
+            exit 1
+          fi
+          if [[ "$APPLE_API_KEY_B64" == *'-----BEGIN PRIVATE KEY-----'* ]]; then
             printf '%s\n' "$APPLE_API_KEY_B64" > "$RUNNER_TEMP/AuthKey.p8"
           else
             printf '%s' "$APPLE_API_KEY_B64" | base64 --decode > "$RUNNER_TEMP/AuthKey.p8"
           fi
           chmod 600 "$RUNNER_TEMP/AuthKey.p8"
           openssl pkey -in "$RUNNER_TEMP/AuthKey.p8" -noout -check
-          xcrun notarytool history --key "$RUNNER_TEMP/AuthKey.p8" \
-            --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER"
-          echo "APPLE_API_KEY=$RUNNER_TEMP/AuthKey.p8" >> "$GITHUB_ENV"
-      - name: Build (signed, macOS)
-        # 签名凭据已在上面步骤装进搜索列表内的钥匙串。正式 tag 还会得到公证凭据。
-        # afterSign 默认等 Apple 4 小时（实测队列可能 1～13 小时）；仍未接受时不失败，
-        # 改为上传 signed-app-* artifact，之后用 notarize-finalize 工作流补 staple + DMG。
+          xcrun notarytool store-credentials aic-notary \
+            --key "$RUNNER_TEMP/AuthKey.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER"
+          echo 'MYGO_NOTARIZE=1' >> "$GITHUB_ENV"
+      - name: Build MyGo desktop
+        run: make ${{ matrix.target }}
+      - name: Test embedded desktop resources
+        run: go test -tags=aic_desktop ./core/cuares ./gui
+      - name: Test embedded preinstall (unix runners)
+        if: runner.os != 'Windows'
+        run: go test -tags=aic_desktop ./exec/host
+      - name: Verify macOS signature and notarization
         if: runner.os == 'macOS'
-        timeout-minutes: 270
-        env:
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-        run: make ${{ matrix.target }}
-      - name: Build
-        if: runner.os != 'macOS'
-        run: make ${{ matrix.target }}
-      - name: Verify linux backend is statically linked
-        # 同 cli：linux 后端二进制曾随 ubuntu 原生编译而动态链接 glibc，
-        # AppImage 在 CentOS 7 一类老系统上起不来。Makefile 统一 CGO_ENABLED=0。
-        # v0.12.2 起后端二进制随包路径是 resources/cli/aic（与 CLI 同一份），
-        # 旧路径 resources/backend/aic-backend 已随目录搬迁删除。
+        run: |
+          set -e
+          APP='dist/darwin-arm64/ivec ai.app'
+          codesign --verify --deep --strict "$APP"
+          codesign -dv --verbose=2 "$APP" 2>&1 | grep -E 'Authority|TeamIdentifier' || true
+          if [ "$MYGO_NOTARIZE" = '1' ]; then
+            xcrun stapler validate "$APP"
+            spctl -a -vvv -t install "$APP"
+            xcrun stapler validate dist/darwin-arm64/*.dmg
+          fi
+      - name: Verify Linux executable is static
         if: runner.os == 'Linux'
         run: |
           set -e
-          f=dist/linux-unpacked/resources/cli/aic
-          [ -f "$f" ] || { echo "找不到 $f" >&2; exit 1; }
+          f=dist/linux-amd64/ivec-ai
+          test -f "$f"
           if file "$f" | grep -q 'dynamically linked'; then
-            echo "✗ $f 是动态链接，老系统跑不了" >&2
+            file "$f"
             exit 1
           fi
-          echo "✓ $f：$(file -b "$f" | cut -c1-70)"
-      - name: Detect pending notarization (macOS)
-        id: notary
-        if: runner.os == 'macOS'
-        run: |
-          if ls dist/notary-pending/notary-pending-*.json >/dev/null 2>&1; then
-            echo "pending=true" >> "$GITHUB_OUTPUT"
-            cat dist/notary-pending/notary-pending-*.json
-          else
-            echo "pending=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Verify signature (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          # app 目录名随 productName 变化（现为 ivec.app），不写死名字。
-          APP=$(ls -d dist/mac*/*.app 2>/dev/null | head -1)
-          if [[ -z "$APP" ]]; then
-            echo "未找到签名产物：dist/mac*/*.app 为空" >&2
-            ls -R dist | head -50 >&2
-            exit 1
-          fi
-          echo "签名产物：$APP"
-          codesign --verify --deep --strict "$APP"
-          codesign -dv --verbose=2 "$APP" 2>&1 | grep -E "Authority|TeamIdentifier" || true
-          if [[ "${{ steps.notary.outputs.pending }}" == "true" ]]; then
-            echo "（公证仍待 Apple 处理：本轮不 staple，跳过 stapler/Gatekeeper 校验）"
-            exit 0
-          fi
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            xcrun stapler validate "$APP"
-            spctl -a -vvv -t install "$APP"
-          else
-            xcrun stapler validate "$APP" || echo "（手动 CI：只签名，不公证）"
-            spctl -a -vvv -t install "$APP" || echo "（手动 CI：Gatekeeper 未认可属预期）"
-          fi
+          file "$f"
       - name: Upload artifacts
-        if: steps.notary.outputs.pending != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.target }}
-          path: dist/aic-desktop-*
+          path: ${{ matrix.artifacts }}
           if-no-files-found: error
           retention-days: 7
-      - name: Upload signed app for deferred stapling (macOS)
-        # 公证未在构建窗口内完成：保留签名 app 与 submission ID，避免重跑整个构建。
-        if: steps.notary.outputs.pending == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: signed-app-${{ matrix.target }}
-          path: dist/notary-pending/*
-          if-no-files-found: error
-          retention-days: 14
 
   cli:
     name: cli (${{ matrix.targets }})
@@ -215,10 +177,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # CLI 是纯 Go 产物，跨平台目标全部在 ubuntu runner 上交叉编译：
-          # darwin 目标不签名、不依赖 macOS 工具链，无须占用 macOS runner。
-          # （曾用 macos-15 runner 单独出 darwin CLI，因 macOS arm64 runner 容量
-          #  紧张，job 长时间排不到 runner 被 GitHub 取消，连带拖垮整个发布。）
           - os: ubuntu-latest
             targets: cli-linux-amd64 cli-linux-arm64 cli-darwin-arm64 cli-darwin-amd64
           - os: windows-latest
@@ -239,20 +197,17 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Build
         run: make ${{ matrix.targets }}
-      - name: Verify linux artifacts are statically linked
-        # 产物必须纯静态：linux-amd64 曾在 ubuntu runner 原生编译而 CGO 默认开 →
-        # 动态链接 glibc 并要求 GLIBC_2.34，CentOS 7（glibc 2.17）根本跑不了。
-        # Makefile 现在统一 CGO_ENABLED=0，这里做一道闸防回退。
+      - name: Verify Linux artifacts are static
         if: runner.os == 'Linux'
         run: |
           set -e
           for f in dist/aic-cli-linux-*; do
             case "$f" in *.tar.gz) continue ;; esac
             if file "$f" | grep -q 'dynamically linked'; then
-              echo "✗ $f 是动态链接，老系统（CentOS 7 等）跑不了" >&2
+              file "$f"
               exit 1
             fi
-            echo "✓ $f：$(file -b "$f" | cut -c1-70)"
+            file "$f"
           done
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -264,7 +219,6 @@ jobs:
 
   release:
     name: GitHub Release
-    # tag 触发与手动指定版本都发布；任一构建失败则不发布（避免半成品 Release）。
     if: needs.desktop.result == 'success' && needs.cli.result == 'success'
     needs: [desktop, cli]
     runs-on: ubuntu-latest
@@ -280,21 +234,17 @@ jobs:
           path: artifacts
           merge-multiple: true
       - name: Generate checksums
-        run: |
-          # 延迟公证的 app zip 只是中间产物，不能进 Release；对应 DMG 由 finalize 补传。
-          rm -f artifacts/notary-pending-*
-          # 校验和清单：install.sh 下载 CLI 后按文件名取行比对（清单取不到只警告）。
-          (cd artifacts && sha256sum * > sha256sums.txt)
+        run: (cd artifacts && sha256sum * > sha256sums.txt)
       - name: Publish Release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version || github.ref_name }}
         run: |
+          set -e
           if gh release view "$VERSION" >/dev/null 2>&1; then
-            echo "Release $VERSION 已存在：请换版本号，或先删掉该 Release 再跑" >&2
+            echo "Release $VERSION 已存在"
             exit 1
           fi
-          # tag 触发时 tag 已存在；手动触发时以本次构建提交为目标创建新 tag。
           if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then
             gh release create "$VERSION" --title "$VERSION" --generate-notes artifacts/*
           else

@@ -26,7 +26,7 @@ keeping that power on a leash:
 
 | Client | Form | Capabilities |
 | --- | --- | --- |
-| **desktop** (main product) | Electron shell + Go backend child process | exec (uniform admission + command policies + native sandbox), fs, browser, cua (native GUI automation) |
+| **desktop** (main product) | single-process MyGo native UI + platform WebView + execution layer | exec (uniform admission + command policies + native sandbox), fs, browser, cua (native GUI automation) |
 | **cli** | single binary `aic` | exec (uniform admission + command policies + native sandbox, incl. browser/cua/ssh/scp), fs |
 
 Device `fs`/`exec` calls go straight to the executor and file service; standalone services are
@@ -71,13 +71,14 @@ docker run -d --name aic-pod -e KEY="<your-key>" veypi/aic-pod:latest
 
 ## Configuration
 
-The CLI and the desktop client share one config file: `os.UserConfigDir()/aic/config.yaml`
-(on macOS `~/Library/Application Support/aic/config.yaml`). Either side can change it — by
-editing the file or from the settings window — and the other side picks it up on restart.
+CLI and desktop share the `~/.aic` state root. `global_config.yaml` stores device-local settings
+and the selected server; `servers/<key>/config.yaml` stores that server's host, device credential
+and grants. Switching servers never carries credentials or permissions across platforms. A legacy
+single `config.yaml` is migrated at startup.
 
-Parsing is handled by `vigo/flags`: `AutoRegister` declares fields, `ConfigFile` declares the
-file, `Parse` merges everything, precedence **explicit flag > environment variable > config
-file > struct default**.
+`vigo/flags` loads the global layer with `LoadCfg`, overlays the server layer with `ApplyCfg`, then
+applies environment and CLI values. Precedence is **explicit flag > environment > server config >
+global config > struct default**.
 
 Reading is tolerant: unknown fields are ignored, a bad field falls back to its default while
 the rest are kept, and if the file is unreadable or the YAML is broken the client starts on
@@ -105,11 +106,9 @@ atomic writes and only adds business validation of device parameters.
 > Uniform exec admission, fs/net/ssh configuration ownership, built-in roots and session-scoped
 > temporary grants are documented in [docs/reference/host-sandbox.md](docs/reference/host-sandbox.md).
 
-Nothing is exposed on a local port (the local management API was removed on 2026-09-22): the
-settings surface *is* `UserConfigDir/aic/config.yaml`, and the CLI reads and writes it through
-`aic config get|set` / `aic bind|unbind` (JSON and credentials over stdin/stdout). The desktop
-settings window spawns the same subcommands over Electron IPC. Saving requires a backend
-restart to take effect.
+Nothing is exposed on a local port. CLI reads and writes layered config through `aic config
+get|set` / `aic bind|unbind` (JSON and credentials over stdin/stdout); desktop uses the same files
+through native MyGo settings. Local setting changes restart the execution layer to take effect.
 
 ## Security model
 
@@ -144,8 +143,6 @@ aic start [-foreground]              # start the execution layer (systemd/launch
 aic stop                             # stop the execution layer (service manager, or SIGTERM to the state.json pid)
 aic restart [-foreground]            # restart the execution layer
 aic status                           # execution-layer status (version/managed/connection/work dir; never prints the credential)
-aic gui                              # open/focus the desktop window (ivec)
-aic ensure                           # derive the device credential from a login session (stdin JSON; never echoes it)
 aic config get | config set          # read/write local settings (JSON over stdin/stdout)
 aic bind | unbind                    # bind/unbind platform credentials (credentials over stdin)
 aic version                          # client version
@@ -161,8 +158,8 @@ plus executable-name check), and `stop` never signals a pid whose identity is un
 
 Temporary flags (`-host` / `-key` / `-work_dir` / `-exec_timeout` / `-home_path`, or the matching
 environment variables) affect only that run; **to make something permanent edit
-`UserConfigDir/aic/config.yaml`** (or use `aic config set` / the desktop settings window —
-restart the backend afterwards).
+`~/.aic/global_config.yaml` or the selected server config** (or use `aic config set` / desktop
+settings, then restart the execution layer).
 
 ### Running in the background (macOS/Linux)
 
@@ -225,8 +222,9 @@ lazily while later calls share the connection.
   `ddagrab`, macOS uses `avfoundation`, and the browser decodes with WebCodecs; screenshot polling
   has been removed. During the test phase FFmpeg must be available on PATH.
 
-The desktop build ships Chrome and the official native programs; the standalone CLI builds and
-installs what the packages need as described in each package manual.
+Desktop embeds CUA launchers and the official driver; browser Chrome discovery is documented in
+the package manual. Standalone CLI ships device launchers, while upstream runtimes are installed
+as described by each package.
 
 ```sh
 browser                            # tool directory
@@ -242,36 +240,34 @@ service registration (MCP). The Pod embeds only the content of the official prei
 packages (browser/cua), versioning them onto the device at startup and laying down the
 prebuilt `bin/<name>` programs shipped with the release; other skill packages keep their
 manifests and program source in the aic-skills repo and run after a device-side
-`commands install <id>`. Desktop packaging ships the browser runtime, the official native
-programs and the preinstalled package binaries.
+`commands install <id>`. Desktop builds embed CUA launchers and the official driver into the
+single-process application.
 
-Artifacts: desktop is the main product (`aic-*`), the CLI is `aic-cli-*`.
+Artifacts: desktop is a MyGo application; the CLI is `aic-cli-*`.
 
 ```bash
 make                            # cli for the current platform → dist/aic-cli-<os>-<arch>
 make cli-all                    # cli for all platforms (linux/darwin/windows × amd64/arm64)
-make desktop-darwin-arm64       # desktop for macOS → dist/ivec.app + aic-desktop-darwin-arm64.dmg
-make desktop-darwin-amd64       # desktop for macOS (Intel)
-make desktop-windows-amd64      # desktop for Windows (needs: brew install mingw-w64)
-make desktop-all                # desktop for all platforms (the Linux desktop build needs a container/CI)
+make mygo-darwin-arm64          # desktop for macOS → .app + DMG
+make mygo-windows-amd64         # desktop for Windows, pure GUI single exe
+make mygo-linux-amd64           # desktop for Linux → tar.gz / deb / rpm
 make docker-build               # build the cli and the Docker image
 make docker-push                # push the image
 make release                    # full local build + gh release create (needs every platform toolchain)
 make clean                      # clean up
 ```
 
-Before packaging, the desktop build syncs the cua-driver runtime (`desktop/cua.json` pins the
-version and sha256 → `vendor/cua → resources/cua`, three platforms), which the cua package uses
-to start the official driver. On an offline or restricted network use
-`npm run cua-sync -- --asset <downloaded asset>`.
+Before packaging, desktop builds the CUA launchers and syncs cua-driver (`build/cua.json` pins
+version and SHA-256). Generated files under `core/cuares/embed/<platform>` are embedded into the
+app. On an offline or restricted network use
+`node build/scripts/sync-cua.mjs --asset <downloaded asset>`.
 
 **Release flow**: pushing a `v*` tag triggers CI (`.github/workflows/build.yml`), which builds
-the desktop and CLI for every platform and creates a GitHub Release. The version number lives
-in `core/cfg/config.go` only (with a `v` prefix); `desktop/package.json` is synced automatically by
-`make desktop-version` from `git describe`.
+desktop and CLI for every platform and creates a GitHub Release. Versions come from `git describe`
+and are injected into CLI builds and `mygo build -version`; `core/cfg/config.go` and `mygo.json`
+are development fallbacks only.
 
-Requirements: Node 22+ (Electron/electron-builder), Go (backend binary via `make backend-bin`),
-`go-winres` (Windows CLI resources).
+Requirements: Go, Node 22+ (CUA resource sync), `go-winres` (Windows CLI resources).
 
 ## License
 

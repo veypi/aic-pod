@@ -10,9 +10,9 @@ require (
 	github.com/pion/webrtc/v4 v4.2.20
 	github.com/pkg/sftp v1.13.11
 	github.com/rs/zerolog v1.34.0
-	github.com/veypi/aic-skills v0.4.12
+	github.com/veypi/aic-skills v0.4.13
 	github.com/veypi/vbox v0.4.0
-	github.com/veypi/vigo v0.8.5
+	github.com/veypi/vigo v0.8.6
 	github.com/veypi/vsh v0.3.8
 	github.com/veypi/vsh/contrib/awk v0.1.0
 	github.com/veypi/vsh/contrib/htmltomarkdown v0.1.0
@@ -23,6 +23,7 @@ require (
 	golang.org/x/term v0.46.0
 	golang.org/x/text v0.43.0
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1
+	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (
@@ -86,7 +87,6 @@ require (
 	golang.org/x/oauth2 v0.35.0 // indirect
 	golang.org/x/sync v0.24.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
-	gopkg.in/yaml.v3 v3.0.1 // indirect
 	gorm.io/driver/mysql v1.6.0 // indirect
 	gorm.io/driver/postgres v1.6.0 // indirect
 	gorm.io/gorm v1.31.1 // indirect

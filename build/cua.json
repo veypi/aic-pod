@@ -1,0 +1,38 @@
+{
+  "product": "cua-driver",
+  "repo": "trycua/cua",
+  "version": "0.76.3",
+  "tag": "cua-driver-rs-v0.76.3",
+  "license": "MIT",
+  "assets": {
+    "darwin": {
+      "file": "cua-driver-rs-0.76.3-darwin-universal-binary.tar.gz",
+      "sha256": "8539eea9a9986ae76a897b0ce0c274a922398c9eb0c49039c5c1fdd11b5860ab",
+      "payload": "cua-driver",
+      "keep": [
+        "cua-driver",
+        "cua-cursor-theme"
+      ]
+    },
+    "win32": {
+      "file": "cua-driver-rs-0.76.3-windows-x86_64-binary.zip",
+      "sha256": "be2aee04a0cb2b9167910f1a34e5a42c7d01d6493dd3123de315cd63ad0899a4",
+      "payload": "cua-driver.exe",
+      "keep": [
+        "cua-driver.exe",
+        "cua-driver-uia.exe",
+        "cua-cursor-theme.exe"
+      ]
+    },
+    "linux": {
+      "file": "cua-driver-rs-0.76.3-linux-x86_64-binary.tar.gz",
+      "sha256": "51961012e8789e25049085e0c2190c6d2ebda5eef2b8215e4260cb7a99c020fc",
+      "payload": "cua-driver",
+      "keep": [
+        "cua-driver",
+        "cua-cursor-theme",
+        "wayland-helper"
+      ]
+    }
+  }
+}

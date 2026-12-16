@@ -13,9 +13,8 @@
 
 对外表述：**aic 是开源的 AI agent 引擎；ivec.ai 是官方托管服务与应用。**
 
-桌面端：`productName` = `ivec`（产品层品牌），`appId` = `com.ivec.ai`，
-`artifactName` = `aic-desktop-${os}-${arch}.${ext}`（代码层，保留不动，以免断现有下载链接与自动更新通道），
-`package.json` 的 `name` 仍为 `aic-desktop`。即：**aic = 代码层，ivec = 产品层**。
+桌面端：`mygo.json` 的 `name` = `ivec ai`、`slug` = `ivec-ai`、`identifier` = `com.ivec.ai`，
+产物名由 MyGo 生成。即：**aic = 代码层，ivec = 产品层**。
 
 ## 2. 三端签名材料
 
