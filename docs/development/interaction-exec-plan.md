@@ -11,7 +11,7 @@
 | AI 业务面 | `/api/ai` = `RequireReadWrite("ai:{user_id@key}")`；子树 agents / sessions / aigc / voices / tts / tasks / models / endpoints / bindings / tools |
 | 推理面 | `/api/llm_proxy` = `RequireRead("infer:{user_id@key}")`（OpenAI / Anthropic 兼容） |
 | 设备凭证权限 | `libs/host/device_key.go` 动态授 `ai:{user_id}:6` + `infer:{user_id}:2`；`aic:llm_proxy` 是独立纯推理凭证（只有 infer，进不了 AI 业务面） |
-| 会话提交协议 | `POST /api/ai/sessions`，`SubmitReq{session_id, agent_id, title, prompt, model, reasoning_level, grant_policy, tools, input, resources, stream}`；`stream=true` → SSE（`event: <TYPE>\ndata: <json>\n\n`），首帧 `session.accepted`（`AcceptedView{created, session_id, messages, model, …}`）；事件类型 `SESSION_STATE` / `MESSAGE_STATE` / `MESSAGE_DELTA` / `MESSAGES_INVALIDATED` / `MESSAGES_COMPACTED` / `MESSAGE_RETRY`；心跳 `: keep-alive`；会话到边界（idle / waiting / error / stop）后补最新 message 快照并结束 |
+| 会话提交协议 | `POST /api/ai/sessions`，`SubmitReq{session_id, agent_id, title, prompt, model, reasoning_level, grant_policy, tools, input, resources, stream}`；`stream=true` → SSE（`event: <TYPE>\ndata: <json>\n\n`），首帧 `session.accepted`（`AcceptedView{created, session_id, messages, model, …}`）；事件类型 `SESSION_STATE` / `MESSAGE_STATE` / `MESSAGE_DELTA` / `SESSION_REV` / `MESSAGE_RETRY`；心跳 `: keep-alive`；会话到边界（idle / waiting / error / stop）即结束流（v3：不再补尾快照，消费方需要最终态时调 `GET /api/ai/sessions/{sid}/changes` 收敛） |
 | install.sh | aic 仓 `ui/install.sh`（408 行）：systemd 瞬态单元自升级（C）✅、`AIC_CLI_URL` 本地包 ✅、unit 归属修复 ✅、下载超时 ✅、HOME 修复 ✅。**未做**：`AIC_RESTART=0`（B）、macOS launchd、老 unit 裸 `ExecStart` 迁移 |
 | CLI 子命令 | config get\|set / bind / unbind / version / desktop-host / wake；主命令 = 前台 `runCmd` |
 | 托管与打包 | 仓库无任何服务/自启支持；桌面不带 `aic` 入 PATH |
@@ -124,7 +124,7 @@ bound: yes (host_id=…)
 
 1. `GET /api/ai/agents` 列 agent → 选择：**记住上次选择**（落 `~/.aic/agent.json`，只存 agent id / session id，不含凭据）；`-agent <id>` 覆盖并更新记忆；无记忆 → 默认第一个，欢迎行提示 `/agents` 切换。
 2. 提交：`POST /api/ai/sessions`，body = `{agent_id, input:[{type:"text", text:…}], stream:true}`；续聊带 `session_id`。
-3. SSE 渲染：`session.accepted` 记录 `session_id`；`MESSAGE_DELTA` 追加输出；`MESSAGE_STATE` / `SESSION_STATE` 更新状态行；`MESSAGES_INVALIDATED` / `MESSAGES_COMPACTED` / `MESSAGE_RETRY` 给提示；会话到边界后回到提示符。
+3. SSE 渲染：`session.accepted` 记录 `session_id`；`MESSAGE_DELTA` 追加输出；`MESSAGE_STATE` / `SESSION_STATE` 更新状态行；`SESSION_REV` / `MESSAGE_RETRY` 给提示；会话到边界后回到提示符。
 4. 错误：401 → 凭证失效，提示 `aic bind`；403 → 「设备凭证尚未开通 AI 能力接口」；SSE 中断 → 提示重连/重发，**不自动重发**（避免重复提交）。
 5. 斜杠命令（本阶段就这些）：`/new`（新会话）、`/agents`（切换 agent）、`/sessions`（列会话/续聊）、`/model <m>`、`/quit`。
 6. 不做：本地执行、工具转发、执行层状态展示、语音 / realtime、文件上传。
