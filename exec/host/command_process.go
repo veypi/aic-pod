@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/veypi/aic-pod/core/protocol"
-	"github.com/veypi/vbox"
+	"github.com/veypi/aic-pod/exec/execution"
 	"github.com/veypi/vsh/commands"
 )
 
@@ -37,10 +37,12 @@ func (c *Client) runHostCommand(ctx context.Context, def *hostCommand, inv *comm
 		env = append(env, key+"="+overrides[key])
 	}
 	argv := append(append([]string(nil), def.Config.Run...), inv.Args...)
-	code, err := c.procs.RunProcess(ctx, vbox.StartOptions{
-		Exec: argv, Workdir: wd, Env: env, ReplaceEnv: true, RawOutput: true,
-		NoSandbox: def.noSandbox(), Policy: c.nativePolicy(ctx, wd, def.Config.Run[0]),
-	}, inv.Stdin, inv.Stdout, inv.Stderr)
+	cmd := c.procs.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Dir = wd
+	cmd.Env = env
+	cmd.NoSandbox = def.noSandbox()
+	cmd.Policy = c.nativePolicy(ctx, wd, def.Config.Run[0])
+	code, err := execution.RunCommand(ctx, cmd, inv.Stdin, inv.Stdout, inv.Stderr)
 	if err != nil {
 		return commands.Exitf(inv, 126, "%s: %v", def.Alias, err)
 	}
@@ -91,10 +93,12 @@ func (p *streamProcess) run(ctx context.Context, done chan struct{}) {
 		env = append(env, key+"="+value)
 	}
 	sort.Strings(env)
-	code, err := p.client.procs.RunProcess(ctx, vbox.StartOptions{
-		Exec: p.def.Config.Run, Workdir: p.def.cwd(), Env: env, RawOutput: true,
-		NoSandbox: p.def.noSandbox(), Policy: p.client.nativePolicy(context.Background(), p.def.cwd(), p.def.Config.Run[0]),
-	}, nil, io.Discard, io.Discard)
+	cmd := p.client.procs.CommandContext(ctx, p.def.Config.Run[0], p.def.Config.Run[1:]...)
+	cmd.Dir = p.def.cwd()
+	cmd.NoSandbox = p.def.noSandbox()
+	cmd.Env = append(cmd.Environ(), env...)
+	cmd.Policy = p.client.nativePolicy(context.Background(), p.def.cwd(), p.def.Config.Run[0])
+	code, err := execution.RunCommand(ctx, cmd, nil, io.Discard, io.Discard)
 	p.mu.Lock()
 	p.running = false
 	if p.timer != nil {

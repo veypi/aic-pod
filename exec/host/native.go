@@ -56,12 +56,22 @@ func nativeCommandName(resolvedPath, invokedName string) string {
 
 func (c *Client) runFileCommand(ctx context.Context, resolvedPath string, inv *commands.Invocation) error {
 	wd := vbox.HostPathToOS(inv.Cwd)
-	code, err := c.procs.RunProcess(ctx, vbox.StartOptions{
-		Exec:  append([]string{vbox.HostPathToOS(resolvedPath)}, inv.Args...),
-		Argv0: inv.Argv0,
-		Env:   HostEnvToOS(inv.Env), ReplaceEnv: true, Workdir: wd,
-		NoSandbox: execution.NoSandboxFromContext(ctx), Policy: c.nativePolicy(ctx, wd, nativeCommandName(resolvedPath, "")),
-	}, inv.Stdin, inv.Stdout, inv.Stderr)
+	argv0 := vbox.HostPathToOS(resolvedPath)
+	cmd := c.procs.CommandContext(ctx, argv0, inv.Args...)
+	if inv.Argv0 != nil {
+		cmd.Args[0] = *inv.Argv0
+	}
+	cmd.Dir = wd
+	cmd.Env = HostEnvToOS(inv.Env)
+	cmd.NoSandbox = execution.NoSandboxFromContext(ctx)
+	cmd.Policy = c.nativePolicy(ctx, wd, nativeCommandName(resolvedPath, ""))
+	stdout, flushStdout := execution.TextOutput(inv.Stdout)
+	stderr, flushStderr := execution.TextOutput(inv.Stderr)
+	defer func() {
+		_ = flushStdout()
+		_ = flushStderr()
+	}()
+	code, err := execution.RunCommand(ctx, cmd, inv.Stdin, stdout, stderr)
 	if err != nil {
 		return commands.Exitf(inv, 126, "%s: %v", resolvedPath, err)
 	}

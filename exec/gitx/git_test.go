@@ -370,9 +370,9 @@ func TestManagedGitManagedRun(t *testing.T) {
 		t.Skip("managed git 未接入 windows")
 	}
 	wd := t.TempDir()
-	var captured vbox.StartOptions
+	var captured *vbox.Cmd
 	var wrapperPath string
-	r := newTestRunner(true, func(_ context.Context, opts vbox.StartOptions, _ io.Reader, _, _ io.Writer) (int, error) {
+	r := newTestRunner(true, func(_ context.Context, opts *vbox.Cmd, _ io.Reader, _, _ io.Writer) (int, error) {
 		captured = opts
 		for _, e := range opts.Env {
 			if strings.HasPrefix(e, "GIT_SSH=") {
@@ -407,14 +407,14 @@ func TestManagedGitManagedRun(t *testing.T) {
 	}
 	gitBin, _ := TrustedBinary()
 	wantArgv := []string{gitBin, "-c", "core.hooksPath=/dev/null", "clone", "--depth", "1", "git@github.com:veypi/aic.git", "dst"}
-	if strings.Join(captured.Exec, "\x00") != strings.Join(wantArgv, "\x00") {
-		t.Fatalf("argv=%v want %v", captured.Exec, wantArgv)
+	if strings.Join(captured.Args, "\x00") != strings.Join(wantArgv, "\x00") {
+		t.Fatalf("argv=%v want %v", captured.Args, wantArgv)
 	}
-	if !captured.NoSandbox || !captured.ReplaceEnv {
-		t.Fatalf("受管执行必须 NoSandbox+ReplaceEnv: %+v", captured)
+	if !captured.NoSandbox || captured.Env == nil {
+		t.Fatalf("受管执行必须 NoSandbox+显式完整 Env: %+v", captured)
 	}
-	if captured.Workdir != wd {
-		t.Fatalf("workdir=%q want %q", captured.Workdir, wd)
+	if captured.Dir != wd {
+		t.Fatalf("workdir=%q want %q", captured.Dir, wd)
 	}
 	envJoined := strings.Join(captured.Env, "\n")
 	for _, want := range []string{"GIT_SSH_VARIANT=ssh", "GIT_TERMINAL_PROMPT=0", "HOME="} {
@@ -435,7 +435,7 @@ func TestManagedGitExitCode(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("managed git 未接入 windows")
 	}
-	r := newTestRunner(true, func(context.Context, vbox.StartOptions, io.Reader, io.Writer, io.Writer) (int, error) {
+	r := newTestRunner(true, func(context.Context, *vbox.Cmd, io.Reader, io.Writer, io.Writer) (int, error) {
 		return 128, nil
 	})
 	inv := &commands.Invocation{

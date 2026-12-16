@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/veypi/aic-pod/exec/execution"
 	"github.com/veypi/vbox"
 )
 
@@ -405,13 +406,16 @@ func (m *Manager) transport(ctx context.Context, name string, cfg Config) (mcp.T
 		env = append(env, k+"="+v)
 	}
 	sort.Strings(env)
-	opts := vbox.StartOptions{Exec: append([]string{cfg.Command}, cfg.Args...), Workdir: cfg.Cwd, Env: env, NoSandbox: cfg.NoSandbox, RawOutput: true}
+	cmd := m.options.Processes.CommandContext(procCtx, cfg.Command, cfg.Args...)
+	cmd.Dir = cfg.Cwd
+	cmd.NoSandbox = cfg.NoSandbox
+	cmd.Env = append(cmd.Environ(), env...)
 	if m.options.Policy != nil {
-		opts.Policy = m.options.Policy(cfg)
+		cmd.Policy = m.options.Policy(cfg)
 	}
 	go func() {
 		defer close(done)
-		code, err := m.options.Processes.RunProcess(procCtx, opts, inR, outW, &logWriter{name: name, logf: m.options.Logf})
+		code, err := execution.RunCommand(procCtx, cmd, inR, outW, &logWriter{name: name, logf: m.options.Logf})
 		_ = outW.Close()
 		_ = inR.Close()
 		if err != nil && procCtx.Err() == nil {

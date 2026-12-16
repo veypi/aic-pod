@@ -23,8 +23,8 @@ import (
 	"github.com/veypi/vsh/commands"
 )
 
-// ProcessRunner 是 SSH 传输进程的执行入口（host 注入 procs 或测试替身）。
-type ProcessRunner func(context.Context, vbox.StartOptions, io.Reader, io.Writer, io.Writer) (int, error)
+// ProcessRunner 是 SSH 传输进程的执行入口（host 注入命令或测试替身）。
+type ProcessRunner func(context.Context, *vbox.Cmd, io.Reader, io.Writer, io.Writer) (int, error)
 
 // Deps 是 Runner 的宿主依赖。
 type Deps struct {
@@ -44,22 +44,22 @@ type Runner struct {
 
 func New(deps Deps) *Runner { return &Runner{deps: deps} }
 
-// Options 构造一次 SSH 调用的进程参数（含授权检查与 ssh 配置解析）。
-func (r *Runner) Options(ctx context.Context, raw string, port int) (vbox.StartOptions, error) {
+// Options 构造一次 SSH 调用（含授权检查与 ssh 配置解析）。
+func (r *Runner) Options(ctx context.Context, raw string, port int) (*vbox.Cmd, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return vbox.StartOptions{}, err
+		return nil, err
 	}
 	target, err := ResolveTarget(raw, home, port)
 	if err != nil {
-		return vbox.StartOptions{}, err
+		return nil, err
 	}
 	if r.deps.Allowed != nil && !r.deps.Allowed(ctx, net.JoinHostPort(target.Host, strconv.Itoa(target.Port))) {
-		return vbox.StartOptions{}, fmt.Errorf("%w: SSH %q resolves to %s (user %s); request grant ssh %s", fs.ErrPermission, raw, target.address(), target.User, target.address())
+		return nil, fmt.Errorf("%w: SSH %q resolves to %s (user %s); request grant ssh %s", fs.ErrPermission, raw, target.address(), target.User, target.address())
 	}
 	binary, err := TrustedBinary()
 	if err != nil {
-		return vbox.StartOptions{}, err
+		return nil, err
 	}
 	args := []string{binary, "-F", "none", "-T"}
 	for _, option := range []string{
@@ -82,22 +82,31 @@ func (r *Runner) Options(ctx context.Context, raw string, port int) (vbox.StartO
 		args = append(args, "-i", strings.ReplaceAll(p, "%", "%%"))
 	}
 	args = append(args, "-p", strconv.Itoa(target.Port), "-l", target.User, "--", target.Host)
-	return vbox.StartOptions{Exec: args, Env: sshClientEnv(home), ReplaceEnv: true, NoSandbox: true, RawOutput: true, Workdir: home}, nil
+	var cmd *vbox.Cmd
+	if r.deps.Processes != nil {
+		cmd = r.deps.Processes.CommandContext(ctx, args[0], args[1:]...)
+	} else {
+		cmd = vbox.CommandContext(ctx, args[0], args[1:]...)
+	}
+	cmd.Env = sshClientEnv(home)
+	cmd.Dir = home
+	cmd.NoSandbox = true
+	return cmd, nil
 }
 
 // Run 执行一次 SSH 传输进程。
-func (r *Runner) Run(ctx context.Context, opts vbox.StartOptions, in io.Reader, out, errout io.Writer) (int, error) {
+func (r *Runner) Run(ctx context.Context, cmd *vbox.Cmd, in io.Reader, out, errout io.Writer) (int, error) {
 	if r.deps.Run != nil {
-		return r.deps.Run(ctx, opts, in, out, errout)
+		return r.deps.Run(ctx, cmd, in, out, errout)
 	}
 	if r.deps.Processes == nil {
 		return 0, fmt.Errorf("ssh: process manager unavailable")
 	}
-	return r.deps.Processes.RunProcess(ctx, opts, in, out, errout)
+	return execution.RunCommand(ctx, cmd, in, out, errout)
 }
 
 // sshEnvPassthrough 是唯一允许从 pod 设备环境透传给 OpenSSH 客户端的变量（不传脚本
-// 环境，脚本变量一律靠 ReplaceEnv 隔绝）。Windows 必须带 ProgramData：Win32-OpenSSH
+// 环境，脚本变量一律靠显式完整 Cmd.Env 隔绝）。Windows 必须带 ProgramData：Win32-OpenSSH
 // 缺它会把自己所有诊断输出整个吞掉——连接失败仍是 exit 255，但 stdout/stderr 全空，
 // 排查时看起来像“黑箱”（2026-10-05 win 实机：补上 ProgramData 即恢复
 // "ssh: connect to host … Connection refused"；逐个候选变量二分得出）。
@@ -164,7 +173,7 @@ func (r *Runner) SSH(ctx context.Context, inv *commands.Invocation) error {
 	if err != nil {
 		return commands.Exitf(inv, 126, "ssh: %v", err)
 	}
-	opts.Exec = append(opts.Exec, strings.Join(inv.Args[1:], " "))
+	opts.Args = append(opts.Args, strings.Join(inv.Args[1:], " "))
 	code, err := r.Run(ctx, opts, inv.Stdin, inv.Stdout, inv.Stderr)
 	if err != nil {
 		return commands.Exitf(inv, 126, "ssh: %v", err)
@@ -177,13 +186,13 @@ func (r *Runner) SSH(ctx context.Context, inv *commands.Invocation) error {
 
 // withSFTP owns every pipe and the process. Context cancellation also closes
 // protocol pipes: killing ssh alone cannot unblock every io.Pipe operation.
-func (r *Runner) withSFTP(ctx context.Context, opts vbox.StartOptions, stderr io.Writer, fn func(*sftp.Client) error) error {
+func (r *Runner) withSFTP(ctx context.Context, opts *vbox.Cmd, stderr io.Writer, fn func(*sftp.Client) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// Insert -s before --; no user arguments are appended as SSH options.
-	i := len(opts.Exec) - 2
-	opts.Exec = append(append(append([]string{}, opts.Exec[:i]...), "-s"), opts.Exec[i:]...)
-	opts.Exec = append(opts.Exec, "sftp")
+	i := len(opts.Args) - 2
+	opts.Args = append(append(append([]string{}, opts.Args[:i]...), "-s"), opts.Args[i:]...)
+	opts.Args = append(opts.Args, "sftp")
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	closePipes := func(err error) {

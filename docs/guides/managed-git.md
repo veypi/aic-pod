@@ -46,7 +46,7 @@ Git SSH wrapper（其形态为 sh 脚本）。
   homebrew 等用户可写前缀在 NoSandbox 下不受信）。Pod `git` 只在注册名 `git` 下调用，
   伪造的同名 `git` 二进制永远不会被 pod 侧执行。
 - `core.hooksPath=/dev/null`（pre-push 等本地 hooks 不执行）、
-  `GIT_TERMINAL_PROMPT=0`、`GIT_EDITOR=true`、ReplaceEnv 最小环境
+  `GIT_TERMINAL_PROMPT=0`、`GIT_EDITOR=true`、非 nil 完整 `Cmd.Env` 最小环境
   （HOME + LANG/LC_ALL/SSH_AUTH_SOCK 白名单透传，同 managed ssh）。
 - 选项白名单，fail-closed：未列出选项报错退出 2，不静默切换到另一个命令实例
  （那既改变权限语义，也可能只以密钥错误收场）。显式拒绝：`-c/--config`（内联配置可改写

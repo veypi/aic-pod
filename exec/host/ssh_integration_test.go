@@ -321,7 +321,7 @@ func TestManagedSFTPTransfersAndRules(t *testing.T) {
 func TestManagedSSHSessionIsolationAndStalledTransport(t *testing.T) {
 	c := newManagedSSHTestClient(t)
 	calls := 0
-	c.sshRun = func(ctx context.Context, _ vbox.StartOptions, _ io.Reader, _ io.Writer, _ io.Writer) (int, error) {
+	c.sshRun = func(ctx context.Context, _ *vbox.Cmd, _ io.Reader, _ io.Writer, _ io.Writer) (int, error) {
 		calls++
 		<-ctx.Done()
 		return 0, ctx.Err()
@@ -396,7 +396,7 @@ func TestManagedSFTPWindowsRemotePaths(t *testing.T) {
 				}
 			}
 			handlers.FileList = windowsSFTPFixtureLister{handlers.FileList, cwd}
-			c.sshRun = func(ctx context.Context, _ vbox.StartOptions, in io.Reader, out, _ io.Writer) (int, error) {
+			c.sshRun = func(ctx context.Context, _ *vbox.Cmd, in io.Reader, out, _ io.Writer) (int, error) {
 				server := sftp.NewRequestServer(sftpFixturePipe{in, out}, handlers, sftp.WithStartDirectory("/C:/Users/v"))
 				defer server.Close()
 				err := server.Serve()
@@ -452,7 +452,7 @@ func TestManagedSFTPWindowsRemotePaths(t *testing.T) {
 func TestManagedSFTPPartialDownloadDoesNotCommit(t *testing.T) {
 	c := newManagedSSHTestClient(t)
 	fault := &failedSFTPRead{}
-	c.sshRun = func(ctx context.Context, _ vbox.StartOptions, in io.Reader, out, _ io.Writer) (int, error) {
+	c.sshRun = func(ctx context.Context, _ *vbox.Cmd, in io.Reader, out, _ io.Writer) (int, error) {
 		handlers := sftp.InMemHandler()
 		handlers.FileGet = fault
 		server := sftp.NewRequestServer(sftpFixturePipe{in, out}, handlers)

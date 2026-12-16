@@ -32,7 +32,7 @@ func TestSSHClientEnvPassthrough(t *testing.T) {
 	}
 	for _, e := range env {
 		if strings.HasPrefix(e, "AIC_UNRELATED_PROBE=") {
-			t.Error("非白名单变量不得透传（脚本环境必须被 ReplaceEnv 隔绝）")
+			t.Error("非白名单变量不得透传（脚本环境必须被显式完整 Cmd.Env 隔绝）")
 		}
 	}
 }

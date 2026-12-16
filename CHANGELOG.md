@@ -7,6 +7,11 @@
 
 ## 未发布
 
+- **vbox `Cmd` 调用链迁移（破坏性）**：host 原生命令、托管 git/ssh、MCP 与流式服务全部改用
+  `Manager.CommandContext`；命令边界通过 `execution.RunCommand` 把 `*exec.ExitError` 转回
+  shell 退出码，启动和 I/O 错误保持错误链。vbox `StartOptions/RunProcess/RawOutput/ReplaceEnv`
+  不再使用。Windows GBK/UTF-8 逐行文本转码迁入 `execution.TextOutput`，只接普通文本命令
+  和托管 git 输出；MCP、SSH/SFTP 与二进制协议流继续原始字节直通。**生效需重启设备执行层。**
 - **桌面壳切换为 MyGo 单进程，Electron 整体移除**：原生登录、注册、设置、托盘与平台 WebView 和执行层同进程；macOS `.app` 兼具 CLI 软链，Windows 桌面版为纯 GUI 单 exe，Linux 使用 MyGo 标准包。删除 Electron 壳、Node 测试、`aic ensure/gui/wake` 旧入口和 electron-builder 发布链；CI 改为 MyGo macOS DMG / Windows exe / Linux tar.gz·deb·rpm，macOS 使用 Developer ID + `aic-notary` 公证 profile。
 - **分层配置与服务器切换**：`global_config.yaml` 保存本机项与当前服务器，`servers/<key>/config.yaml` 保存各平台凭证和授权；WebView session 按服务器隔离。ServerKey 区分 scheme、端口和路径部署；设备凭证写回纳入统一配置事务锁，避免与授权/设置保存互相覆盖。`AIC_STATE_DIR` 支持同机多实例。
 - **CUA 0.76.3 embedded + 预装启动器内嵌**：aic-skills 升 v0.4.13（cua 1.4.0），桌面版内嵌 browser/cua/cua_cast 启动器和 cua-driver 纯二进制；按包释放、恢复执行位并支持重复定版。macOS TCC 归 `com.ivec.ai`，CLI 显式路径和系统驱动保持 standalone。

@@ -36,13 +36,13 @@ func TestRunFileCommandStdioAndExitStatus(t *testing.T) {
 	}
 }
 
-func TestRunFileCommandArgv0IsPresentationOnly(t *testing.T) {
+func TestRunFileCommandArgv0(t *testing.T) {
 	c, _ := testClient(t)
 	sh, err := exec.LookPath("sh")
 	if err != nil {
 		t.Skip(err)
 	}
-	alias := "display-only"
+	alias := "custom-argv0"
 	var out strings.Builder
 	inv := &commands.Invocation{
 		Stdout: &out,

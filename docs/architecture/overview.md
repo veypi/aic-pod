@@ -58,7 +58,7 @@ Pod 为这种命令提供的实现封装了：
 vbox 支撑命令
   = 原生程序路径与调用参数
   + 本次 fs_policy / net_policy 快照
-  + vbox RunProcess
+  + vbox CommandContext / Cmd
   + 输出、取消、超时与错误处理
 ```
 

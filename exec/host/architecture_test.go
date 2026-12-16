@@ -24,11 +24,11 @@ func TestUnifiedExecDenialSkipsCommandSideEffects(t *testing.T) {
 		httpCalls.Add(1)
 	}))
 	defer server.Close()
-	c.sshRun = func(context.Context, vbox.StartOptions, io.Reader, io.Writer, io.Writer) (int, error) {
+	c.sshRun = func(context.Context, *vbox.Cmd, io.Reader, io.Writer, io.Writer) (int, error) {
 		sshCalls.Add(1)
 		return 0, nil
 	}
-	c.gitRun = func(context.Context, vbox.StartOptions, io.Reader, io.Writer, io.Writer) (int, error) {
+	c.gitRun = func(context.Context, *vbox.Cmd, io.Reader, io.Writer, io.Writer) (int, error) {
 		gitCalls.Add(1)
 		return 0, nil
 	}

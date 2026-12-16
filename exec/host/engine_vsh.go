@@ -49,11 +49,11 @@ func hostCanonical(p string) string {
 func (c *Client) buildVSHEngine(reg *commands.Registry) (*execution.Engine, error) {
 	c.ssh = sshx.New(sshx.Deps{
 		Processes: c.procs,
-		Run: func(ctx context.Context, opts vbox.StartOptions, in io.Reader, out, errout io.Writer) (int, error) {
+		Run: func(ctx context.Context, cmd *vbox.Cmd, in io.Reader, out, errout io.Writer) (int, error) {
 			if c.sshRun != nil {
-				return c.sshRun(ctx, opts, in, out, errout)
+				return c.sshRun(ctx, cmd, in, out, errout)
 			}
-			return c.procs.RunProcess(ctx, opts, in, out, errout)
+			return execution.RunCommand(ctx, cmd, in, out, errout)
 		},
 		Allowed: func(ctx context.Context, hostport string) bool {
 			return c.perms != nil && c.perms.sshAllowed(execution.SessionFromContext(ctx), hostport)
@@ -63,11 +63,11 @@ func (c *Client) buildVSHEngine(reg *commands.Registry) (*execution.Engine, erro
 	c.git = gitx.New(gitx.Deps{
 		SSH:       c.ssh,
 		Processes: c.procs,
-		Run: func(ctx context.Context, opts vbox.StartOptions, in io.Reader, out, errout io.Writer) (int, error) {
+		Run: func(ctx context.Context, cmd *vbox.Cmd, in io.Reader, out, errout io.Writer) (int, error) {
 			if c.gitRun != nil {
-				return c.gitRun(ctx, opts, in, out, errout)
+				return c.gitRun(ctx, cmd, in, out, errout)
 			}
-			return c.procs.RunProcess(ctx, opts, in, out, errout)
+			return execution.RunCommand(ctx, cmd, in, out, errout)
 		},
 	})
 	if err := c.registerManagedGit(reg); err != nil {

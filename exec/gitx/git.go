@@ -36,6 +36,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/veypi/aic-pod/exec/execution"
 	"github.com/veypi/aic-pod/exec/sshx"
 	"github.com/veypi/vbox"
 	"github.com/veypi/vsh/commands"
@@ -76,7 +77,7 @@ func (r *Runner) Managed(ctx context.Context, inv *commands.Invocation) (bool, e
 		return false, nil // https/本地路径等：交还原生（现状不变）
 	}
 	// ssh.Options 含 ssh 域授权检查（错误文案即 grant 指引）、ssh config
-	// 解析（alias/IdentityFile）与全部硬化选项；Exec 是钉死参数的 ssh argv。
+	// 解析（alias/IdentityFile）与全部硬化选项；Args 是钉死参数的 ssh argv。
 	sshOpts, err := r.deps.SSH.Options(ctx, raw, 0)
 	if err != nil {
 		return true, commands.Exitf(inv, 126, "git: %v", err)
@@ -91,7 +92,7 @@ func (r *Runner) Managed(ctx context.Context, inv *commands.Invocation) (bool, e
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	wrapper := filepath.Join(dir, "git-ssh")
-	if err := os.WriteFile(wrapper, []byte(gitSSHWrapperScript(sshOpts.Exec)), 0700); err != nil {
+	if err := os.WriteFile(wrapper, []byte(gitSSHWrapperScript(sshOpts.Args)), 0700); err != nil {
 		return true, commands.Exitf(inv, 126, "git: %v", err)
 	}
 	argv := []string{gitBin, "-c", "core.hooksPath=/dev/null", call.sub}
@@ -107,10 +108,22 @@ func (r *Runner) Managed(ctx context.Context, inv *commands.Invocation) (bool, e
 		"GIT_PAGER=cat",
 		"PAGER=cat",
 	)
-	code, err := r.run(ctx, vbox.StartOptions{
-		Exec: argv, Env: env, ReplaceEnv: true,
-		NoSandbox: true, Workdir: cwd,
-	}, inv.Stdin, inv.Stdout, inv.Stderr)
+	var cmd *vbox.Cmd
+	if r.deps.Processes != nil {
+		cmd = r.deps.Processes.CommandContext(ctx, argv[0], argv[1:]...)
+	} else {
+		cmd = vbox.CommandContext(ctx, argv[0], argv[1:]...)
+	}
+	cmd.Env = env
+	cmd.Dir = cwd
+	cmd.NoSandbox = true
+	stdout, flushStdout := execution.TextOutput(inv.Stdout)
+	stderr, flushStderr := execution.TextOutput(inv.Stderr)
+	defer func() {
+		_ = flushStdout()
+		_ = flushStderr()
+	}()
+	code, err := r.run(ctx, cmd, inv.Stdin, stdout, stderr)
 	if err != nil {
 		return true, commands.Exitf(inv, 126, "git: %v", err)
 	}
@@ -121,14 +134,14 @@ func (r *Runner) Managed(ctx context.Context, inv *commands.Invocation) (bool, e
 }
 
 // run 默认走托管进程入口；Deps.Run 供测试注入。
-func (r *Runner) run(ctx context.Context, opts vbox.StartOptions, in io.Reader, out, errout io.Writer) (int, error) {
+func (r *Runner) run(ctx context.Context, cmd *vbox.Cmd, in io.Reader, out, errout io.Writer) (int, error) {
 	if r.deps.Run != nil {
-		return r.deps.Run(ctx, opts, in, out, errout)
+		return r.deps.Run(ctx, cmd, in, out, errout)
 	}
 	if r.deps.Processes == nil {
 		return 0, fmt.Errorf("git: process manager unavailable")
 	}
-	return r.deps.Processes.RunProcess(ctx, opts, in, out, errout)
+	return execution.RunCommand(ctx, cmd, in, out, errout)
 }
 
 // TrustedBinary 受管传输只信任系统拥有的 git（与 trustedSSHBinary 同原则：
