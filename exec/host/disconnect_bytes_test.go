@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"github.com/veypi/aic-pod/core/cfg"
-	"github.com/veypi/aic-pod/exec/hostfs"
 	"github.com/veypi/aic-pod/core/protocol"
+	"github.com/veypi/aic-pod/exec/hostfs"
 )
 
 func uploadCallerSource(t *testing.T, c *Client, caller protocol.Caller, data []byte) hostfs.ByteSource {

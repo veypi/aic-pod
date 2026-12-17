@@ -136,7 +136,7 @@ func (c *Client) buildVSHEngine(reg *commands.Registry) (*execution.Engine, erro
 		// vsh 侧只保留并发闸门；过宽根拒绝是 fsx 自己的资源保护（见 walk_policy.go）。
 		WalkPolicy: &commands.WalkPolicy{Gate: c.walkPolicy.Gate},
 		ExecPolicy: c,
-		Logf:         c.logf,
+		Logf:       c.logf,
 		// 重活观测：跑超过 10s 的执行记一行（设备日志原先不含 exec 内容）。
 		HeavyRunLogDuration: heavyExecLogDuration,
 	})

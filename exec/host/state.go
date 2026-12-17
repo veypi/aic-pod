@@ -15,10 +15,10 @@ import (
 // 存活 + key 非空」。后端在连接成功 / 断开 / 认证失败 / 退避重试失败时原子
 // 更新；PID 供核对是否为当前进程所写（防陈旧文件误读）。
 type State struct {
-	PID       int    `json:"pid"`
+	PID int `json:"pid"`
 	// Exe 是写入进程的可执行路径（os.Executable）：生命周期子命令据此核验
 	// state.json 里的 pid 确实是 pod，无需调用 ps（沙箱里 ps 可能被拒）。
-	Exe       string `json:"exe,omitempty"`
+	Exe string `json:"exe,omitempty"`
 	// UI 表示该进程带桌面界面（aic start 的 GUI 形态）：aic status 据此区分，
 	// 再次 aic start 时交给单实例锁唤起窗口而不是报「已在运行」。
 	UI        bool   `json:"ui,omitempty"`

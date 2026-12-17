@@ -8,11 +8,11 @@ import (
 	"sync"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/veypi/aic-pod/core/protocol"
 	"github.com/veypi/aic-pod/exec/execution"
 	"github.com/veypi/aic-pod/exec/mcpx"
 	"github.com/veypi/aic-pod/exec/rtc"
 	"github.com/veypi/aic-pod/exec/vtools"
-	"github.com/veypi/aic-pod/core/protocol"
 	"github.com/veypi/vbox"
 	"github.com/veypi/vsh/commands"
 )

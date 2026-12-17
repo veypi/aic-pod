@@ -74,6 +74,7 @@ func Run(ctx context.Context, c *Client, o Options) error {
 	defer r.closeQuit()
 	return r.loop(ctx)
 }
+
 type repl struct {
 	c      *Client
 	in     *bufio.Reader

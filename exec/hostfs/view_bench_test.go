@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/veypi/aic-pod/exec/fsx"
 	"github.com/veypi/aic-pod/core/protocol"
+	"github.com/veypi/aic-pod/exec/fsx"
 )
 
 func TestViewRgRealTreeBench(t *testing.T) {

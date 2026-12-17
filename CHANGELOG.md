@@ -5,7 +5,9 @@
 构建产物版本统一从 `git describe` 注入，桌面使用 `mygo build -version`。
 更早版本见 GitHub Releases。
 
-## 未发布
+## v0.13.0（2026-12-17）
+
+- **依赖升级：vfs v0.1.0 / vsh v0.4.0 / vigo v0.9.0 / vbox v0.5.0 / contrib awk v0.1.1 / contrib jq v0.1.1（2026-12-17）**：`go.mod` 补上 `github.com/veypi/vfs v0.1.0`（vfs 已公开发布），`vsh` 升 v0.4.0（去授权化）、`vigo` 升 v0.9.0（`MountHandler`；`contrib/ufs` 已删）、`vbox` 升 v0.5.0（进程 API 对齐 `os/exec`）；`vsh/contrib/awk` 升 v0.1.1（测试不再依赖 `vsh/policy`，并带上「可取消 + 无进展自限」修复）、`vsh/contrib/jq` 升 v0.1.1（`StatQuiet` → `Stat`）。**独立构建（`GOWORK=off`）已转绿**：`go build` / `go vet` / `go test -count=1 ./...` 全绿，Windows / Linux 交叉编译通过。
 
 - **持久化 FS 切到 vfs（破坏性，2026-12-17）**：`fsx.Env.FS`、`execution.UFSAdapterConfig.Backing`、`HostFSConfig.Backing` 由 `ufs.FS` 改为 `vfs.FS`（绝对虚拟路径；写入口是 `CreateContext` 暂存句柄）。①适配器写路径经暂存句柄发布：写失败后的 Close 改为 Abort，不再发布半截内容；`NewFilePerm` 指定新建文件权限位（cloud 传 0644）。②`OSVFS` 与 `hostfs.View` 实现 `vfs.FS`：OSVFS 暂存写原子替换、Exclusive/ExpectedHash 条件写；View 的 `CreateContext` 映射到 host 写条件（Absent/Hash），读句柄逐次权限复核。③host 的 Checked 原生接口（canonicalize-then-check）不变，规则表门语义不变。**生效需重启设备执行层。**
 
