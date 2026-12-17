@@ -1,18 +1,19 @@
 package fsx
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/veypi/vigo/contrib/ufs"
+	"github.com/veypi/vfs"
 )
 
 // TestLiveSearchDepthIsRelativeToSearchRoot 锁定实时走查的深度上限相对搜索根计算。
 func TestLiveSearchDepthIsRelativeToSearchRoot(t *testing.T) {
 	root := t.TempDir()
-	// ufs 不接受 symlink 路径（macOS 的 /var → /private/var）：用解析后的路径。
+	// vfs Local 不接受 symlink 路径（macOS 的 /var → /private/var）：用解析后的路径。
 	if resolved, rerr := filepath.EvalSymlinks(root); rerr == nil {
 		root = resolved
 	}
@@ -28,10 +29,11 @@ func TestLiveSearchDepthIsRelativeToSearchRoot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	back, err := ufs.NewLocalFS("/")
+	back, err := vfs.Open(context.Background(), vfs.Config{Backend: vfs.BackendLocal, Local: vfs.LocalConfig{Root: "/"}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { back.Close() })
 	env := &Env{FS: back, Workdir: root}
 	res := runFS(t, env, map[string]any{"action": "rg", "path": root, "pattern": "needle"})
 	out := res.Content

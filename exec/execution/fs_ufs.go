@@ -14,7 +14,7 @@ import (
 
 	"github.com/veypi/aic-pod/core/protocol"
 	"github.com/veypi/vbox"
-	"github.com/veypi/vigo/contrib/ufs"
+	"github.com/veypi/vfs"
 	gbfs "github.com/veypi/vsh/fs"
 )
 
@@ -29,10 +29,13 @@ var ErrOutsideJail = errors.New("path outside user root (jail)")
 var ErrUnsupportedOp = errors.New("operation unsupported on UFS backing")
 
 // UFSAdapterConfig 是 ufsAdapter 的装配参数（cloud 与 host 共用同一适配器
-// 核心：ufs.FS backing + vbox 规则表门 + 可选 jail + 可选内存层前缀）。
+// 核心：vfs.FS backing + vbox 规则表门 + 可选 jail + 可选内存层前缀）。
 type UFSAdapterConfig struct {
-	// Backing UFS 直通（cloud 调用方已包 QuotaFS——配额闸门在 backing 层）。
-	Backing ufs.FS
+	// Backing vfs.FS 直通（cloud 调用方已包 QuotaFS——配额闸门在 backing 层）。
+	Backing vfs.FS
+	// NewFilePerm 是新建文件经 CreateContext 落盘的权限位（backing 无 Chmod
+	// 时由它决定；0 = 交给 backing 默认）。cloud UFS 不持久化执行位，固定 0644。
+	NewFilePerm stdfs.FileMode
 	// Rules 规则表快照源：每次 IO 取当次值（grant temp 动态行即时生效）。
 	// nil = 不挂规则表（仅测试）。
 	Rules func() vbox.FSRuleSet
@@ -62,10 +65,11 @@ type UFSAdapterConfig struct {
 	SysFiles map[string][]byte
 }
 
-// ufsAdapter 把 ufs.FS 适配为引擎 gbfs.FileSystem，并在进程内执行
+// ufsAdapter 把 vfs.FS 适配为引擎 gbfs.FileSystem，并在进程内执行
 // canonicalize-then-check 的 vbox 规则表门（唯一进程内路径权威）。
 type ufsAdapter struct {
-	backing       ufs.FS
+	backing       vfs.FS
+	newFilePerm   stdfs.FileMode
 	rules         func() vbox.FSRuleSet
 	normalizePath func(string, bool) string
 	jails         []string
@@ -84,6 +88,7 @@ func NewUFSAdapter(cfg UFSAdapterConfig) (gbfs.FileSystem, error) {
 	}
 	a := &ufsAdapter{
 		backing:       cfg.Backing,
+		newFilePerm:   cfg.NewFilePerm,
 		rules:         cfg.Rules,
 		normalizePath: cfg.NormalizePath,
 		mem:           gbfs.NewMemory(),
@@ -322,7 +327,7 @@ func (a *ufsAdapter) Open(ctx context.Context, name string) (gbfs.File, error) {
 	if native, ok := a.backing.(checkedOpener); ok {
 		return native.OpenChecked(abs, os.O_RDONLY, 0, a.gateResolved)
 	}
-	f, err := a.backing.Open(abs)
+	f, err := a.backing.OpenContext(ctx, abs)
 	if err != nil {
 		return nil, err
 	}
@@ -350,7 +355,7 @@ func (a *ufsAdapter) OpenFile(ctx context.Context, name string, flag int, perm s
 		return native.OpenChecked(abs, flag, perm, a.gateResolved)
 	}
 	if !writeIntent {
-		f, err := a.backing.Open(abs)
+		f, err := a.backing.OpenContext(ctx, abs)
 		if err != nil {
 			return nil, err
 		}
@@ -358,18 +363,22 @@ func (a *ufsAdapter) OpenFile(ctx context.Context, name string, flag int, perm s
 	}
 	switch {
 	case flag&os.O_APPEND != 0 || flag&(os.O_CREATE|os.O_TRUNC) == 0:
-		// append / 纯 O_WRONLY 已存在文件：ufs.FS 无 OpenFile 旗帜，backing.Open
-		// 多为只读句柄（localFS = os.Open）——读改写回退：装载现有内容，
-		// 内存缓冲写，Close 时 WriteFile 整写回（shell 追加/改写语义足够；
-		// 并发 append 原子性不保证，记录在案）。
-		return newBufferedWriteFile(a.backing, abs, flag&os.O_APPEND != 0)
+		// append / 纯 O_WRONLY 已存在文件：vfs.FS 无 OpenFile 旗帜，OpenContext
+		// 返回只读句柄——读改写回退：装载现有内容，内存缓冲写，Close 时
+		// 整写回（shell 追加/改写语义足够；并发 append 原子性不保证，记录在案）。
+		return newBufferedWriteFile(ctx, a.backing, abs, flag&os.O_APPEND != 0)
 	case flag&(os.O_CREATE|os.O_TRUNC) != 0:
-		// Create = 创建或截断（ufs 语义）。ufs.Create 无 perm 参：新建且请求
-		// 执行位时补 Chmod（真实脚本的 PATH 查找需要执行位；仅执行位
-		// 请求才补——普通重定向 perm=0666 保持 os.Create 的 umask 结果，避免
-		// 绕过 umask 产出 0666）。已存在文件的截断不动既有位。
+		// CreateContext = 创建或截断，Close 成功才发布（暂存内容不外泄）。
+		// 新建文件的权限位：NewFilePerm 优先；请求执行位且 backing 支持
+		// Chmod 时补 Chmod（host OS 可持久化执行位——脚本 chmod +x 生效）。
+		// cloud UFS 无权限位模型——可执行位不持久化（验收 8：Stat 不带 x 位
+		// → ./x.sh 不可执行，工具描述引导 bash x.sh）。
 		_, statErr := a.backing.Stat(abs)
-		f, err := a.backing.Create(abs)
+		options := vfs.WriteOptions{}
+		if statErr != nil && a.newFilePerm != 0 {
+			options.Perm = a.newFilePerm
+		}
+		handle, err := a.backing.CreateContext(ctx, abs, options)
 		if err != nil {
 			return nil, err
 		}
@@ -380,7 +389,7 @@ func (a *ufsAdapter) OpenFile(ctx context.Context, name string, flag int, perm s
 				_ = ch.Chmod(abs, perm)
 			}
 		}
-		return f, nil
+		return &stagedFile{StagedFile: handle, name: abs}, nil
 	default:
 		return nil, &stdfs.PathError{Op: "open", Path: abs, Err: ErrUnsupportedOp}
 	}
@@ -519,7 +528,7 @@ func (a *ufsAdapter) Chtimes(ctx context.Context, name string, atime, mtime time
 	if err := a.gate(abs, vbox.OpWrite, false); err != nil {
 		return err
 	}
-	// ufs.FS 无 Chtimes：mtime 语义降级为 no-op（touch/cp -p/tar 不因此失败；
+	// vfs.FS 无 Chtimes：mtime 语义降级为 no-op（touch/cp -p/tar 不因此失败；
 	// 记录在案。backing 均无此方法，曾有的能力探测分支已随评审移除）。
 	return nil
 }
@@ -657,7 +666,7 @@ func (a *ufsAdapter) Chdir(name string) error {
 
 // --- gbfs.File 适配 ---
 
-// roFile 包装只读 fs.File 为 gbfs.File（Write 拒绝）。
+// roFile 包装只读 vfs.File 为 gbfs.File（Write 拒绝）。
 type roFile struct {
 	stdfs.File
 	name string
@@ -665,6 +674,34 @@ type roFile struct {
 
 func (f roFile) Write([]byte) (int, error) {
 	return 0, &stdfs.PathError{Op: "write", Path: f.name, Err: stdfs.ErrPermission}
+}
+
+// stagedFile 把 vfs 暂存写句柄适配为 gbfs.File：写失败后的 Close 不得发布
+// 半截内容（改为 Abort 并把写错误回传给调用方）；发布失败同样 Abort 释放暂存。
+type stagedFile struct {
+	vfs.StagedFile
+	name   string
+	failed error
+}
+
+func (f *stagedFile) Write(p []byte) (int, error) {
+	n, err := f.StagedFile.Write(p)
+	if err != nil {
+		f.failed = err
+	}
+	return n, err
+}
+
+func (f *stagedFile) Close() error {
+	if f.failed != nil {
+		_ = f.StagedFile.Abort()
+		return &stdfs.PathError{Op: "write", Path: f.name, Err: f.failed}
+	}
+	if err := f.StagedFile.Close(); err != nil {
+		_ = f.StagedFile.Abort()
+		return err
+	}
+	return nil
 }
 
 // sysFile 是合成只读系统文件句柄（内容来自平台，不落任何 backing）：读成功、
@@ -756,18 +793,19 @@ func (s synthFileInfo) Sys() any             { return nil }
 var _ gbfs.File = (*sysFile)(nil)
 
 // bufferedWriteFile 读改写回退文件：装载现有内容到内存缓冲，Write 按光标
-// 覆盖/追加，Close 时 WriteFile 整写回 backing。
+// 覆盖/追加，Close 时整写回 backing。
 type bufferedWriteFile struct {
-	backing ufs.FS
+	ctx     context.Context
+	backing vfs.FS
 	name    string
 	buf     []byte
 	off     int64
 	closed  bool
 }
 
-func newBufferedWriteFile(backing ufs.FS, name string, appendMode bool) (gbfs.File, error) {
-	f := &bufferedWriteFile{backing: backing, name: name}
-	data, err := backing.ReadFile(name)
+func newBufferedWriteFile(ctx context.Context, backing vfs.FS, name string, appendMode bool) (gbfs.File, error) {
+	f := &bufferedWriteFile{ctx: ctx, backing: backing, name: name}
+	data, err := backing.ReadFileContext(ctx, name)
 	if err != nil {
 		if !errors.Is(err, stdfs.ErrNotExist) {
 			return nil, err
@@ -810,7 +848,7 @@ func (f *bufferedWriteFile) Close() error {
 		return nil
 	}
 	f.closed = true
-	return f.backing.WriteFile(f.name, f.buf, 0o644)
+	return f.backing.WriteFileContext(f.ctx, f.name, f.buf, 0o644)
 }
 
 func (f *bufferedWriteFile) Stat() (stdfs.FileInfo, error) {

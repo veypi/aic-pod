@@ -1,12 +1,12 @@
 # Host 执行权限与原生沙箱
 
-状态：2026-10-27 现行权限契约；统一命令、策略核心、Manager 缓存与 darwin 代理已实现，跨平台实机收尾见 [../development/todo.md](../development/todo.md)。总架构见 [../architecture/overview.md](../architecture/overview.md)，调用契约见 [hosts-tools.md](hosts-tools.md)。
+状态：2026-10-27 现行权限契约；统一命令、策略核心、Manager 缓存与 darwin 代理已实现；2026-12-17 修订：exec 准入由 Pod 自己判定（vsh 不再做准入）。跨平台实机收尾见 [../development/todo.md](../development/todo.md)。总架构见 [../architecture/overview.md](../architecture/overview.md)，调用契约见 [hosts-tools.md](hosts-tools.md)。
 
 ## 1. 边界
 
-审批回答“用户是否允许本次脚本修改授权或免沙箱执行”，`exec_policy` 回答“是否允许调用这个命令实例”，资源 rules 回答“命令实现获得调用权后，实际访问是否允许”，vbox 只约束 vbox 支撑命令启动的原生子进程。它们不使用数字等级表达，也不互相替代。
+审批回答“用户是否允许本次脚本修改授权或免沙箱执行”，`exec_policy` 回答“Pod 是否允许调用这个命令实例”（注册命令经 `guardedRegistry`，物理命令经 `resolveFileCommand` adapter 在执行时判定），资源 rules 回答“命令实现获得调用权后，实际访问是否允许”，vbox 只约束 vbox 支撑命令启动的原生子进程。它们不使用数字等级表达，也不互相替代。
 
-所有注册命令都先经过 vsh 的同一个 `exec_policy` 准入点。Go 内建、Pod 虚拟命令、MCP 服务命令和 vbox 支撑命令没有不同的 exec 准入通道。
+所有注册命令都先经过 Pod 的 `guardedRegistry` 准入；vbox 支撑的物理命令在执行时由 adapter 判定。两者读同一份 exec 规则，没有第二张准入表。shell 语言内建不参与 exec 准入。
 
 只有修改授权的 grant 和显式 nosandbox 触发审批。一个 Tool.Message 只做一次整单审批，通过即允许本次脚本中的 grant 和请求显式指定的 nosandbox，不分别审批。Browser/CUA 不审批；命令规则、资源规则和各服务的对象归属检查继续生效。允许 GUI 能力不等于文件沙箱能够约束另一个应用的全部行为。
 
@@ -14,7 +14,7 @@
 
 1. 验证 NATS 签名或 RTC 身份、目标、scope、会话绑定和有效期。
 2. 构造不可由脚本修改的执行上下文。NATS 的 grant_approved 由服务端在用户明确批准该条 Tool.Message 后置为 true，无论由 grant 还是 nosandbox 触发审批；默认 false，受既有签名保护，不另建 grant 审批状态。
-3. vsh 解析脚本并得到命令实例，对所有命令统一执行 `exec_policy`；拒绝时不调用命令实现。
+3. vsh 解析脚本并得到命令实例；Pod 对注册命令执行 `exec_policy`（`guardedRegistry`），物理命令在执行时由 adapter 判定；拒绝时不调用命令实现、不启动原生进程。
 4. 准入通过后，命令实现落实自身策略：`ssh` 使用 `ssh_policy`，`curl` 使用 `net_policy`，vbox 支撑命令把 FS/NET 快照交给 vbox 后启动原生进程。
 5. 无论通过字面调用、变量、eval/source 还是嵌套脚本到达 grant，实际修改规则前都检查 grant_approved。没有批准就返回 permission_denied，不写规则、不暂停审批、不重放脚本。
 
@@ -28,7 +28,7 @@ grant status/help 不修改规则，不要求该标记。普通请求无需人�
 
 ## 3. rules 与 grant
 
-Pod 统一管理 exec/fs/net/ssh 配置及会话快照，但各配置只发给声明它的消费者：vsh 接收 exec，vbox 支撑命令接收 FS/NET，`curl` 接收 net，`ssh` 接收 ssh。具体配置键以 cfg 的 Auth 定义为准。
+Pod 统一管理 exec/fs/net/ssh 配置及会话快照，但各配置只发给声明它的消费者：exec 由 Pod 自己的准入点消费（不再交给 vsh），vbox 支撑命令接收 FS/NET，`curl` 接收 net，`ssh` 接收 ssh。具体配置键以 cfg 的 Auth 定义为准。
 
 所有注册命令都由 exec 规则统一准入。`grant cmd` 修改 exec 规则，不注册命令，也不改变命令内部资源策略。`ssh_policy` 只约束 Pod SSH 族命令，不约束 `/bin/ssh`；`net_policy` 分别约束 `curl` 和 vbox 支撑命令，但不通过 `tool:` 或其他前缀分流。
 
@@ -56,7 +56,7 @@ grant 默认修改当前会话规则，--permanent 经校验、原子保存后�
 
 ## 4. vbox 支撑命令与原生沙箱
 
-vbox 支撑命令先与其他命令一样通过 `exec_policy`，再由其命令实现把完整 FS/NET 快照交给 vbox。vsh 不感知这一过程，原生程序也没有独立的 exec 准入通道或 basename 特殊规则。
+vbox 支撑命令在执行时先由 `resolveFileCommand` adapter 按同一份 exec 规则判定，再由其命令实现把完整 FS/NET 快照交给 vbox 并当次创建 `vbox.Cmd`。vsh 不感知这一过程，原生程序没有 basename 特殊规则，也没有第二张准入表。
 
 - macOS 使用 Seatbelt 后端，将有序资源约束转换成系统沙箱规则。
 - Linux 使用 bubblewrap 后端，处理只读/可写挂载、拒绝范围及网络隔离。
@@ -102,8 +102,8 @@ exec 外层将 stdout/stderr 分别写文件，始终返回已创建文件的路
 
 - 无 grant_approved 的动态 grant 返回权限错误且不写规则（含 env 伪造与 ${g}nt 动态拼接用例，libs/vsh 测试覆盖）；grant/nosandbox 同时出现只审批一次，未指定 nosandbox 则仍使用沙箱。
 - 模型参数和脚本环境不能伪造授权；修改签名信封的标记导致验签失败（protocol 包 hosts_nats 测试）；新 exec 不继承旧标记。
-- 所有注册命令（含 SSH 族、curl、MCP、grant、bg/commands 和 vbox 支撑命令）经过同一个 exec 准入点；拒绝时实现未调用。
-- `ssh` 与 `/bin/ssh` 可以使用不同实现和内部策略，但 exec 决策结构相同；绝对路径不触发 SSH 名称门或 gitx 拦截。
+- 所有注册命令（含 SSH 族、curl、MCP、grant、bg/commands）经 `guardedRegistry`、vbox 支撑命令经 `resolveFileCommand` adapter 判定，二者读同一份 exec 规则；拒绝时实现未调用、进程未启动。
+- `ssh` 与 `/bin/ssh` 可以使用不同实现和内部策略，但 exec 规则来源相同；绝对路径不触发 SSH 名称门或 gitx 拦截。
 - `net_policy` 分别由 curl 和 vbox 支撑命令完整消费，不存在 `tool:` 过滤；vbox 不支持只影响对应命令，fallback 不绕过拒绝。
 - stdout JSON 与 stderr 诊断分离，截断不丢日志；取消、超时转后台和文件关闭不存在重复执行或句柄丢失。
 - macOS/Linux/Windows 分别在真实目标平台验证沙箱；仅编译通过不代表隔离成立。darwin 已于 2026-10-27 在 mbp 完成真实 Seatbelt、强制代理、工作区读写与 hard protection 验收；Linux/Windows 仍待实测。

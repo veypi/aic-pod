@@ -47,8 +47,8 @@ func TestAuthErrorsAreDomainLocal(t *testing.T) {
 				t.Fatal(err)
 			}
 			execResponses := []protocol.Response{
-				callTool(t, c, context.Background(), testCaller(), execRequest("printf ok", 30000)),
-				signedCall(t, c, execRequest("printf ok", 30000), false, "s1", ""),
+				callTool(t, c, context.Background(), testCaller(), execRequest("cat /dev/null", 30000)),
+				signedCall(t, c, execRequest("cat /dev/null", 30000), false, "s1", ""),
 			}
 			for _, response := range execResponses {
 				if response.Error != nil {

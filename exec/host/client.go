@@ -31,7 +31,6 @@ import (
 
 	"github.com/veypi/aic-pod/exec/rtc"
 	"github.com/veypi/vbox"
-	"github.com/veypi/vsh/commands"
 )
 
 // Options 客户端配置。
@@ -103,7 +102,7 @@ type Client struct {
 	rtcSvc  *rtc.Service // hosts_rtc/3 直连服务
 	logf    func(string, ...any)
 	// walkPolicy 是进程内递归走查的闸门（fs rg 与 exec 共用）。
-	walkPolicy *commands.WalkPolicy
+	walkPolicy *fsx.WalkPolicy
 }
 
 // defaultWorkDir 缺省工作区 = ~/aic（2026-09-28 拍板；历史缺省为系统临时

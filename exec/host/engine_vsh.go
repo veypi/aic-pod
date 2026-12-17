@@ -23,7 +23,6 @@ import (
 	"github.com/veypi/vbox"
 	"github.com/veypi/vsh/commands"
 	gbfs "github.com/veypi/vsh/fs"
-	vshpolicy "github.com/veypi/vsh/policy"
 )
 
 // vshState host 引擎装配态（Client 持有，初始化时直接装配）。
@@ -134,8 +133,9 @@ func (c *Client) buildVSHEngine(reg *commands.Registry) (*execution.Engine, erro
 			Discoverable: c.hostDiscoverable,
 		},
 		FileCommands: commands.FileCommandResolverFunc(c.resolveFileCommand),
-		WalkPolicy:   c.walkPolicy,
-		ExecPolicy:   c,
+		// vsh 侧只保留并发闸门；过宽根拒绝是 fsx 自己的资源保护（见 walk_policy.go）。
+		WalkPolicy: &commands.WalkPolicy{Gate: c.walkPolicy.Gate},
+		ExecPolicy: c,
 		Logf:         c.logf,
 		// 重活观测：跑超过 10s 的执行记一行（设备日志原先不含 exec 内容）。
 		HeavyRunLogDuration: heavyExecLogDuration,
@@ -183,7 +183,7 @@ func (c *Client) hostDiscoverable(name string) bool {
 }
 
 // AllowExec 对统一命令与普通原生命令使用同一 exec 规则面。
-func (c *Client) AllowExec(ctx context.Context, req vshpolicy.ExecRequest) error {
+func (c *Client) AllowExec(ctx context.Context, req execution.CommandRequest) error {
 	return c.perms.AllowExec(ctx, req)
 }
 

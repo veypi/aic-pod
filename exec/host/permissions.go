@@ -28,7 +28,6 @@ import (
 	"github.com/veypi/aic-pod/core/cfg"
 	"github.com/veypi/aic-pod/exec/execution"
 	"github.com/veypi/vbox"
-	vshpolicy "github.com/veypi/vsh/policy"
 )
 
 // sessionGrants 按域保存一个会话的临时授权。
@@ -414,11 +413,11 @@ func (p *permissionState) sshAllowed(sid, hostport string) bool {
 	return p.sshSnapshot(sid).Match(hostport)
 }
 
-// AllowExec 是 vsh 的统一命令准入入口。解析名和解析路径使用同一张 exec 表；
-// 命令实现、来源和内部策略不改变这里的判定。
-func (p *permissionState) AllowExec(ctx context.Context, req vshpolicy.ExecRequest) error {
+// AllowExec 是 pod 的命令准入入口（注册命令 decorator 与物理命令 adapter 调用）。
+// 解析名和解析路径使用同一张 exec 表；命令实现、来源和内部策略不改变这里的判定。
+func (p *permissionState) AllowExec(ctx context.Context, req execution.CommandRequest) error {
 	if !p.execAllowedIdentity(execution.SessionFromContext(ctx), req.Name, req.Path) {
-		return &vshpolicy.DeniedError{Subject: fmt.Sprintf("command %q", req.Name), Reason: "not in allowlist"}
+		return &execution.DeniedError{Subject: fmt.Sprintf("command %q", req.Name), Reason: "not in allowlist"}
 	}
 	return nil
 }

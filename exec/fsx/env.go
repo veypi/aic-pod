@@ -1,7 +1,7 @@
 package fsx
 
 // env.go 是 fsx（fs 工具薄层，自 vcore 移植，cloud/host 共用）的执行
-// 环境：全部文件操作经 FS（cloud = QuotaFS 包装的 ufs.FS；host = hostfs
+// 环境：全部文件操作经 FS（cloud = QuotaFS 包装的 vfs.FS；host = hostfs
 // View）；路径经 Resolve 归一（+jail 由调用方实现）；权限经 Gate（vbox
 // 规则表门，cloud 接 CloudFSRules，host 接 permissionState vbox 快照）。read/ls/rg
 // 开放（读默认放行由规则表保证）；write/edit 出区由 Gate 拒绝并引导 grant fs。
@@ -14,15 +14,50 @@ import (
 
 	"github.com/veypi/aic-pod/core/protocol"
 	"github.com/veypi/aic-pod/exec/walkrules"
-	"github.com/veypi/vigo/contrib/ufs"
-	"github.com/veypi/vsh/commands"
+	"github.com/veypi/vfs"
 )
+
+// WalkPolicy 约束 fsx 的递归走查（rg 内容搜索与文件列举）：拒绝过宽的根、
+// 限制并发名额。nil = 不限制。
+//
+// 这是 pod 自己的资源保护，不是 vsh 的授权：vsh 的 commands.WalkPolicy 只剩
+// 并发闸门，能读什么由 FS 规则表决定。
+type WalkPolicy struct {
+	// Gate 发放并发走查名额：拿到名额返回非 nil 的 release（调用方必须调用
+	// 一次），拿不到返回错误。nil = 不限制并发。
+	Gate func(ctx context.Context) (release func(), err error)
+
+	// DeniedRoots 拒绝以这些根发起的递归走查（规范化后精确匹配；它们的子目录
+	// 不受影响）。nil / 空 = 不拒绝。
+	DeniedRoots []string
+}
+
+// Denies 报告以 root 为根的递归走查是否被拒绝。
+func (p *WalkPolicy) Denies(root string) bool {
+	if p == nil || len(p.DeniedRoots) == 0 || root == "" {
+		return false
+	}
+	cleaned := path.Clean(root)
+	for _, denied := range p.DeniedRoots {
+		if strings.TrimSpace(denied) == "" {
+			continue
+		}
+		candidate := path.Clean(denied)
+		if candidate == cleaned {
+			return true
+		}
+		if runtime.GOOS == "windows" && strings.EqualFold(candidate, cleaned) {
+			return true
+		}
+	}
+	return false
+}
 
 // Env 是 fsx 薄层环境（自 vcore.Env 收敛：剥除 VirtualRoot/Roots/ProtectRoots/
 // Fetcher/Tasks/Vars——cloud-only，那些职责由引擎/glue 与调用方承接）。
 type Env struct {
-	// FS 是文件操作目标（ufs.FS 可写接口；调用方包 QuotaFS）。
-	FS ufs.FS
+	// FS 是文件操作目标（vfs.FS：绝对虚拟路径；调用方包 QuotaFS 或 hostfs View）。
+	FS vfs.FS
 	// Workdir 是缺省基准目录（ls/rg 省略 path 时的缺省值）。
 	Workdir string
 	// ImageData 为 true 时图片 read 经 image_data（data URI）返回；
@@ -42,7 +77,7 @@ type Env struct {
 	Rules walkrules.Config
 	// WalkPolicy 约束递归走查（rg 内容搜索与文件列举）：拒绝过宽的根、
 	// 限制并发名额。nil = 不限制。
-	WalkPolicy *commands.WalkPolicy
+	WalkPolicy *WalkPolicy
 	// Logf 接收重活观测行（扫描文件数或耗时超阈值）；nil = 不记录。
 	Logf func(format string, args ...any)
 }

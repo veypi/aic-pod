@@ -10,16 +10,27 @@ import (
 	"testing"
 
 	"github.com/veypi/vbox"
-	"github.com/veypi/vigo/contrib/ufs"
+	"github.com/veypi/vfs"
 	gbfs "github.com/veypi/vsh/fs"
 )
+
+// newTestBacking 构造 vfs Local backing（根为临时目录，随测试关闭）。
+func newTestBacking(t *testing.T) vfs.FS {
+	t.Helper()
+	backing, err := vfs.Open(context.Background(), vfs.Config{Backend: vfs.BackendLocal, Local: vfs.LocalConfig{Root: t.TempDir()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { backing.Close() })
+	return backing
+}
 
 // cloudFSTestConfig 是测试用的 cloud 形态适配器参数（生产构造器 NewCloudFS
 // 已移到 AIC；这里直接装配共享 UFSAdapter，保持适配器覆盖在 pod 内）。
 type cloudFSTestConfig struct {
 	UserRoot  string
 	JailExtra []string
-	Backing   ufs.FS
+	Backing   vfs.FS
 	Rules     func() vbox.FSRuleSet
 	Aliases   map[string]string
 	SysFiles  map[string][]byte
@@ -41,12 +52,9 @@ func newCloudFSForTest(cfg cloudFSTestConfig) (gbfs.FileSystem, error) {
 
 // newCloudAdapter 构造 cloud 适配器：localFS backing + jail /u/u1 +
 // 规则表（便利根 rw 会话目录 → ro 用户根；DefaultWrite deny）。
-func newCloudAdapter(t *testing.T) (gbfs.FileSystem, ufs.FS) {
+func newCloudAdapter(t *testing.T) (gbfs.FileSystem, vfs.FS) {
 	t.Helper()
-	backing, err := ufs.NewLocalFS(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	backing := newTestBacking(t)
 	rules := vbox.NewFSRuleSet([]vbox.Rule{
 		{Pattern: "/u/u1/.sessions/s1", Effect: vbox.EffRW, Class: vbox.ClassConvenience},
 		{Pattern: "/u/u1", Effect: vbox.EffRO, Class: vbox.ClassCfg},
@@ -189,10 +197,7 @@ func TestCloudFSEtcWriteDenied(t *testing.T) {
 // 每次产生越界拒绝回显）。
 func TestCloudFSSysFilesReadOnly(t *testing.T) {
 	t.Parallel()
-	backing, err := ufs.NewLocalFS(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	backing := newTestBacking(t)
 	rules := vbox.NewFSRuleSet(nil, vbox.EffDeny)
 	const content = "u1:x:1000:1000:u1:/u/u1:/bin/sh\n"
 	fsys, err := newCloudFSForTest(cloudFSTestConfig{
@@ -252,10 +257,7 @@ func TestCloudFSSysFilesReadOnly(t *testing.T) {
 // 给出「请 grant」的错误指引——真实情形（发布物不可写且不可授）只有回调知道。
 func TestCloudFSDynamicRuleReason(t *testing.T) {
 	t.Parallel()
-	backing, err := ufs.NewLocalFS(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	backing := newTestBacking(t)
 	rules := vbox.NewFSRuleSet([]vbox.Rule{
 		{Pattern: "/skills", Effect: vbox.EffDeny, Class: vbox.ClassCfg,
 			Resolve: func(string, vbox.FileOp) vbox.Resolution {
@@ -455,10 +457,7 @@ func TestCloudFSSymlinkEscapeFollowsToBacking(t *testing.T) {
 // （ReadDir）仍走 gate 受规则表拒，内容不放宽。
 func TestCloudFSJailRootMetadataTraversable(t *testing.T) {
 	t.Parallel()
-	backing, err := ufs.NewLocalFS(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	backing := newTestBacking(t)
 	rules := vbox.NewFSRuleSet([]vbox.Rule{
 		{Pattern: "/u/u1", Effect: vbox.EffRW, Class: vbox.ClassConvenience},
 		{Pattern: "/skills/ok", Effect: vbox.EffRO, Class: vbox.ClassCfg},

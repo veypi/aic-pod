@@ -11,7 +11,6 @@ import (
 	"github.com/veypi/aic-pod/exec/execution"
 
 	"github.com/veypi/vsh/commands"
-	"github.com/veypi/vsh/policy"
 )
 
 func openTestInvocation(t *testing.T, workdir string, args []string, stdin string) (*commands.Invocation, *strings.Builder) {
@@ -23,7 +22,7 @@ func openTestInvocation(t *testing.T, workdir string, args []string, stdin strin
 	out := &strings.Builder{}
 	return commands.NewInvocation(&commands.InvocationOptions{
 		Args: args, Cwd: hostCanonical(workdir), Stdin: strings.NewReader(stdin),
-		Stdout: out, Stderr: &strings.Builder{}, FileSystem: fsys, Policy: policy.NewStatic(nil),
+		Stdout: out, Stderr: &strings.Builder{}, FileSystem: fsys,
 	}), out
 }
 

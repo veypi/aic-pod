@@ -8,15 +8,13 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-
-	"github.com/veypi/vsh/commands"
 )
 
 func TestRgRefusesDeniedRoot(t *testing.T) {
 	env := newTestEnv(t)
 	runWrite(t, env, "/work/a.txt", "needle\n")
 	runWrite(t, env, "/work/sub/b.txt", "needle\n")
-	env.WalkPolicy = &commands.WalkPolicy{DeniedRoots: []string{"/work"}}
+	env.WalkPolicy = &WalkPolicy{DeniedRoots: []string{"/work"}}
 
 	for _, args := range []map[string]any{
 		{"action": "rg", "path": "/work", "pattern": "needle"},
@@ -42,7 +40,7 @@ func TestRgWalkGateAcquiredAndReleased(t *testing.T) {
 	env := newTestEnv(t)
 	runWrite(t, env, "/work/a.txt", "needle\n")
 	acquired, released := 0, 0
-	env.WalkPolicy = &commands.WalkPolicy{
+	env.WalkPolicy = &WalkPolicy{
 		Gate: func(ctx context.Context) (func(), error) {
 			acquired++
 			return func() { released++ }, nil
@@ -57,7 +55,7 @@ func TestRgWalkGateAcquiredAndReleased(t *testing.T) {
 func TestRgWalkGateFailureStopsSearch(t *testing.T) {
 	env := newTestEnv(t)
 	runWrite(t, env, "/work/a.txt", "needle\n")
-	env.WalkPolicy = &commands.WalkPolicy{
+	env.WalkPolicy = &WalkPolicy{
 		Gate: func(ctx context.Context) (func(), error) {
 			return nil, fmt.Errorf("too many concurrent recursive walks")
 		},

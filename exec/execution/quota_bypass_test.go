@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/veypi/vbox"
-	"github.com/veypi/vigo/contrib/ufs"
+	"github.com/veypi/vfs"
 	gbfs "github.com/veypi/vsh/fs"
 )
 
@@ -28,9 +28,9 @@ import (
 var errTestQuota = errors.New("storage quota exceeded")
 
 // quotaTestFS 配额闸门测试件：usage > limit 后一切写入口（WriteFile 整写 /
-// Create 流式逐块）拒绝；usage 只增不减（RemoveAll 语义不在本测试范围）。
+// CreateContext 流式逐块）拒绝；usage 只增不减（RemoveAll 语义不在本测试范围）。
 type quotaTestFS struct {
-	ufs.FS
+	vfs.FS
 	mu    sync.Mutex
 	used  int64
 	limit int64
@@ -68,20 +68,31 @@ func (q *quotaTestFS) WriteFile(name string, data []byte, perm fs.FileMode) erro
 	return nil
 }
 
-func (q *quotaTestFS) Create(name string) (ufs.File, error) {
+func (q *quotaTestFS) WriteFileContext(ctx context.Context, name string, data []byte, perm fs.FileMode) error {
+	if err := q.check(); err != nil {
+		return err
+	}
+	if err := q.FS.WriteFileContext(ctx, name, data, perm); err != nil {
+		return err
+	}
+	q.add(int64(len(data)))
+	return nil
+}
+
+func (q *quotaTestFS) CreateContext(ctx context.Context, name string, options vfs.WriteOptions) (vfs.StagedFile, error) {
 	if err := q.check(); err != nil {
 		return nil, err
 	}
-	f, err := q.FS.Create(name)
+	f, err := q.FS.CreateContext(ctx, name, options)
 	if err != nil {
 		return nil, err
 	}
-	return &quotaTestFile{File: f, q: q}, nil
+	return &quotaTestFile{StagedFile: f, q: q}, nil
 }
 
 // quotaTestFile 流式写逐块过闸门（curl -o 主路径）。
 type quotaTestFile struct {
-	ufs.File
+	vfs.StagedFile
 	q *quotaTestFS
 }
 
@@ -89,7 +100,7 @@ func (f *quotaTestFile) Write(p []byte) (int, error) {
 	if err := f.q.check(); err != nil {
 		return 0, err
 	}
-	n, err := f.File.Write(p)
+	n, err := f.StagedFile.Write(p)
 	f.q.add(int64(n))
 	return n, err
 }
@@ -120,10 +131,7 @@ func newQuotaTestEngine(t *testing.T, q *quotaTestFS) *Engine {
 // usage 停止增长——每一次写都过 backing 闸门，跨 exec 累计可见。
 func TestQuotaBypassRedirectAppend(t *testing.T) {
 	t.Parallel()
-	base, err := ufs.NewLocalFS(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	base := newTestBacking(t)
 	q := &quotaTestFS{FS: base, limit: 128}
 	e := newQuotaTestEngine(t, q)
 	ctx := context.Background()
@@ -161,10 +169,7 @@ func TestQuotaBypassRedirectAppend(t *testing.T) {
 // 删除、用量可见；此后所有写锁死。
 func TestQuotaBypassCurlDownload(t *testing.T) {
 	t.Parallel()
-	base, err := ufs.NewLocalFS(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	base := newTestBacking(t)
 	q := &quotaTestFS{FS: base, limit: 4096}
 	e := newQuotaTestEngine(t, q)
 
@@ -210,10 +215,7 @@ func TestQuotaBypassCurlDownload(t *testing.T) {
 // tar 解包：归档内每个成员的写都过闸门，配额用尽即中止，不得解全。
 func TestQuotaBypassTarExtract(t *testing.T) {
 	t.Parallel()
-	base, err := ufs.NewLocalFS(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	base := newTestBacking(t)
 	// 种子归档直写底层 FS（不计用量——对位「存量文件不占当次写入判定」）。
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
@@ -262,10 +264,7 @@ func TestQuotaBypassTarExtract(t *testing.T) {
 // 配额错误可读：拒写报错须含配额语义，不是通用 IO 错（用户能看懂发生了什么）。
 func TestQuotaErrorReadable(t *testing.T) {
 	t.Parallel()
-	base, err := ufs.NewLocalFS(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	base := newTestBacking(t)
 	q := &quotaTestFS{FS: base, limit: 0} // 任何写都超限（used=0 不 > 0？首写放行跨线）
 	q.used = 1                            // 已超限：首写即拒
 	e := newQuotaTestEngine(t, q)

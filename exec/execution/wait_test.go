@@ -8,17 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/veypi/vigo/contrib/ufs"
 	gbfs "github.com/veypi/vsh/fs"
 )
 
-// newWaitTestEngine cloud 形态 Engine：UFS localFS backing + jail /u/u1，无规则表。
+// newWaitTestEngine cloud 形态 Engine：vfs Local backing + jail /u/u1，无规则表。
 func newWaitTestEngine(t *testing.T) *Engine {
 	t.Helper()
-	backing, err := ufs.NewLocalFS(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	backing := newTestBacking(t)
 	e, err := NewEngine(EngineConfig{
 		BaseEnv: map[string]string{"HOME": "/u/u1", "PATH": "/usr/bin:/bin"},
 		NewSessionFS: func(ctx context.Context, key string) (gbfs.FileSystem, string, error) {

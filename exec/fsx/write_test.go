@@ -1,7 +1,7 @@
 package fsx
 
 // write_test.go — write/edit 结构化返回与失败诊断（v3）单测。
-// 环境 = ufs.NewLocalFS(t.TempDir())；断言 Content 为 JSON 文档
+// 环境 = vfs Local（临时目录为根）；断言 Content 为 JSON 文档
 // （成功极简 / 失败详尽），attrs 仅保留 UI 消费键。
 
 import (
@@ -10,15 +10,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/veypi/vigo/contrib/ufs"
+	"github.com/veypi/vfs"
 )
 
 func newTestEnv(t *testing.T) *Env {
 	t.Helper()
-	back, err := ufs.NewLocalFS(t.TempDir())
+	back, err := vfs.Open(context.Background(), vfs.Config{Backend: vfs.BackendLocal, Local: vfs.LocalConfig{Root: t.TempDir()}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { back.Close() })
 	return &Env{FS: back, Workdir: "/"}
 }
 

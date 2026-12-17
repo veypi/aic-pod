@@ -14,11 +14,14 @@ import (
 )
 
 // resolveFileCommand constructs an ordinary vsh command for a resolved file.
-// Admission has already been centralized in the engine; this resolver performs
-// no SSH/Git/name-based interception and never executes during resolution.
+// vsh 不再做命令准入：物理命令的 exec 准入在执行时由本 adapter 判定，
+// 当次创建并配置 vbox.Cmd；本 resolver 不做 SSH/Git/名字拦截，解析期不执行。
 func (c *Client) resolveFileCommand(_ context.Context, req commands.FileCommandRequest) (commands.Command, error) {
 	name := nativeCommandName(req.Path, req.InvokedName)
 	return commands.DefineCommand(name, func(ctx context.Context, inv *commands.Invocation) error {
+		if err := c.perms.AllowExec(ctx, execution.CommandRequest{Name: req.InvokedName, Path: req.Path}); err != nil {
+			return commands.Exitf(inv, 126, "%v", err)
+		}
 		return c.runFileCommand(ctx, req.Path, inv)
 	}), nil
 }

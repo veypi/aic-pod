@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/veypi/aic-pod/core/protocol"
-	"github.com/veypi/vigo/contrib/ufs"
+	"github.com/veypi/vfs"
 )
 
 func TestRgClampsContextAndLimit(t *testing.T) {
@@ -64,7 +64,7 @@ func TestRgClampsContextAndLimit(t *testing.T) {
 }
 
 type readDirCountFS struct {
-	ufs.FS
+	vfs.FS
 	mu    sync.Mutex
 	reads map[string]int
 }
@@ -115,7 +115,7 @@ func TestRgStopsWalkingAtLimit(t *testing.T) {
 }
 
 type readDirErrorFS struct {
-	ufs.FS
+	vfs.FS
 	path string
 	err  error
 }

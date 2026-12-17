@@ -4,16 +4,16 @@ import (
 	"fmt"
 
 	"github.com/veypi/vbox"
-	"github.com/veypi/vigo/contrib/ufs"
+	"github.com/veypi/vfs"
 	gbfs "github.com/veypi/vsh/fs"
 )
 
 // HostFSConfig host 会话文件系统参数。
 type HostFSConfig struct {
-	// Backing OS 文件系统适配（libs/host OSVFS 或其 view）。host 侧真实路径
+	// Backing OS 文件系统适配（exec/host 的 OSVFS 或其 view）。host 侧真实路径
 	// 含 symlink，规则表门 canonicalize-then-check 在 ufsAdapter 内完成
 	//（vbox.Match 入口 canonical 化，host 与 cloud 同一 matcher）。
-	Backing ufs.FS
+	Backing vfs.FS
 	// Rules vbox 规则表快照源（host 行序：temp → cfg/permanent → builtin deny
 	// → 便利根）。用户态执行与 OS 沙箱同源（一套策略源，两种执行机制）。
 	Rules func() vbox.FSRuleSet

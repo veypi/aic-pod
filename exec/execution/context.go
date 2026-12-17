@@ -5,10 +5,6 @@ import (
 	"time"
 )
 
-// sessionFSKey 把每会话 FS 经 ctx 传给 Runtime 的 fs.Factory（Runtime 单例，
-// Factory.New(ctx) 在 NewSession 时调用——以此把会话身份带进工厂）。
-type sessionFSKey struct{}
-
 // netSessionKey 把会话键经 ctx 传给 NetClient（规则表 per-session 快照，
 // cloud 多用户进程不可用进程级并集——跨用户泄漏授权）。
 type netSessionKey struct{}

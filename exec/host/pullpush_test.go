@@ -21,7 +21,6 @@ import (
 	podcfg "github.com/veypi/aic-pod/core/cfg"
 	"github.com/veypi/aic-pod/exec/execution"
 	"github.com/veypi/vsh/commands"
-	"github.com/veypi/vsh/policy"
 )
 
 // 测试用设备身份：32 位 owner uid + 4 位序号。
@@ -115,7 +114,6 @@ func runPullPush(t *testing.T, c *Client, name string, args ...string) (string, 
 		Cwd:        "/",
 		Stdout:     &out,
 		FileSystem: fsys,
-		Policy:     policy.NewStatic(nil),
 	})
 	fn := c.cmdPull
 	if name == "push" {
@@ -181,7 +179,7 @@ func TestPushFileAndDirRejected(t *testing.T) {
 func TestPullPushExecRuleGate(t *testing.T) {
 	c, _, _ := setupPullPush(t, []string{"deny:pull", "deny:push"})
 	for _, name := range []string{"pull", "push"} {
-		if err := c.perms.AllowExec(context.Background(), policy.ExecRequest{Name: name}); err == nil {
+		if err := c.perms.AllowExec(context.Background(), execution.CommandRequest{Name: name}); err == nil {
 			t.Fatalf("%s should be denied by unified exec rules", name)
 		}
 	}

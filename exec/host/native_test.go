@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	"github.com/veypi/aic-pod/core/cfg"
+	"github.com/veypi/aic-pod/exec/execution"
 	"github.com/veypi/vsh/commands"
-	vshpolicy "github.com/veypi/vsh/policy"
 )
 
 func TestRunFileCommandStdioAndExitStatus(t *testing.T) {
@@ -72,10 +72,10 @@ func TestAllowExecUsesNameAndResolvedPath(t *testing.T) {
 		o.ExecRules = []string{"allow:git"}
 	})
 	p := newTestPerms(t, "")
-	if err := p.AllowExec(context.Background(), vshpolicy.ExecRequest{Name: "git", Path: "/usr/bin/git"}); err != nil {
+	if err := p.AllowExec(context.Background(), execution.CommandRequest{Name: "git", Path: "/usr/bin/git"}); err != nil {
 		t.Fatalf("bare identity denied: %v", err)
 	}
-	if err := p.AllowExec(context.Background(), vshpolicy.ExecRequest{Name: "/usr/bin/git", Path: "/usr/bin/git"}); err == nil {
+	if err := p.AllowExec(context.Background(), execution.CommandRequest{Name: "/usr/bin/git", Path: "/usr/bin/git"}); err == nil {
 		t.Fatal("explicit path inherited the bare-name allow")
 	}
 
@@ -84,7 +84,7 @@ func TestAllowExecUsesNameAndResolvedPath(t *testing.T) {
 		o.ExecRules = []string{"allow:/usr/bin/git"}
 	})
 	p = newTestPerms(t, "")
-	if err := p.AllowExec(context.Background(), vshpolicy.ExecRequest{Name: "git", Path: "/usr/bin/git"}); err != nil {
+	if err := p.AllowExec(context.Background(), execution.CommandRequest{Name: "git", Path: "/usr/bin/git"}); err != nil {
 		t.Fatalf("resolved-path rule did not admit the binary: %v", err)
 	}
 }

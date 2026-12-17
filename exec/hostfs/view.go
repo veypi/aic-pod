@@ -4,9 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"github.com/veypi/aic-pod/core/protocol"
-
-	"github.com/veypi/vigo/contrib/ufs"
 	"io"
 	"io/fs"
 	"os"
@@ -15,11 +12,14 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/veypi/aic-pod/core/protocol"
+	"github.com/veypi/vfs"
 )
 
 // View adapts text editing/search to the same FS implementation used by RTC.
 // AI write/edit 使用无条件覆盖；内容哈希只由前端结构化保存通道传入。
-func (f *FS) View(ctx context.Context, c protocol.Caller) ufs.FS {
+func (f *FS) View(ctx context.Context, c protocol.Caller) vfs.FS {
 	return &fileView{f: f, ctx: ctx, call: Call{Caller: c, Owner: Owner(c), Command: "fs"}}
 }
 
@@ -82,6 +82,16 @@ func echoPath(name string, err error) error {
 	return &fs.PathError{Op: pe.Op, Path: name, Err: pe.Err}
 }
 
+// withContext 返回绑定 ctx 的视图副本（请求级 ctx 贯穿权限复核与读写）。
+func (v *fileView) withContext(ctx context.Context) *fileView {
+	if ctx == nil || ctx == v.ctx {
+		return v
+	}
+	scoped := *v
+	scoped.ctx = ctx
+	return &scoped
+}
+
 func (v *fileView) Stat(name string) (result fs.FileInfo, err error) {
 	defer func() { err = echoPath(name, err) }()
 	if runtime.GOOS == "windows" && name == "/" {
@@ -95,7 +105,7 @@ func (v *fileView) Stat(name string) (result fs.FileInfo, err error) {
 	defer v.f.mu.Unlock()
 	return v.f.info(v.ctx, v.call, p, false)
 }
-func (v *fileView) Open(name string) (result fs.File, err error) {
+func (v *fileView) Open(name string) (result vfs.File, err error) {
 	defer func() { err = echoPath(name, err) }()
 	p, err := v.location(name)
 	if err != nil {
@@ -128,7 +138,7 @@ func (v *fileView) Open(name string) (result fs.File, err error) {
 		file.Close()
 		return nil, protocol.FSFail("source_changed", "File changed during open")
 	}
-	return &checkedFile{File: file, check: func() error {
+	return &viewReadFile{checkedFile: &checkedFile{File: file, check: func() error {
 		if err := v.ctx.Err(); err != nil {
 			return err
 		}
@@ -143,7 +153,15 @@ func (v *fileView) Open(name string) (result fs.File, err error) {
 			return protocol.FSFail("source_changed", "File changed while reading")
 		}
 		return nil
-	}}, nil
+	}}, name: name}, nil
+}
+
+// OpenContext 打开绑定 ctx 的只读句柄（权限复核与读都跟随 ctx）。
+func (v *fileView) OpenContext(ctx context.Context, name string) (vfs.File, error) {
+	if ctx == nil {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: vfs.ErrInvalid}
+	}
+	return v.withContext(ctx).Open(name)
 }
 
 type checkedFile struct {
@@ -161,6 +179,34 @@ func (f *checkedFile) Read(p []byte) (int, error) {
 	}
 	return n, err
 }
+
+// viewReadFile 把带权限复核的只读句柄适配为 vfs.File：ReadAt 同样逐次复核，
+// 写方法一律 ErrReadOnly。
+type viewReadFile struct {
+	*checkedFile
+	name string
+}
+
+func (f *viewReadFile) ReadAt(p []byte, off int64) (int, error) {
+	if err := f.check(); err != nil {
+		return 0, err
+	}
+	n, err := f.File.ReadAt(p, off)
+	if verify := f.check(); verify != nil {
+		return 0, verify
+	}
+	return n, err
+}
+
+func (f *viewReadFile) Write([]byte) (int, error) {
+	return 0, &fs.PathError{Op: "write", Path: f.name, Err: vfs.ErrReadOnly}
+}
+
+func (f *viewReadFile) WriteAt([]byte, int64) (int, error) {
+	return 0, &fs.PathError{Op: "write", Path: f.name, Err: vfs.ErrReadOnly}
+}
+
+func (f *viewReadFile) Sync() error { return nil }
 func (v *fileView) ReadFile(name string) ([]byte, error) {
 	f, err := v.Open(name)
 	if err != nil {
@@ -172,6 +218,14 @@ func (v *fileView) ReadFile(name string) ([]byte, error) {
 		return nil, protocol.FSFail("output_limit", "Text file exceeds 64 MiB")
 	}
 	return data, err
+}
+
+// ReadFileContext 整读并跟随 ctx。
+func (v *fileView) ReadFileContext(ctx context.Context, name string) ([]byte, error) {
+	if ctx == nil {
+		return nil, &fs.PathError{Op: "read", Path: name, Err: vfs.ErrInvalid}
+	}
+	return v.withContext(ctx).ReadFile(name)
 }
 func (v *fileView) ReadDir(name string) (result []fs.DirEntry, err error) {
 	defer func() { err = echoPath(name, err) }()
@@ -239,18 +293,50 @@ func (v *fileView) WriteFile(name string, data []byte, perm fs.FileMode) (err er
 	defer func() { err = echoPath(name, err) }()
 	return v.commit(name, bytes.NewReader(data), int64(len(data)), protocol.FSCondition{Any: true})
 }
-func (v *fileView) Create(name string) (result ufs.File, err error) {
+
+// WriteFileContext 整写并跟随 ctx。
+func (v *fileView) WriteFileContext(ctx context.Context, name string, data []byte, perm fs.FileMode) error {
+	if ctx == nil {
+		return &fs.PathError{Op: "write", Path: name, Err: vfs.ErrInvalid}
+	}
+	return v.withContext(ctx).WriteFile(name, data, perm)
+}
+
+// WriteFileIfHash 目标当前内容哈希必须匹配才整写（host 侧原子校验）。
+func (v *fileView) WriteFileIfHash(name, expectedHash string, data []byte, perm fs.FileMode) (err error) {
 	defer func() { err = echoPath(name, err) }()
+	return v.commit(name, bytes.NewReader(data), int64(len(data)), protocol.FSCondition{Hash: expectedHash})
+}
+
+// CreateContext 打开暂存写句柄：内容先写入临时文件，Close 成功才经 host 提交
+// （条件由 WriteOptions 决定：Exclusive → 目标必须不存在，ExpectedHash → 当前
+// 内容哈希必须匹配）；Abort 丢弃暂存内容。
+func (v *fileView) CreateContext(ctx context.Context, name string, options vfs.WriteOptions) (result vfs.StagedFile, err error) {
+	defer func() { err = echoPath(name, err) }()
+	if ctx == nil {
+		return nil, &fs.PathError{Op: "create", Path: name, Err: vfs.ErrInvalid}
+	}
+	if options.Exclusive && options.ExpectedHash != "" {
+		return nil, &fs.PathError{Op: "create", Path: name, Err: vfs.ErrInvalid}
+	}
+	condition := protocol.FSCondition{Any: true}
+	switch {
+	case options.Exclusive:
+		condition = protocol.FSCondition{Absent: true}
+	case options.ExpectedHash != "":
+		condition = protocol.FSCondition{Hash: options.ExpectedHash}
+	}
 	file, err := os.CreateTemp(v.f.cfg.Bytes.dir, "text-")
 	if err != nil {
 		return nil, err
 	}
+	scoped := v.withContext(ctx)
 	return &commitFile{File: file, commit: func() error {
 		info, err := file.Stat()
 		if err != nil {
 			return err
 		}
-		return v.commit(name, io.NewSectionReader(file, 0, info.Size()), info.Size(), protocol.FSCondition{Any: true})
+		return scoped.commit(name, io.NewSectionReader(file, 0, info.Size()), info.Size(), condition)
 	}}, nil
 }
 
@@ -270,6 +356,7 @@ func (f *commitFile) Write(p []byte) (int, error) {
 	}
 	return f.File.Write(p)
 }
+
 func (f *commitFile) Close() error {
 	if f.closed {
 		return nil
@@ -278,6 +365,19 @@ func (f *commitFile) Close() error {
 	err := f.commit()
 	f.File.Close()
 	os.Remove(f.Name())
+	return err
+}
+
+// Abort 丢弃暂存内容，不提交。
+func (f *commitFile) Abort() error {
+	if f.closed {
+		return nil
+	}
+	f.closed = true
+	err := f.File.Close()
+	if removeErr := os.Remove(f.Name()); err == nil && !errors.Is(removeErr, fs.ErrNotExist) {
+		err = removeErr
+	}
 	return err
 }
 func (v *fileView) MkdirAll(name string, perm fs.FileMode) (err error) {
@@ -290,6 +390,17 @@ func (v *fileView) MkdirAll(name string, perm fs.FileMode) (err error) {
 		return nil
 	}
 	_, err = v.f.executeParsed(v.ctx, v.callAs("mkdir"), mkdirArgs{Path: p, Parents: true, ExistOK: true})
+	return err
+}
+
+// Remove 删除单个文件或空目录（不递归；不存在即报错）。
+func (v *fileView) Remove(name string) (err error) {
+	defer func() { err = echoPath(name, err) }()
+	p, err := v.location(name)
+	if err != nil {
+		return err
+	}
+	_, err = v.f.executeParsed(v.ctx, v.callAs("remove"), removeArgs{Path: p, Recursive: false, MissingOK: false})
 	return err
 }
 func (v *fileView) RemoveAll(name string) (err error) {
@@ -315,17 +426,17 @@ func (v *fileView) Rename(from, to string) (err error) {
 	_, err = v.f.executeParsed(v.ctx, v.callAs("move"), moveArgs{Src: src, Dst: dst, Condition: protocol.FSCondition{Any: true}})
 	return err
 }
-func (v *fileView) Search(path, glob, pattern string, limit int, ignore bool) ([]ufs.SearchMatch, error) {
-	return ufs.Search(searchView{v}, path, glob, pattern, limit, ignore)
+
+// CollectGarbage 没有独立内容垃圾可回收。
+func (v *fileView) CollectGarbage(ctx context.Context, olderThan time.Duration) (int, error) {
+	if ctx == nil || olderThan < 0 {
+		return 0, vfs.ErrInvalid
+	}
+	return 0, nil
 }
 
-type searchView struct{ *fileView }
-
-func (v searchView) Open(name string) (fs.File, error) { return v.fileView.Open("/" + name) }
-func (v searchView) ReadDir(name string) ([]fs.DirEntry, error) {
-	return v.fileView.ReadDir("/" + name)
-}
-func (v searchView) Stat(name string) (fs.FileInfo, error) { return v.fileView.Stat("/" + name) }
+// Close 不持有需要释放的资源（视图按请求创建，句柄各自关闭）。
+func (v *fileView) Close() error { return nil }
 
 // Synthetic drive listing is FS domain data, with no mutable resource handle.
 type virtualDir string

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/veypi/vigo/contrib/ufs"
+	"github.com/veypi/vfs"
 )
 
 func TestRgRealTreeBench(t *testing.T) {
@@ -23,10 +23,11 @@ func TestRgRealTreeBench(t *testing.T) {
 	if pattern == "" {
 		pattern = "Call deadline elapsed"
 	}
-	backing, err := ufs.NewLocalFS(root)
+	backing, err := vfs.Open(context.Background(), vfs.Config{Backend: vfs.BackendLocal, Local: vfs.LocalConfig{Root: root}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer backing.Close()
 	env := &Env{
 		FS:      backing,
 		Workdir: "/",

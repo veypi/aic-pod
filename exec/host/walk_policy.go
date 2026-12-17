@@ -3,7 +3,7 @@ package host
 // 进程内递归走查的闸门：fs rg 与 exec 的 rg / grep -r / find / du 都在 pod 进程内
 // 执行，读遍整棵子树并大量分配内存，GC 会把 pod 自己的 CPU 铺满所有核。
 // 2026-12-08 实测：4 条并发整家目录搜索 ≈ 10 核（活动监视器里 aic-backend 911%）。
-// 两个闸门：拒绝以家目录及其祖先为根的走查；并发走查数封顶。
+// 两个闸门：拒绝以家目录及其祖先为根的走查（fsx 侧）；并发走查数封顶（fsx 与 exec 共用）。
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 	"path"
 	"time"
 
-	"github.com/veypi/vsh/commands"
+	"github.com/veypi/aic-pod/exec/fsx"
 )
 
 const (
@@ -62,9 +62,10 @@ func broadWalkRoots() []string {
 }
 
 // newWalkPolicy 组装 pod 的走查策略（fs rg 与 exec 共用同一份闸门）。
-func newWalkPolicy() *commands.WalkPolicy {
+// DeniedRoots 只作用于 fsx（fs 工具）；vsh 的 commands.WalkPolicy 只剩并发 Gate。
+func newWalkPolicy() *fsx.WalkPolicy {
 	gate := newWalkGate(maxConcurrentWalks)
-	return &commands.WalkPolicy{
+	return &fsx.WalkPolicy{
 		Gate:        gate.acquire,
 		DeniedRoots: broadWalkRoots(),
 	}

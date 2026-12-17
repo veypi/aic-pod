@@ -7,18 +7,19 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/veypi/aic-pod/exec/fsx"
 	"github.com/veypi/aic-pod/core/protocol"
-	"github.com/veypi/vigo/contrib/ufs"
+	"github.com/veypi/aic-pod/exec/fsx"
+	"github.com/veypi/vfs"
 )
 
 // TestFSFaultClassifiesFSError fs 操作错误经 fsx 包装后仍可判定：错误链穿到
 // syscall ENOENT → not_found（而非 internal），且报错保留调用者路径。
 func TestFSFaultClassifiesFSError(t *testing.T) {
-	backing, err := ufs.NewLocalFS(t.TempDir())
+	backing, err := vfs.Open(context.Background(), vfs.Config{Backend: vfs.BackendLocal, Local: vfs.LocalConfig{Root: t.TempDir()}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { backing.Close() })
 	env := &fsx.Env{FS: backing, Workdir: "/"}
 	raw, _ := json.Marshal(map[string]any{"action": "read", "path": "/dir/nope.txt"})
 	_, err = fsx.RunFS(context.Background(), env, raw)

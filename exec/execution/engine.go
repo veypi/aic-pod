@@ -1,23 +1,20 @@
 // Package execution 是 aic-pod 的 vsh 引擎集成层（glue，cloud/host 共用）。
 //
-// 职责：Engine 生命周期（Runtime 单例 + per-exec 派生会话 + limits/墙钟 +
+// 职责：Engine 生命周期（每次 exec 显式装配 Runtime/Session + limits/墙钟 +
 // panic recover + 后台任务登记表）、FS 适配器（fs_ufs.go / fs_host.go，唯一
 // 进程内路径权威）、NetClient（netclient.go）、静态分析（analyze.go）、
-// 平台命令（cmds.go）、统一 exec 准入与文件命令解析器注入。
+// 平台命令（cmds.go）、命令准入（admission.go：注册命令 decorator）。
 //
 // 执行面要点（契约见 docs/reference/hosts-tools.md）：
-//   - 每次 exec 使用独立派生会话（共享 backing FS，独立内存层）——脚本执行
-//     不持有跨调用的会话锁，bg 查询/取消与组合脚本永不被另一执行阻塞
+//   - 每次 exec 使用独立 Runtime + 派生会话（共享 backing FS，独立内存层）——
+//     脚本执行不持有跨调用的会话锁，bg 查询/取消与组合脚本永不被另一执行阻塞
 //     （不靠单指令特判）。跨 exec 的 cwd/变量不持久（外层每次显式传 workdir）。
+//   - vsh 不做授权：路径权威是 FS 适配器（vbox 规则表门在适配器内），命令准入
+//     由 pod 的 decorator / 物理命令 adapter 判定，网络规则在 NetClient。
 //   - 可信身份与审批事实经 ctx 传递（Owner/SessionKey/GrantApproved/NoSandbox），
 //     不从脚本可修改的 env（AIC_VSH_*）取授权信息。
 //   - bg 任务唯一来源是 exec 前台等待超时（Adopt 登记已运行执行）；任务表
 //     不再启动执行、不保存输出缓冲。
-//
-// 引擎路径权威分工（v4.1 强制项）：引擎 Policy 的 SymlinkMode 必须显式覆盖为
-// 放行型（SymlinkFollow）——默认 SymlinkDeny 会在 AllowPath 先于 FS 适配器
-// 拦截 symlink 穿越，与适配器 canonicalize-then-check 语义冲突；FS 适配器
-// 是唯一进程内路径权威（vbox 规则表门在适配器内）。
 package execution
 
 import (
@@ -35,7 +32,6 @@ import (
 	"github.com/veypi/vsh/contrib/jq"
 	gbfs "github.com/veypi/vsh/fs"
 	vshnet "github.com/veypi/vsh/network"
-	vshpolicy "github.com/veypi/vsh/policy"
 )
 
 // limits 定稿（已拍板）。
@@ -69,8 +65,8 @@ func maxRunningTasksGlobal() int {
 	return 2
 }
 
-func engineLimits() vshpolicy.Limits {
-	return vshpolicy.Limits{
+func engineLimits() vshcore.Limits {
+	return vshcore.Limits{
 		MaxStdoutBytes:       MaxStdoutBytes,
 		MaxStderrBytes:       MaxStderrBytes,
 		MaxFileBytes:         MaxFileBytes,
@@ -98,9 +94,10 @@ type EngineConfig struct {
 	// 不跨 exec 持久，ExecRequest.Env 覆盖同名键）。
 	BaseEnv      map[string]string
 	FileCommands commands.FileCommandResolver
-	// WalkPolicy 约束进程内递归走查（rg / grep -r / find / du / chmod -R）：
-	// 拒绝过宽的根、限制并发。nil = 不限制。
+	// WalkPolicy 约束进程内递归走查（rg / grep -r / find / du / chmod -R）的
+	// 并发名额。nil = 不限制。
 	WalkPolicy *commands.WalkPolicy
+	// ExecPolicy 命令准入（注册命令 decorator + 物理命令 adapter）。nil = 不做准入。
 	ExecPolicy ExecPolicy
 	// Logf 可选日志。
 	Logf func(format string, args ...any)
@@ -109,27 +106,10 @@ type EngineConfig struct {
 	HeavyRunLogDuration time.Duration
 }
 
-// ExecPolicy 是调用方提供的统一命令准入实现。
-type ExecPolicy interface {
-	AllowExec(ctx context.Context, req vshpolicy.ExecRequest) error
-}
-
-type enginePolicy struct {
-	*vshpolicy.Static
-	exec ExecPolicy
-}
-
-func (p enginePolicy) AllowExec(ctx context.Context, req vshpolicy.ExecRequest) error {
-	if p.exec != nil {
-		return p.exec.AllowExec(ctx, req)
-	}
-	return p.Static.AllowExec(ctx, req)
-}
-
-// Engine 是 vsh Runtime 单例 + 后台任务登记表。
+// Engine 保存命令表、平台配置与后台任务登记表。绑定具体 FS 的 vsh Runtime
+// 不跨执行共享：每次 Exec 用当次会话 FS 显式创建。
 type Engine struct {
 	cfg   EngineConfig
-	rt    *vshcore.Runtime
 	reg   *commands.Registry
 	Tasks *TaskTable
 }
@@ -156,40 +136,45 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 	if err := RegisterPlatformCommands(reg, cfg.Platform); err != nil {
 		return nil, fmt.Errorf("vsh glue: register platform commands: %w", err)
 	}
-	basePolicy := vshpolicy.NewStatic(&vshpolicy.Config{
-		Limits: engineLimits(),
-		// v4.1 强制项：放行型 symlink——FS 适配器 canonicalize-then-check
-		// 是唯一进程内路径权威。
-		SymlinkMode: vshpolicy.SymlinkFollow,
-	})
-	pol := enginePolicy{Static: basePolicy, exec: cfg.ExecPolicy}
-	factory := gbfs.FactoryFunc(func(ctx context.Context) (gbfs.FileSystem, error) {
-		fsys, _ := ctx.Value(sessionFSKey{}).(gbfs.FileSystem)
-		if fsys == nil {
-			return nil, fmt.Errorf("vsh glue: session filesystem missing (NewSessionFS not consulted)")
+	// curl 显式注册：网络能力属于这个 NetClient 实例，vsh 不持有网络配置。
+	if cfg.Network != nil {
+		if _, ok := reg.Lookup("curl"); !ok {
+			if err := reg.Register(vshcore.NewCurl(cfg.Network)); err != nil {
+				return nil, fmt.Errorf("vsh glue: register curl: %w", err)
+			}
 		}
-		return fsys, nil
-	})
+	}
+	return e, nil
+}
+
+// newRuntime 为本次执行的会话 FS 装配 vsh Runtime：FS 实例、命令表、limits 与
+// 走查闸门都是显式注入的能力，Runtime 本身不跨用户共享。
+func (e *Engine) newRuntime(fsys gbfs.FileSystem) (*vshcore.Runtime, error) {
+	factory := gbfs.FactoryFunc(func(context.Context) (gbfs.FileSystem, error) { return fsys, nil })
 	opts := []vshcore.Option{
-		vshcore.WithRegistry(reg),
-		vshcore.WithPolicy(pol),
-		vshcore.WithBaseEnv(cfg.BaseEnv),
-		vshcore.WithFileCommandResolver(cfg.FileCommands),
+		vshcore.WithRegistry(e.registryView()),
+		vshcore.WithLimits(engineLimits()),
+		vshcore.WithBaseEnv(e.cfg.BaseEnv),
+		vshcore.WithFileCommandResolver(e.cfg.FileCommands),
 		vshcore.WithFileSystem(vshcore.CustomFileSystem(factory, "/")),
 		vshcore.WithTracing(vshcore.TraceConfig{Mode: vshcore.TraceRedacted}),
 	}
-	if cfg.Network != nil {
-		opts = append(opts, vshcore.WithNetworkClient(cfg.Network))
-	}
-	if cfg.WalkPolicy != nil {
-		opts = append(opts, vshcore.WithWalkPolicy(cfg.WalkPolicy))
+	if e.cfg.WalkPolicy != nil {
+		opts = append(opts, vshcore.WithWalkPolicy(e.cfg.WalkPolicy))
 	}
 	rt, err := vshcore.New(opts...)
 	if err != nil {
 		return nil, fmt.Errorf("vsh glue: new runtime: %w", err)
 	}
-	e.rt = rt
-	return e, nil
+	return rt, nil
+}
+
+// registryView 返回交给 vsh 的命令表视图：有 ExecPolicy 时每次查找都套上准入判定。
+func (e *Engine) registryView() commands.CommandRegistry {
+	if e.cfg.ExecPolicy == nil {
+		return e.reg
+	}
+	return guardedRegistry{inner: e.reg, policy: e.cfg.ExecPolicy}
 }
 
 // Registry 暴露组合 Registry（browser/cua 等端侧指令在此追加注册）。
@@ -246,7 +231,7 @@ func (e *Engine) Exec(ctx context.Context, req ExecRequest) (res *ExecResult, er
 			res, err = nil, fmt.Errorf("vsh engine panic: %v", r)
 		}
 	}()
-	// 每次 exec 经 NewSessionFS(baseKey) + NewSession 建独立会话：与其他
+	// 每次 exec 经 NewSessionFS(baseKey) + 独立 Runtime/Session：与其他
 	// 执行同 backing（UFS/宿主盘状态共享）、独立内存层与工作目录，互不
 	// 持锁互等（另一执行/组合脚本永不被本执行阻塞）。
 	baseKey := baseSessionKey(req.SessionKey)
@@ -254,7 +239,11 @@ func (e *Engine) Exec(ctx context.Context, req ExecRequest) (res *ExecResult, er
 	if err != nil {
 		return nil, fmt.Errorf("vsh glue: session fs: %w", err)
 	}
-	sess, err := e.rt.NewSession(context.WithValue(ctx, sessionFSKey{}, fsys))
+	rt, err := e.newRuntime(fsys)
+	if err != nil {
+		return nil, err
+	}
+	sess, err := rt.NewSession(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("vsh glue: new session: %w", err)
 	}

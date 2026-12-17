@@ -227,7 +227,7 @@ func rgBuildArgs(rules walkrules.Config, p *fsParams, abs, pattern string, isDir
 func runVSHRG(ctx context.Context, env *Env, args []string, stdout *rgCollector, stderr *bytes.Buffer) error {
 	rt, err := vsh.New(vsh.WithFileSystem(vsh.CustomFileSystem(
 		gbfs.FactoryFunc(func(context.Context) (gbfs.FileSystem, error) {
-			return newUFSReadOnlyFS(env.FS), nil
+			return newVFSReadOnlyFS(env.FS), nil
 		}), "/")))
 	if err != nil {
 		return err

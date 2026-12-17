@@ -7,6 +7,10 @@
 
 ## 未发布
 
+- **持久化 FS 切到 vfs（破坏性，2026-12-17）**：`fsx.Env.FS`、`execution.UFSAdapterConfig.Backing`、`HostFSConfig.Backing` 由 `ufs.FS` 改为 `vfs.FS`（绝对虚拟路径；写入口是 `CreateContext` 暂存句柄）。①适配器写路径经暂存句柄发布：写失败后的 Close 改为 Abort，不再发布半截内容；`NewFilePerm` 指定新建文件权限位（cloud 传 0644）。②`OSVFS` 与 `hostfs.View` 实现 `vfs.FS`：OSVFS 暂存写原子替换、Exclusive/ExpectedHash 条件写；View 的 `CreateContext` 映射到 host 写条件（Absent/Hash），读句柄逐次权限复核。③host 的 Checked 原生接口（canonicalize-then-check）不变，规则表门语义不变。**生效需重启设备执行层。**
+
+- **vsh 去授权化适配（破坏性，2026-12-17）**：①`execution.Engine` 不再持有跨用户共享的 vsh Runtime，每次 Exec 用当次会话 FS 显式创建 Runtime/Session（删除 `sessionFSKey` ctx 传递）。②命令准入从 vsh 迁回 pod：注册命令经 `guardedRegistry` decorator 判定（`execution.CommandRequest` / `execution.DeniedError`，经 `commands.RunCommand` 转交，内建命令的 spec 解析不受影响），物理命令由 `resolveFileCommand` adapter 在执行时判定并当次创建 vbox.Cmd；shell 语言内建不再受 exec 准入约束。③curl 由引擎显式注册（`vsh.NewCurl(NetClient)`）。④删除对 `vsh/policy` 的依赖与 `SymlinkFollow` workaround，FS 适配器是唯一进程内路径权威。⑤过宽根走查拒绝移入 `fsx.WalkPolicy`（fs 工具），vsh 侧只保留并发 Gate。**生效需重启设备执行层。**
+
 - **vbox `Cmd` 调用链迁移（破坏性）**：host 原生命令、托管 git/ssh、MCP 与流式服务全部改用
   `Manager.CommandContext`；命令边界通过 `execution.RunCommand` 把 `*exec.ExitError` 转回
   shell 退出码，启动和 I/O 错误保持错误链。vbox `StartOptions/RunProcess/RawOutput/ReplaceEnv`

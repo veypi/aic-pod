@@ -39,7 +39,8 @@ func TestUnifiedExecDenialSkipsCommandSideEffects(t *testing.T) {
 	}
 	beforeFSRules := len(c.perms.base.fsRules)
 	scripts := []string{
-		"printf builtin",
+		// shell 语言内建（printf/echo 等）不经命令表，不再受 exec 准入约束；
+		// 注册命令、平台命令与物理命令仍由 decorator / adapter 统一判定。
 		"grant fs /tmp",
 		"commands add denyprobe --protocol mcp --url " + server.URL,
 		"curl -sS " + server.URL,

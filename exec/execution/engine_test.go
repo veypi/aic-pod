@@ -6,17 +6,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/veypi/vigo/contrib/ufs"
 	gbfs "github.com/veypi/vsh/fs"
 )
 
-// newTestEngine cloud 形态 Engine：UFS localFS backing + jail /u/u1，无规则表。
+// newTestEngine cloud 形态 Engine：vfs Local backing + jail /u/u1，无规则表。
 func newTestEngine(t *testing.T) *Engine {
 	t.Helper()
-	backing, err := ufs.NewLocalFS(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	backing := newTestBacking(t)
 	e, err := NewEngine(EngineConfig{
 		// HOME=/u/{uid}、PATH 钉死（env 由平台每次注入）。
 		BaseEnv: map[string]string{"HOME": "/u/u1", "PATH": "/usr/bin:/bin"},
@@ -290,10 +286,7 @@ func TestConcurrentExecsDoNotBlock(t *testing.T) {
 // 平台命令经 SessionFromContext 取会话；grant 修改走 grant_approved 门。
 func TestEngineTrustedContext(t *testing.T) {
 	t.Parallel()
-	backing, err := ufs.NewLocalFS(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	backing := newTestBacking(t)
 	var gotSid string
 	e, err := NewEngine(EngineConfig{
 		BaseEnv: map[string]string{"HOME": "/u/u1", "PATH": "/usr/bin:/bin"},
