@@ -151,16 +151,15 @@ jobs:
             spctl -a -vvv -t install "$APP"
             xcrun stapler validate dist/darwin-arm64/*.dmg
           fi
-      - name: Verify Linux executable is static
+      # Linux 桌面版经 MyGo/purego（fakecgo）动态链接 libc（运行时还要 dlopen
+      # WebKitGTK/GL），不可能纯静态；静态链接承诺只针对 CLI（见 cli job）。
+      - name: Check Linux desktop executable
         if: runner.os == 'Linux'
         run: |
           set -e
           f=dist/linux-amd64/ivec-ai
-          test -f "$f"
-          if file "$f" | grep -q 'dynamically linked'; then
-            file "$f"
-            exit 1
-          fi
+          test -x "$f"
+          file "$f" | grep -q 'ELF 64-bit'
           file "$f"
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

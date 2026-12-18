@@ -7,6 +7,8 @@
 
 ## v0.13.0（2026-12-17）
 
+- **CI 与静态链接收口（2026-12-18）**：CLI 构建不再引 `gui`（`aic_desktop` tag 拆分 `cmd/aic/desktop_ui.go` / `desktop_cli.go`），去掉 `mygo → purego/fakecgo` 依赖，Linux CLI 恢复纯静态（桌面版 Linux 经 MyGo/purego 动态链接 libc，CI 静态检查只保留给 CLI）；Linux 托管探测只认 `aic` 前缀的 cgroup unit（非 aic 宿主服务不误判）；Windows 用例隔离补 `USERPROFILE`（`creds` / `gui` / `cmd/aic`）；`mygo.json` version 对齐 `0.13.0`。
+
 - **依赖升级：vfs v0.1.0 / vsh v0.4.0 / vigo v0.9.0 / vbox v0.5.0 / contrib awk v0.1.1 / contrib jq v0.1.1（2026-12-17）**：`go.mod` 补上 `github.com/veypi/vfs v0.1.0`（vfs 已公开发布），`vsh` 升 v0.4.0（去授权化）、`vigo` 升 v0.9.0（`MountHandler`；`contrib/ufs` 已删）、`vbox` 升 v0.5.0（进程 API 对齐 `os/exec`）；`vsh/contrib/awk` 升 v0.1.1（测试不再依赖 `vsh/policy`，并带上「可取消 + 无进展自限」修复）、`vsh/contrib/jq` 升 v0.1.1（`StatQuiet` → `Stat`）。**独立构建（`GOWORK=off`）已转绿**：`go build` / `go vet` / `go test -count=1 ./...` 全绿，Windows / Linux 交叉编译通过。
 
 - **持久化 FS 切到 vfs（破坏性，2026-12-17）**：`fsx.Env.FS`、`execution.UFSAdapterConfig.Backing`、`HostFSConfig.Backing` 由 `ufs.FS` 改为 `vfs.FS`（绝对虚拟路径；写入口是 `CreateContext` 暂存句柄）。①适配器写路径经暂存句柄发布：写失败后的 Close 改为 Abort，不再发布半截内容；`NewFilePerm` 指定新建文件权限位（cloud 传 0644）。②`OSVFS` 与 `hostfs.View` 实现 `vfs.FS`：OSVFS 暂存写原子替换、Exclusive/ExpectedHash 条件写；View 的 `CreateContext` 映射到 host 写条件（Absent/Hash），读句柄逐次权限复核。③host 的 Checked 原生接口（canonicalize-then-check）不变，规则表门语义不变。**生效需重启设备执行层。**

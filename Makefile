@@ -22,7 +22,8 @@ VERSION    ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "
 WIN_VERSION := $(shell echo $(VERSION) | sed 's/^v//; s/-.*//')
 LDFLAGS    := -s -w -X github.com/veypi/aic-pod/core/cfg.Version=$(VERSION)
 
-# 所有平台产物统一纯静态，不绑定构建机 glibc。
+# CLI 产物统一纯静态，不绑定构建机 glibc；桌面版 Linux 经 MyGo/purego
+# （fakecgo，运行时 dlopen WebKitGTK/GL）动态链接 libc，静态检查只针对 CLI。
 export CGO_ENABLED := 0
 
 # 本地桌面构建默认 ad-hoc 且不公证；CI 注入 Developer ID 与 MYGO_NOTARIZE=1。
