@@ -52,7 +52,7 @@ aic gui
 
 | OS | 托管形态 | start / stop / restart |
 | --- | --- | --- |
-| Linux | systemd unit：当前进程 `/proc/self/cgroup` 里的 `*.service` 优先 → 回落 `aic-pod.service` → `AIC_UNIT` 覆盖 | `systemctl start/stop/restart`；非 root 被拒 → 提示 `sudo aic …` |
+| Linux | systemd unit：`AIC_UNIT` 覆盖 → 当前进程 `/proc/self/cgroup` 里 `aic` 前缀的 `*.service` → 回落 `aic-pod.service`（非 aic 前缀的宿主 unit 不认，避免误伤无关服务） | `systemctl start/stop/restart`；非 root 被拒 → 提示 `sudo aic …` |
 | macOS | launchd LaunchAgent `~/Library/LaunchAgents/ai.ivec.aic-pod.plist`（本阶段由 install.sh 写入） | `launchctl bootstrap/bootout gui/<uid>`、`launchctl kickstart -k` |
 | Windows | 无托管 | 只支持 `-foreground` + pid 级 stop |
 | Docker | 无服务管理器 | start / restart 报错提示用 `docker restart`；stop 同 |

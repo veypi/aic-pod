@@ -32,6 +32,7 @@ func isolate(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
 	t.Setenv("APPDATA", home)
+	t.Setenv("USERPROFILE", home) // windows 上 os.UserHomeDir 取 USERPROFILE
 	old := cfg.Global.Key
 	t.Cleanup(func() { cfg.Global.Key = old })
 }

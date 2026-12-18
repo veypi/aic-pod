@@ -12,7 +12,6 @@ import (
 	"github.com/veypi/aic-pod/core/cfg"
 	"github.com/veypi/aic-pod/core/creds"
 	"github.com/veypi/aic-pod/exec/host"
-	"github.com/veypi/aic-pod/gui"
 )
 
 // 生命周期子命令：start / stop / restart / status。
@@ -60,16 +59,14 @@ func parseForegroundArgs(args []string) (bool, error) {
 	return foreground, nil
 }
 
-// guiWanted / guiRun / guiForward 可注入（测试）：从 Finder 启动的 .app，或人在终端敲
+// guiWanted 可注入（测试）：从 Finder 启动的 .app，或人在终端敲
 // aic start（stdin 与 stdout 都是终端、不带 -foreground），才起界面；
 // 管道 / CI / 服务管理器 / 无桌面会话走无界面路径。
-var (
-	guiWanted = func() bool {
-		return launchedAsApp() || (isTerminal(os.Stdin) && isTerminal(os.Stdout) && gui.Available())
-	}
-	guiRun     = gui.Run
-	guiForward = gui.Forward
-)
+// guiAvailable / guiRun / guiForward 由 build tag 提供：aic_desktop 走 gui 包，
+// CLI 构建（无 tag）恒为不可用（见 desktop_ui.go / desktop_cli.go）。
+var guiWanted = func() bool {
+	return launchedAsApp() || (isTerminal(os.Stdin) && isTerminal(os.Stdout) && guiAvailable())
+}
 
 // ---- 执行层实例发现（state.json + 进程校验） ----
 
@@ -153,15 +150,26 @@ func detectService() *service {
 	}
 }
 
+// detectServiceFn 可注入（测试）：Cmd 生命周期测试不依赖宿主机真实存在的
+// systemd / launchd 环境（CI runner 自己就跑在某个 systemd unit 里）。
+var detectServiceFn = detectService
+
 // cgroupUnit 返回当前进程所在的 systemd 服务单元名（经 pod exec 触发的场景）。
+// 只认 aic 前缀的 unit：进程可能跑在任何其他 systemd 服务里（CI runner、cron、
+// 别的守护进程），那些 unit 不是我们的，拿来 stop/restart 会误伤无关服务。
 func cgroupUnit() string {
 	b, err := os.ReadFile("/proc/self/cgroup")
 	if err != nil {
 		return ""
 	}
-	for _, field := range strings.Split(string(b), "/") {
+	return aicUnitFromCgroup(string(b))
+}
+
+// aicUnitFromCgroup 从 /proc/self/cgroup 文本里挑出属于我们的 unit（aic 前缀）。
+func aicUnitFromCgroup(content string) string {
+	for _, field := range strings.Split(content, "/") {
 		field = strings.TrimSpace(field)
-		if strings.HasSuffix(field, ".service") {
+		if strings.HasSuffix(field, ".service") && strings.HasPrefix(field, "aic") {
 			return field
 		}
 	}
@@ -250,7 +258,7 @@ func runStart(o lifecycleOptions, args []string) error {
 	if guiWanted() {
 		return guiRun()
 	}
-	svc := detectService()
+	svc := detectServiceFn()
 	if svc == nil {
 		return errors.New("未托管服务：前台运行用 aic start -foreground；托管部署用 install.sh（Linux AIC_SERVICE=1 / macOS launchd）")
 	}
@@ -265,7 +273,7 @@ func runStop(args []string) error {
 	if _, err := parseForegroundArgs(args); err != nil {
 		return err
 	}
-	if svc := detectService(); svc != nil {
+	if svc := detectServiceFn(); svc != nil {
 		warnSelfManaged(svc)
 		if err := svc.stop(); err != nil {
 			return err
@@ -293,7 +301,7 @@ func runRestart(o lifecycleOptions, args []string) error {
 		return err
 	}
 	o.Foreground = o.Foreground || fg
-	if svc := detectService(); svc != nil {
+	if svc := detectServiceFn(); svc != nil {
 		warnSelfManaged(svc)
 		if err := svc.restart(); err != nil {
 			return err
@@ -333,7 +341,7 @@ func runStatus() error {
 		fmt.Println("running: no")
 	}
 	fmt.Printf("ui: %t\n", found && inst.Alive && inst.State.UI)
-	if svc := detectService(); svc != nil {
+	if svc := detectServiceFn(); svc != nil {
 		fmt.Printf("managed: %s %s (%s)\n", svc.kind, svc.unit, svc.status())
 	} else {
 		fmt.Println("managed: unmanaged")

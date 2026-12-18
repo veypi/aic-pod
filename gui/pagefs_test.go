@@ -15,6 +15,7 @@ func newTestStorage(t *testing.T) *pageStorage {
 	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", dir)
 	t.Setenv("APPDATA", dir)
+	t.Setenv("USERPROFILE", dir) // windows 上 os.UserHomeDir 取 USERPROFILE
 	p, err := newPageStorage()
 	if err != nil {
 		t.Fatal(err)

@@ -58,6 +58,7 @@ func isolateConfigDir(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", dir)
 	t.Setenv("HOME", dir)
 	t.Setenv("APPDATA", dir)
+	t.Setenv("USERPROFILE", dir) // windows 上 os.UserHomeDir 取 USERPROFILE（同 core/cfg 测试口径）
 }
 
 // writeRawConfig 写入原始配置文本（可为坏 YAML）。

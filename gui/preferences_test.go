@@ -12,6 +12,7 @@ func TestPreferencesRoundTrip(t *testing.T) {
 	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", dir)
 	t.Setenv("APPDATA", dir)
+	t.Setenv("USERPROFILE", dir) // windows 上 os.UserHomeDir 取 USERPROFILE
 
 	if p := loadPreferences(); p != defaultPreferences() {
 		t.Fatalf("缺省偏好 = %+v, want %+v", p, defaultPreferences())
@@ -55,6 +56,7 @@ func TestHostPreferenceProtocol(t *testing.T) {
 	t.Setenv("HOME", dir)
 	t.Setenv("XDG_CONFIG_HOME", dir)
 	t.Setenv("APPDATA", dir)
+	t.Setenv("USERPROFILE", dir) // windows 上 os.UserHomeDir 取 USERPROFILE
 
 	var events []string
 	h := newHost(nil, defaultPreferences())

@@ -28,7 +28,6 @@ import (
 	"github.com/veypi/aic-pod/core/cfg"
 	"github.com/veypi/aic-pod/core/creds"
 	pod "github.com/veypi/aic-pod/exec/pod"
-	"github.com/veypi/aic-pod/gui"
 	"github.com/veypi/vigo/flags"
 	"github.com/veypi/vigo/logv"
 )
@@ -121,7 +120,7 @@ func main() {
 				if errors.Is(err, errInstanceRunning) {
 					detail = "桌面版与无界面执行层共用 ~/.aic 状态。要接管：先在终端执行 aic stop，或用 AIC_STATE_DIR 另起一个实例。\n" + detail
 				}
-				gui.Alert(err.Error(), detail)
+				showAlert(err.Error(), detail)
 			}
 			return err
 		}

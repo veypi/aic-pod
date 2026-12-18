@@ -5,8 +5,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-
-	"github.com/veypi/aic-pod/gui"
 )
 
 // launchedAsApp：从桌面外壳启动——没有参数、没有终端，直接进界面。
@@ -16,7 +14,7 @@ import (
 // 终端的 id（com.github.wez.wezterm 之类），脚本 / 服务管理器则没有。必须比对
 // 「自己的 bundle id」，否则终端里任何自动化调 bare `aic` 都会弹界面。
 func launchedAsApp() bool {
-	if !gui.Available() {
+	if !guiAvailable() {
 		return false
 	}
 	switch runtime.GOOS {

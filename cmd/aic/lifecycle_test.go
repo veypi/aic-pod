@@ -90,9 +90,33 @@ func stubGUI(t *testing.T, wanted, forwarded bool) (runCalls *int, forwardCalls 
 	return &run, &forward
 }
 
+// TestAicUnitFromCgroup：cgroup 里不是 aic 前缀的 unit（CI runner 的
+// hosted-compute-agent.service、cron.service 等）不得被当成托管 unit。
+func TestAicUnitFromCgroup(t *testing.T) {
+	if got := aicUnitFromCgroup("0::/system.slice/hosted-compute-agent.service\n"); got != "" {
+		t.Fatalf("foreign unit = %q, want empty", got)
+	}
+	if got := aicUnitFromCgroup("0::/system.slice/aic-pod.service\n"); got != "aic-pod.service" {
+		t.Fatalf("aic unit = %q", got)
+	}
+	if got := aicUnitFromCgroup("0::/system.slice/aic-host.service/sub.slice\n"); got != "aic-host.service" {
+		t.Fatalf("aic custom unit = %q", got)
+	}
+}
+
+// stubUnmanaged 注入「未托管」：测试机自己可能跑在别的 systemd unit 下
+// （GitHub runner 的 cgroup 就是 hosted-compute-agent.service），不能靠环境判托管。
+func stubUnmanaged(t *testing.T) {
+	t.Helper()
+	old := detectServiceFn
+	detectServiceFn = func() *service { return nil }
+	t.Cleanup(func() { detectServiceFn = old })
+}
+
 // TestStartPicksGUIByEnvironment：aic start 按环境决定带不带界面。
 func TestStartPicksGUIByEnvironment(t *testing.T) {
 	stubProcs(t, true, "", false)
+	stubUnmanaged(t)
 	// 无实例 + 桌面终端 → 起界面（执行层 + 窗口同进程）
 	runCalls, _ := stubGUI(t, true, true)
 	isolateConfigDir(t)
@@ -137,6 +161,7 @@ func TestStartPicksGUIByEnvironment(t *testing.T) {
 // TestRestartRefusesGUIInstance：restart 不把带窗口的进程换成无界面进程。
 func TestRestartRefusesGUIInstance(t *testing.T) {
 	stubProcs(t, true, "", false)
+	stubUnmanaged(t)
 	stubGUI(t, true, true)
 	isolateConfigDir(t)
 	writeStateFile(t, host.State{PID: 1234, Exe: "/usr/local/bin/aic", UI: true})
@@ -205,6 +230,7 @@ func TestStartRefusesLiveInstances(t *testing.T) {
 
 func TestRunStartUnmanaged(t *testing.T) {
 	stubProcs(t, false, "", false)
+	stubUnmanaged(t)
 	isolateConfigDir(t)
 	// 无存活实例 + 无托管 + 非前台 → 明确报错（不后台化、不静默前台阻塞）
 	if err := runStart(lifecycleOptions{}, nil); err == nil || !strings.Contains(err.Error(), "未托管") {
@@ -222,6 +248,7 @@ func TestRunStartUnmanaged(t *testing.T) {
 
 func TestStopRequiresVerifiedProcess(t *testing.T) {
 	stopped := stubProcs(t, true, "", false)
+	stubUnmanaged(t)
 	// 未核实 → 拒绝发信号
 	writeStateFile(t, host.State{PID: 1234})
 	if err := runStop(nil); err == nil || !strings.Contains(err.Error(), "无法确认") {
