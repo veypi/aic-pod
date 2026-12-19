@@ -5,6 +5,10 @@
 构建产物版本统一从 `git describe` 注入，桌面使用 `mygo build -version`。
 更早版本见 GitHub Releases。
 
+## v0.13.2（2026-12-19）
+
+- **桌面原生页面截图**：MyGo 桥新增 `screenshot`，Go 侧通过主窗口 `CapturePage` 返回 PNG data URL，供平台 page screenshot 在桌面端走原生捕获，避免浏览器 getDisplayMedia 用户手势限制。
+
 ## v0.13.1（2026-12-19）
 
 - **执行日志回归修复**：`LogPair` 字面量/零值构造的全量恢复在 read 未配置时回落 `os.Open`，不再 nil panic；`LogSpiller.Size` 自身累计字节，VFS Spill 后 Close 前可用；首次 flush 与后续写失败统一 Abort/清理，不发布半截日志。

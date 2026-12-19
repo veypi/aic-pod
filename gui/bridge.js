@@ -61,6 +61,8 @@
     close: () => mygo.call("Desktop.Window", "close"),
     fullscreen: () => mygo.call("Desktop.Window", "fullscreen"),
     restore: () => mygo.call("Desktop.Window", "restore"),
+    // 平台页原生截图（AI page screenshot；Go 侧只截平台主窗口）
+    screenshot: () => mygo.call("Desktop.Screenshot"),
     openExternal: url => mygo.call("Host.Call", "external_open", { url }),
     getConfig: () => mygo.call("Desktop.Local", "get_config", null),
     setConfig: config => mygo.call("Desktop.Local", "set_config", config),

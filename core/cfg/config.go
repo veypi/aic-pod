@@ -28,7 +28,7 @@ const StateDirEnv = "AIC_STATE_DIR"
 
 // Version 客户端版本：Makefile -X github.com/veypi/aic-pod/core/cfg.Version 注入 git
 // 版本，未注入时以此兑底。发版只改本变量；desktop 版本由构建同步。
-var Version = "v0.13.1"
+var Version = "v0.13.2"
 
 // DeviceType 客户端类型（cli/desktop），启动时固定（gui 形态启动时置为 "desktop"）。
 var DeviceType = "cli"

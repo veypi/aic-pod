@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,6 +45,23 @@ func (d *Desktop) Window(action string) (any, error) {
 		return nil, fmt.Errorf("unsupported window action: %s", action)
 	}
 	return d.state(), nil
+}
+
+// Screenshot 截取平台页可见位图（base64 data URL），供平台 page 截图指令在桌面端走
+// 原生 capturePage，避免浏览器 getDisplayMedia 要求的用户手势。
+func (d *Desktop) Screenshot() (any, error) {
+	win := d.host.window()
+	if win == nil {
+		return nil, errors.New("窗口未就绪")
+	}
+	png, err := win.CapturePage()
+	if err != nil {
+		return nil, err
+	}
+	if len(png) == 0 {
+		return nil, errors.New("空截图")
+	}
+	return map[string]any{"data_url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)}, nil
 }
 
 // Local 本机管理面（平台页 hosts 页的「本机」面板）。
