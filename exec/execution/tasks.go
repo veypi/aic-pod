@@ -27,6 +27,9 @@ type TaskMeta struct {
 	ConnectionID string
 	// LogOut/LogErr stdout/stderr 日志地址（对应端可读取路径）。
 	LogOut, LogErr string
+	// DeferLogs 表示日志由暂存句柄在结束时才发布（cloud vfs）。运行中的
+	// bg 快照不返回尚未存在的路径，终态快照再展示。
+	DeferLogs bool
 }
 
 // ErrNoRun 是 cancel 的「无此活跃执行」哨兵（归属不匹配等同不存在）。
@@ -54,6 +57,7 @@ type Run struct {
 	connectionID string
 	logOut       string
 	logErr       string
+	deferLogs    bool
 	startedAt    time.Time
 	seq          int
 	// 运行态（mu 守卫；完成/转后台/取消在此裁决）：
@@ -171,7 +175,7 @@ func (t *TaskTable) register(cancel context.CancelFunc, command string, meta Tas
 		key: key, command: command,
 		owner: meta.Owner, session: meta.Session,
 		requestID: meta.RequestID, connectionID: meta.ConnectionID,
-		logOut: meta.LogOut, logErr: meta.LogErr,
+		logOut: meta.LogOut, logErr: meta.LogErr, deferLogs: meta.DeferLogs,
 		startedAt: time.Now(), seq: t.seq,
 		cancel: cancel, done: make(chan struct{}),
 	}
@@ -307,11 +311,15 @@ func statusLocked(r *Run) (status string, exit int, errStr string) {
 // snapshotLocked 取记录快照（r.mu 已持有）。
 func snapshotLocked(r *Run) Task {
 	status, exit, errStr := statusLocked(r)
+	logOut, logErr := r.logOut, r.logErr
+	if r.deferLogs && !r.settled {
+		logOut, logErr = "", ""
+	}
 	return Task{
 		ID: r.bgID, Command: r.command, Status: status, ExitCode: exit,
 		StartedAt: r.startedAt, FinishedAt: r.finishedAt, Err: errStr,
 		Owner: r.owner, Session: r.session, RequestID: r.requestID,
-		LogOut: r.logOut, LogErr: r.logErr,
+		LogOut: logOut, LogErr: logErr,
 	}
 }
 

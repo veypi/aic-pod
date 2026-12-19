@@ -5,6 +5,11 @@
 构建产物版本统一从 `git describe` 注入，桌面使用 `mygo build -version`。
 更早版本见 GitHub Releases。
 
+## v0.13.1（2026-12-19）
+
+- **执行日志回归修复**：`LogPair` 字面量/零值构造的全量恢复在 read 未配置时回落 `os.Open`，不再 nil panic；`LogSpiller.Size` 自身累计字节，VFS Spill 后 Close 前可用；首次 flush 与后续写失败统一 Abort/清理，不发布半截日志。
+- **VFS 后台日志延迟发布**：`TaskMeta.DeferLogs` 让运行中的 bg 快照不暴露尚未发布的路径，终态再展示；host 本地日志保持运行中可读。补 OS/VFS 写失败、Close 前 Size、字面量恢复和 deferred logs 回归。
+
 ## v0.13.0（2026-12-17）
 
 - **CI 与静态链接收口（2026-12-18）**：CLI 构建不再引 `gui`（`aic_desktop` tag 拆分 `cmd/aic/desktop_ui.go` / `desktop_cli.go`），去掉 `mygo → purego/fakecgo` 依赖，Linux CLI 恢复纯静态（桌面版 Linux 经 MyGo/purego 动态链接 libc，CI 静态检查只保留给 CLI）；Linux 托管探测只认 `aic` 前缀的 cgroup unit（非 aic 宿主服务不误判）；Windows 用例隔离补 `USERPROFILE`（`creds` / `gui` / `cmd/aic`）；`mygo.json` version 对齐 `0.13.0`。

@@ -5,6 +5,7 @@ package execution
 // ExecResult；把它变成 tool 响应是这里唯一的实现。
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/veypi/aic-pod/core/protocol"
+	"github.com/veypi/vfs"
 )
 
 // 预览上限（NATS/AI 消费）：行数 + 字节双维度。字节兜底防单行/少行巨输出
@@ -33,21 +35,47 @@ type LogPair struct {
 	Stderr  *LogSpiller
 	OutPath string
 	ErrPath string
+	// read 全量恢复时的读回入口（os 文件 / vfs 虚拟路径）。
+	read func(path string) (io.ReadCloser, error)
 }
 
-// NewLogPair 构造执行日志对（不触碰文件系统，首次溢出/强制才建文件）。
+// NewLogPair 构造执行日志对（落真实文件；不触碰文件系统，首次溢出/强制才建）。
 func NewLogPair(outPath, errPath string) *LogPair {
 	return &LogPair{
 		Stdout:  NewLogSpiller(outPath, MaxStdoutBytes),
 		Stderr:  NewLogSpiller(errPath, MaxStderrBytes),
 		OutPath: outPath,
 		ErrPath: errPath,
+		read:    func(p string) (io.ReadCloser, error) { return os.Open(p) },
+	}
+}
+
+// NewLogPairFS 构造落 vfs.FS 的执行日志对（cloud：日志进虚拟文件系统，
+// 经 fs 工具续读；后端可换 PG+S3）。
+func NewLogPairFS(fsys vfs.FS, outPath, errPath string) *LogPair {
+	return &LogPair{
+		Stdout:  NewLogSpillerFS(fsys, outPath, MaxStdoutBytes),
+		Stderr:  NewLogSpillerFS(fsys, errPath, MaxStderrBytes),
+		OutPath: outPath,
+		ErrPath: errPath,
+		read: func(p string) (io.ReadCloser, error) {
+			return fsys.OpenContext(context.Background(), p)
+		},
 	}
 }
 
 // SpillAll 强制两条流落盘。
 func (p *LogPair) SpillAll() error {
 	return errors.Join(p.Stdout.Spill(), p.Stderr.Spill())
+}
+
+// readLog 打开全量恢复用的日志文件：read 未配置时（LogPair 字面量/零值
+// 构造）回落 os.Open——保持既有 os 语义，不因新增读回入口而 panic。
+func (p *LogPair) readLog(path string) (io.ReadCloser, error) {
+	if p.read != nil {
+		return p.read(path)
+	}
+	return os.Open(path)
 }
 
 // AttachPaths 把已落盘的日志地址挂到 attrs（文件存在才挂）。
@@ -180,7 +208,7 @@ func (p *LogPair) Completed(res *ExecResult, attrs map[string]string, full bool,
 		if !stream.truncated {
 			continue
 		}
-		file, err := os.Open(stream.path)
+		file, err := p.readLog(stream.path)
 		if err != nil {
 			return fail("internal", "read complete output log: "+err.Error())
 		}
