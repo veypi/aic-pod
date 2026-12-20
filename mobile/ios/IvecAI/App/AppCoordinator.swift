@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import WebKit
 
 @MainActor
 final class AppCoordinator: ObservableObject {
@@ -82,6 +83,22 @@ final class AppCoordinator: ObservableObject {
 
     // MARK: - 桥方法
 
+    /// 当前可见 WebView 位图；格式与 Desktop.Screenshot 一致，前端统一裁剪和编码。
+    private func captureScreenshot() async throws -> [String: Any] {
+        guard let webView = bridge.webView else {
+            throw BridgeError.captureFailed("screenshot: webview is not ready")
+        }
+        let image = try await webView.takeSnapshot(configuration: nil)
+        guard let data = image.pngData() else {
+            throw BridgeError.captureFailed("screenshot: PNG encoding failed")
+        }
+        return [
+            "data_url": "data:image/png;base64,\(data.base64EncodedString())",
+            "width": Int((image.size.width * image.scale).rounded()),
+            "height": Int((image.size.height * image.scale).rounded()),
+        ]
+    }
+
     private func handle(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
         switch method {
         case "app_info":
@@ -99,9 +116,26 @@ final class AppCoordinator: ObservableObject {
             requiresNativeLogin = true
             return ["ok": true]
         case "auth_open_login":
-            AicLog.debug("bridge auth_open_login -> requiresNativeLogin = true")
-            requiresNativeLogin = true
+            // 网页看到过期 / 缺失 Cookie 时，先用原生 refresh 票据恢复；只有服务端
+            // 明确判定会话失效才回登录页，断网或瞬时 5xx 不得把用户踢出去。
+            if auth.isSignedIn {
+                do {
+                    _ = try await auth.refresh()
+                    requiresNativeLogin = false
+                    pageError = nil
+                } catch {
+                    if auth.isSignedIn {
+                        pageError = config.errorText(error)
+                    } else {
+                        requiresNativeLogin = true
+                    }
+                }
+            } else {
+                requiresNativeLogin = true
+            }
             return ["ok": true]
+        case "screenshot":
+            return try await captureScreenshot()
         case "account_delete":
             try await auth.deleteAccount(
                 codeType: params["code_type"] as? String,

@@ -33,10 +33,15 @@ final class SettingsViewModel: ObservableObject {
         auth.currentUser?.displayName ?? ""
     }
 
+    /// 最近使用的服务器（当前项在最前）。
+    var serverHistory: [URL] { config.serverHistory }
+
     /// 服务地址是否可用。
-    var serverIsValid: Bool {
-        guard let url = URL(string: normalizedServerText) else { return false }
-        return serverIsValid(url)
+    var serverIsValid: Bool { normalizedServerURL != nil }
+
+    private var normalizedServerURL: URL? {
+        guard let url = URL(string: normalizedServerText) else { return nil }
+        return ServerHistory.normalize(url)
     }
 
     /// 去掉输入里可能混入的空格（iOS 键盘常在冒号后补空格）。
@@ -44,21 +49,21 @@ final class SettingsViewModel: ObservableObject {
         serverText.replacingOccurrences(of: " ", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func serverIsValid(_ url: URL) -> Bool {
-        guard let scheme = url.scheme, scheme == "https" || scheme == "http", url.host != nil else { return false }
-        return true
-    }
-
-    /// 保存服务地址（换地址即换登录档案）。
+    /// 保存服务地址（换地址即换登录档案，旧服务器档案保留）。
     func saveServer() {
-        let trimmed = normalizedServerText
-        guard let url = URL(string: trimmed), serverIsValid(url) else {
+        guard let url = normalizedServerURL else {
             errorMessage = config.t("settings.invalid_server")
             return
         }
         config.server = url
         serverText = url.absoluteString
         errorMessage = nil
+    }
+
+    /// 点击历史项即切换，不需要再手输一次地址。
+    func selectServer(_ url: URL) {
+        serverText = url.absoluteString
+        saveServer()
     }
 
     /// 主题：唯一真源在 config，网页改了原生这边也跟着变。

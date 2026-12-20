@@ -12,6 +12,8 @@ enum BridgeError: LocalizedError {
     case unsupported(String)
     /// 参数非法（白名单外的取值）。
     case invalidValue(method: String, value: String)
+    /// 原生内容捕获失败。
+    case captureFailed(String)
 
     var errorDescription: String? {
         switch self {
@@ -19,6 +21,8 @@ enum BridgeError: LocalizedError {
             return "unsupported aicHost method: \(method)"
         case let .invalidValue(method, value):
             return "invalid value for \(method): \(value)"
+        case let .captureFailed(message):
+            return message
         }
     }
 }

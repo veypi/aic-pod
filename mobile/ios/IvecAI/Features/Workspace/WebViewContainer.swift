@@ -67,39 +67,17 @@ struct WebViewContainer: UIViewRepresentable {
             )
         }
 
-        // cookie 同步：壳是唯一来源；刷新后这里替换，登出后这里清空。
-        let store = webView.configuration.websiteDataStore.httpCookieStore
-        auth.cookieSink = { [weak webView] cookies in
+        // Cookie 操作进入同一串行队列：切服清理、刷新写回和首次加载不会互相穿插。
+        // 普通刷新只覆盖当前会话 Cookie，不先清空，避免在途请求撞上短暂空窗。
+        auth.cookieSink = { [weak webView, weak coordinator = context.coordinator] cookies in
             guard let webView else { return }
-            let store = webView.configuration.websiteDataStore.httpCookieStore
-            if cookies.isEmpty {
-                store.getAllCookies { existing in
-                    for cookie in existing { store.delete(cookie, completionHandler: nil) }
-                }
-            } else {
-                for cookie in cookies { store.setCookie(cookie) }
-            }
+            coordinator?.replaceCookies(cookies, clear: cookies.isEmpty, in: webView)
         }
 
-        // 先写 cookie 再加载：否则网页首屏请求不带会话。
-        // makeUIView 的 cookie 写入是异步的，updateUIView 会紧接着执行；
-        // 先登记目标 URL，避免它在 cookie 就绪前额外发起一次无会话加载，
-        // 否则网页 401 → auth_open_login → 原生壳刚登录又被弹回登录页。
+        // 先清掉旧服务器 Cookie、写入当前会话，再加载；updateUIView 的地址变化也走同一入口。
         context.coordinator.lastLoadedURL = url
         context.coordinator.lastToken = reloadToken
-        let cookies = auth.sessionCookies
-        if cookies.isEmpty {
-            webView.load(URLRequest(url: url))
-        } else {
-            let group = DispatchGroup()
-            for cookie in cookies {
-                group.enter()
-                store.setCookie(cookie) { group.leave() }
-            }
-            group.notify(queue: .main) {
-                webView.load(URLRequest(url: url))
-            }
-        }
+        context.coordinator.load(url, cookies: auth.sessionCookies, in: webView)
         return webView
     }
 
@@ -110,11 +88,12 @@ struct WebViewContainer: UIViewRepresentable {
         if context.coordinator.lastLoadedURL != url || context.coordinator.lastToken != reloadToken {
             context.coordinator.lastLoadedURL = url
             context.coordinator.lastToken = reloadToken
-            webView.load(URLRequest(url: url))
+            context.coordinator.load(url, cookies: auth.sessionCookies, in: webView)
         }
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        coordinator.cancelLoad()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: AicHostBridge.messageName)
     }
 
@@ -152,6 +131,15 @@ struct WebViewContainer: UIViewRepresentable {
         let onFail: (String) -> Void
         var lastLoadedURL: URL?
         var lastToken = 0
+        private var loadVersion = 0
+        private var syncingCookies = false
+        private var cookieJobs: [CookieJob] = []
+
+        private struct CookieJob {
+            var cookies: [HTTPCookie]
+            var clear: Bool
+            var completion: () -> Void
+        }
 
         init(bridge: AicHostBridge, platformServer: URL,
              onStart: @escaping () -> Void = {}, onLoad: @escaping () -> Void = {},
@@ -161,6 +149,56 @@ struct WebViewContainer: UIViewRepresentable {
             self.onStart = onStart
             self.onLoad = onLoad
             self.onFail = onFail
+        }
+
+        /// 地址加载与 Cookie 写入绑定，回调过期（SwiftUI 已要求另一地址）时不再加载。
+        func load(_ url: URL, cookies: [HTTPCookie], in webView: WKWebView) {
+            loadVersion += 1
+            let expected = loadVersion
+            replaceCookies(cookies, clear: true, in: webView) { [weak self, weak webView] in
+                guard let self, let webView, self.loadVersion == expected,
+                      self.lastLoadedURL == url else { return }
+                webView.load(URLRequest(url: url))
+            }
+        }
+
+        func cancelLoad() {
+            loadVersion += 1
+        }
+
+        /// 所有 WKHTTPCookieStore 操作串行执行；新任务排队，而不是与旧删除 / 写入并发。
+        func replaceCookies(_ cookies: [HTTPCookie], clear: Bool = false,
+                            in webView: WKWebView, completion: @escaping () -> Void = {}) {
+            cookieJobs.append(CookieJob(cookies: cookies, clear: clear, completion: completion))
+            runNextCookieJob(in: webView)
+        }
+
+        private func runNextCookieJob(in webView: WKWebView) {
+            guard !syncingCookies, !cookieJobs.isEmpty else { return }
+            syncingCookies = true
+            let job = cookieJobs.removeFirst()
+            let store = webView.configuration.websiteDataStore.httpCookieStore
+            store.getAllCookies { existing in
+                let deleted = DispatchGroup()
+                if job.clear {
+                    for cookie in existing {
+                        deleted.enter()
+                        store.delete(cookie) { deleted.leave() }
+                    }
+                }
+                deleted.notify(queue: .main) {
+                    let written = DispatchGroup()
+                    for cookie in job.cookies {
+                        written.enter()
+                        store.setCookie(cookie) { written.leave() }
+                    }
+                    written.notify(queue: .main) {
+                        self.syncingCookies = false
+                        job.completion()
+                        self.runNextCookieJob(in: webView)
+                    }
+                }
+            }
         }
 
         /// 重装注入脚本：桥脚本里带当前偏好快照，

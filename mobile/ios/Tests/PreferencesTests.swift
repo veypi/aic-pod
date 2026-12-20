@@ -167,6 +167,7 @@ enum PreferencesTests {
                "the injected script must carry the current preference snapshot")
         expect(script.contains("theme: true"), "theme capability must be true")
         expect(script.contains("locale: true"), "locale capability must be true")
+        expect(script.contains("screenshot: true"), "native WebView screenshot capability must be true")
         expect(script.contains("__aicHostSetPreferences"),
                "the injected script must expose the preference sync hook")
         expect(!script.contains("theme: false"), "theme capability must not stay false")

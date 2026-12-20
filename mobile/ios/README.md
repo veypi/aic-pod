@@ -67,12 +67,14 @@ xcrun swiftc -typecheck -Xfrontend -disable-sandbox -sdk "$SDK" \
 |---|---|---|
 | 协议地址 | `GET /vb/api/config` | 读 `values.vb["auth.legal.terms_url"]`（用户协议）与 `values.vb["auth.legal.privacy_url"]`（隐私政策）；哪个配了就显示哪个 |
 | 密码登录 / 注册 | `POST /vb/api/auth/password/login/begin|finish`、`/password/register/begin|finish` | 密码只进入 App Bundle 内的 OPAQUE WASM；原生 URLSession 只发送协议消息，令牌只从 HttpOnly Cookie 取并存进 Keychain |
-| 刷新 | `POST /vb/api/auth/refresh` | 带 refresh cookie；原生管理器 singleflight，刷新后向 WebView 重新下发 cookie |
+| 刷新 | `POST /vb/api/auth/refresh` | 带 refresh cookie 与服务器一致的 `Origin`（平台强制同源）；原生管理器 singleflight，刷新后向 WebView 重新下发 cookie |
 | 注销账号 | `DELETE /vb/api/auth/account` | Bearer 令牌；邮件或短信服务启用时须带 `code_type/code`；成功后清本机 Keychain 凭据 |
 | 登出 | `POST /vb/api/auth/logout` | 仅吊销会话 |
 
 壳是登录态的唯一所有者：原生认证管理器（`AuthManager.swift`）持有 access / refresh token，
 WebView 里的 cookie 只是网页请求需要的镜像。网页不再把令牌交给壳，也不再自己刷新。
+设置页保留最近 8 个服务器并可一键切回；档案按完整 origin 隔离。冷启动、切服和回到前台时，
+临期或过期 access 先 refresh 再加载工作区；网络错误显示原生重试页，不清理档案，也不把过期 Cookie 交给网页。
 
 ## Watch 附属端
 
@@ -106,8 +108,9 @@ Watch 自动重连又会把网页端踢掉——两端不要同时开同一个�
 `preferences` / `capabilities` / `call(method, params)` / `fs` / `on(event, handler)` / `off(event, handler)`。主题与语言的当前设备快照在 documentStart 同步注入。
 
 当前实现的方法：`app_info`、`auth_state`、`auth_refresh`、`auth_sign_out`、`auth_open_login`、
-`account_delete`、`settings_open`、`theme_get`、`theme_set`、`locale_get`、`locale_set`、`page_error`；事件：`auth.changed`、`server.changed`、`theme.changed`、`locale.changed`、`navigate`。
-能力面当前 `auth`、`accountDelete`、`settings`、`pageStorage`、`theme` 与 `locale` 为真（文件 / 分享 / 剪贴板 / 通知 / 外部链接 /
+`account_delete`、`settings_open`、`screenshot`、`theme_get`、`theme_set`、`locale_get`、`locale_set`、`page_error`；事件：`auth.changed`、`server.changed`、`theme.changed`、`locale.changed`、`navigate`。
+`screenshot` 用 `WKWebView.takeSnapshot` 返回 PNG data URL 与像素宽高，不走 `getDisplayMedia`。
+能力面当前 `auth`、`accountDelete`、`settings`、`screenshot`、`pageStorage`、`theme` 与 `locale` 为真（文件 / 分享 / 剪贴板 / 通知 / 外部链接 /
 深链属阶段 6）。原生设置、Web 设置和快捷入口读写同一份 PreferenceStore。平台用户菜单的「客户端设置」通过 `settings_open` 打开同一个原生设置弹层。
 
 `/fs/page` 直接映射到 App 沙盒 `Library/Application Support/page_storage/`，不按服务器或账号分目录。

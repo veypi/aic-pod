@@ -65,6 +65,14 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: 190)
             }
+            ForEach(model.serverHistory, id: \.absoluteString) { url in
+                Button(url.absoluteString) {
+                    model.selectServer(url)
+                    onServerChanged()
+                    dismiss()
+                }
+                .foregroundStyle(url == config.server ? Color.secondary : Color.accentColor)
+            }
             Button(config.t("settings.save_reconnect")) {
                 model.saveServer()
                 onServerChanged()

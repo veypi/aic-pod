@@ -7,6 +7,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 struct RootView: View {
     @ObservedObject var config: ServerConfig
@@ -28,7 +29,34 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
-            if showsLogin {
+            if !auth.isReady {
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Text(config.t("workspace.loading"))
+                        .foregroundStyle(Color.brandSecondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.brandBackground)
+            } else if let error = auth.recoveryError {
+                VStack(spacing: 12) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 26))
+                        .foregroundStyle(Color.brandSecondary)
+                    Text(config.t("workspace.load_failed"))
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(Color.brandPrimary)
+                    Text(config.errorText(error))
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color.brandSecondary)
+                        .multilineTextAlignment(.center)
+                    Button(config.t("common.retry")) { auth.restore() }
+                        .buttonStyle(.borderedProminent)
+                    Button(config.t("workspace.settings")) { coordinator.showsSettings = true }
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.brandBackground)
+            } else if showsLogin {
                 LoginView(
                     config: config,
                     auth: auth,
@@ -77,6 +105,9 @@ struct RootView: View {
         }
         .onChange(of: coordinator.requiresNativeLogin) { _, required in
             AicLog.debug("rootview requiresNativeLogin -> \(required)")
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            auth.resume()
         }
     }
 }

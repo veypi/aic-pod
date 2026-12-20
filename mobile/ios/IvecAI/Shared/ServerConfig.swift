@@ -27,13 +27,20 @@ final class ServerConfig: ObservableObject {
 
     private enum Key {
         static let server = "ivec.server"
+        static let serverHistory = "ivec.server_history"
         static let consent = "ivec.consent"
     }
 
     /// 服务域名（协议、登录、工作区都在这里）。
     @Published var server: URL {
-        didSet { defaults.set(server.absoluteString, forKey: Key.server) }
+        didSet {
+            defaults.set(server.absoluteString, forKey: Key.server)
+            recordServer(server)
+        }
     }
+
+    /// 最近使用的服务器，当前服务器在最前；仅保存 origin，不含凭据。
+    @Published private(set) var serverHistory: [URL] = []
 
     /// 设备偏好真源：主题与语言。
     let preferences: PreferenceStore
@@ -98,7 +105,8 @@ final class ServerConfig: ObservableObject {
         self.defaults = defaults
 
         let raw = defaults.string(forKey: Key.server) ?? ""
-        server = URL(string: raw) ?? AppConfig.defaultServer
+        let initial = URL(string: raw) ?? AppConfig.defaultServer
+        server = ServerHistory.normalize(initial) ?? AppConfig.defaultServer
 
         let store = PreferenceStore(defaults: defaults)
         preferences = store
@@ -120,6 +128,13 @@ final class ServerConfig: ObservableObject {
             case .locale: self.language = self.preferences.language
             }
         }
+        serverHistory = ServerHistory.decode(defaults.stringArray(forKey: Key.serverHistory) ?? [])
+        recordServer(server)
+    }
+
+    private func recordServer(_ url: URL) {
+        serverHistory = ServerHistory.remember(url, in: serverHistory)
+        defaults.set(serverHistory.map(\.absoluteString), forKey: Key.serverHistory)
     }
 
     /// 写主题。同值是 no-op（不通知、不广播）。

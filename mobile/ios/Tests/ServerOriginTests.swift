@@ -54,6 +54,47 @@ enum ServerOriginTests {
         expect(ServerOrigin.canonical(for: url("https://[::1]:443")) == "https://[::1]",
                "IPv6 origin should remain valid")
 
+        // 历史服务器：规范 origin、去重、最近使用优先，最多 8 项。
+        expect(ServerHistory.normalize(url("HTTPS://Example.com:443/u?x=1")) == url("https://example.com"),
+               "history must strip paths and normalize default ports")
+        let first = url("http://localhost:4000")
+        let second = url("http://localhost:4002")
+        var history = ServerHistory.remember(first, in: [])
+        history = ServerHistory.remember(second, in: history)
+        history = ServerHistory.remember(first, in: history)
+        expect(history == [first, second], "selecting an old server must move it to the front without duplication")
+        expect(ServerHistory.decode(["https://Example.com:443/u", "https://example.com", "bad"]) == [url("https://example.com")],
+               "stored history must discard invalid and duplicate entries")
+        let many = (1...12).map { url("http://localhost:\(4000 + $0)") }
+        expect(ServerHistory.remember(first, in: many).count == ServerHistory.limit,
+               "history must stay bounded")
+
+        // 恢复门禁：过期和 30 秒内临期都先刷新，充分有效的 access 才能直接进工作区。
+        let now = Date()
+        let fresh = AuthCredentials(accessToken: "a", refreshToken: "r", accessCookieName: "access",
+                                    refreshCookieName: "refresh", user: AuthUser(id: String(repeating: "a", count: 32)),
+                                    expiresAt: now.addingTimeInterval(120), sessionExpiryCookie: nil)
+        expect(!fresh.needsRefresh(at: now), "fresh access must not force a refresh")
+        expect(fresh.needsRefresh(at: now.addingTimeInterval(100)), "near-expiry access must refresh before workspace load")
+        expect(fresh.needsRefresh(at: now.addingTimeInterval(121)), "expired access must refresh before workspace load")
+
+        // 原生请求必须声明与服务器一致的 Origin（refresh 的同源校验），调用方不能覆盖。
+        let refresh = try! AuthRequest.make(server: url("http://localhost:4000"), path: "/vb/api/auth/refresh",
+                                            method: "POST", body: [:],
+                                            headers: ["Cookie": "vb_refresh=r", "Origin": "https://evil.test"])
+        expect(refresh.url?.absoluteString == "http://localhost:4000/vb/api/auth/refresh",
+               "request URL must stay on the server origin")
+        expect(refresh.httpMethod == "POST", "method must be preserved")
+        expect(refresh.value(forHTTPHeaderField: "Origin") == "http://localhost:4000",
+               "Origin must match the server and must not be overridable")
+        expect(refresh.value(forHTTPHeaderField: "Cookie") == "vb_refresh=r", "caller headers must be kept")
+        expect(refresh.value(forHTTPHeaderField: "Content-Type") == "application/json", "JSON body must be declared")
+        let config = try! AuthRequest.make(server: url("https://Example.com:443"), path: "/vb/api/config",
+                                           method: "GET", body: nil, headers: [:])
+        expect(config.value(forHTTPHeaderField: "Origin") == "https://example.com",
+               "default port must be dropped from Origin")
+        expect(config.httpBody == nil, "request without body must not carry one")
+
         print("ServerOriginTests: \(count) passed")
     }
 }

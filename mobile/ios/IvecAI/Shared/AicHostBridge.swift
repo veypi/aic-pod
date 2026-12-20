@@ -108,6 +108,7 @@ final class AicHostBridge: NSObject, WKScriptMessageHandler {
           auth: true,
           accountDelete: true,
           settings: true,
+          screenshot: true,
           share: false,
           clipboard: false,
           files: false,

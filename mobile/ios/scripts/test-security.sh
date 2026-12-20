@@ -10,6 +10,9 @@ mkdir -p "$build_dir" "$module_cache"
 xcrun --sdk macosx swiftc \
   -module-cache-path "$module_cache" \
   "$root/IvecAI/Shared/ServerOrigin.swift" \
+  "$root/IvecAI/Shared/ServerHistory.swift" \
+  "$root/IvecAI/Shared/AuthModels.swift" \
+  "$root/IvecAI/Shared/AuthRequest.swift" \
   "$root/Tests/ServerOriginTests.swift" \
   -o "$build_dir/ServerOriginTests"
 

@@ -22,6 +22,7 @@ enum AuthError: LocalizedError {
     case badResponse
     case invalidProvider
     case invalidAuthURL
+    case superseded
     case server(code: Int, status: Int, message: String)
 
     /// 需要重新登录（刷新时收到 401 或身份漂移）。
@@ -50,6 +51,7 @@ enum AuthError: LocalizedError {
         case .badResponse: return "服务返回了无法识别的响应。"
         case .invalidProvider: return "未指定第三方登录提供商。"
         case .invalidAuthURL: return "服务端未返回可用的授权地址。"
+        case .superseded: return "登录流程已因登出或切换服务器而取消。"
         case let .server(_, _, message):
             return message.isEmpty ? "服务返回错误。" : message
         }
@@ -78,16 +80,8 @@ struct AuthTransport {
 
     func request(server: URL, path: String, method: String,
                 body: [String: String]?, headers: [String: String]) async throws -> Response {
-        var request = URLRequest(url: server.sitePath(path))
-        request.httpMethod = method
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let body {
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        }
-        for (key, value) in headers {
-            request.setValue(value, forHTTPHeaderField: key)
-        }
+        let request = try AuthRequest.make(server: server, path: path, method: method,
+                                           body: body, headers: headers)
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw AuthError.badResponse }
         guard (200..<300).contains(http.statusCode) else {
@@ -176,6 +170,10 @@ final class AuthManager: ObservableObject {
     @Published private(set) var sessionCookies: [HTTPCookie] = []
     /// 最近一次错误（视图展示用）。
     @Published var errorMessage: String?
+    /// 冷启动 / 切服恢复完成前，工作区不能加载，否则过期 Cookie 会先落到 /about。
+    @Published private(set) var isReady = false
+    /// 恢复所需的刷新遇到网络错误时保留档案并展示重试，不伪装成已登出。
+    @Published private(set) var recoveryError: Error?
 
     /// cookie 同步出口（工作区注入）。
     var cookieSink: (([HTTPCookie]) -> Void)?
@@ -185,6 +183,9 @@ final class AuthManager: ObservableObject {
     private(set) var server: URL
     private var credentials: AuthCredentials?
     private var refreshTask: Task<AuthState, Error>?
+    private var refreshTaskGeneration: Int?
+    /// 每次切服 / 登出递增；旧服务器响应不得写回新一代会话。
+    private var generation = 0
     /// 主动刷新定时器：access 快过期时自己刷新并重新下发 cookie，
     /// 不依赖有人调 accessToken()（否则 App 静置 15 分钟后网页会判未登录）。
     private var refreshTimer: Task<Void, Never>?
@@ -207,47 +208,115 @@ final class AuthManager: ObservableObject {
 
     // MARK: - 服务器与恢复
 
-    /// 切换平台地址：档案按服务器隔离，换地址即换档案。
+    /// 切换平台地址：档案按服务器隔离，换地址即换档案；旧服务器请求全部作废。
     func switchServer(_ url: URL) {
         guard url != server else { return }
+        generation += 1
+        refreshTask = nil
+        refreshTaskGeneration = nil
+        stopRefreshTimer()
         server = url
         credentials = nil
         pendingTempToken = nil
-        sessionCookies = []
+        isReady = false
+        recoveryError = nil
         publish(state: .signedOut)
+        publishCookies([])
         restore()
     }
 
-    /// 冷启动恢复：从 Keychain 读回凭据并同步 cookie。
+    /// 冷启动 / 切服恢复：access 临期时先刷新，成功后才允许工作区加载。
+    /// 网络错误保留档案并显示原生重试页，绝不把过期 Cookie 交给网页碰运气。
     func restore() {
+        isReady = false
+        recoveryError = nil
+        stopRefreshTimer()
         guard let archive = AuthStore.load(server: server),
               let account = archive.accounts[archive.currentUID] else {
             AicLog.debug("restore: no stored credentials for \(server.absoluteString)")
+            credentials = nil
+            publish(state: .signedOut)
+            publishCookies([])
+            isReady = true
             return
         }
-        credentials = account.credentials
-        AicLog.debug("restore: signed in as \(account.credentials.user.id)")
-        publish(state: AuthState(signedIn: true, user: account.credentials.user, expiresAt: account.credentials.expiresAt))
-        publishCookies(cookies(for: account.credentials))
-        startRefreshTimer()
+        let current = account.credentials
+        credentials = current
+        AicLog.debug("restore: signed in as \(current.user.id)")
+        publish(state: AuthState(signedIn: true, user: current.user, expiresAt: current.expiresAt))
+        guard current.needsRefresh() else {
+            publishCookies(cookies(for: current))
+            startRefreshTimer()
+            isReady = true
+            return
+        }
+        let expectedGeneration = generation
+        let expectedServer = server
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.refresh()
+                self.finishRestore(generation: expectedGeneration, server: expectedServer)
+            } catch {
+                self.finishRestore(generation: expectedGeneration, server: expectedServer, error: error)
+            }
+        }
+    }
+
+    /// App 回到前台：定时器在后台可能暂停，先复核 access，再让网页继续使用旧 Cookie。
+    func resume() {
+        guard isReady, let current = credentials else { return }
+        guard current.needsRefresh() else {
+            // WebKit 可能自行清理过存储；用原生持有的同一份凭据重新镜像。
+            publishCookies(cookies(for: current))
+            return
+        }
+        let expectedGeneration = generation
+        let expectedServer = server
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.refresh()
+            } catch {
+                guard self.isCurrent(generation: expectedGeneration, server: expectedServer),
+                      self.state.signedIn else { return }
+                self.recoveryError = error
+            }
+        }
+    }
+
+    private func finishRestore(generation expectedGeneration: Int, server expectedServer: URL, error: Error? = nil) {
+        guard isCurrent(generation: expectedGeneration, server: expectedServer) else { return }
+        recoveryError = state.signedIn ? error : nil
+        isReady = true
+    }
+
+    private func isCurrent(generation expectedGeneration: Int, server expectedServer: URL) -> Bool {
+        generation == expectedGeneration && server == expectedServer
+    }
+
+    private func assertCurrent(generation expectedGeneration: Int, server expectedServer: URL) throws {
+        guard isCurrent(generation: expectedGeneration, server: expectedServer) else { throw AuthError.superseded }
     }
 
     // MARK: - 登录
 
     func login(username: String, password: String) async throws {
+        let expectedGeneration = generation
+        let expectedServer = server
         let first = try await callOpaque("loginInit", [password])
         var body = ["username": username, "message": first.message]
         if let pendingTempToken { body["temp_token"] = pendingTempToken }
         let begin = try await beginOPAQUE(path: "/vb/api/auth/password/login/begin", body: body)
         let final = try await callOpaque("loginFinish", [first.id, begin.message])
         let response = try await transport.request(
-            server: server,
+            server: expectedServer,
             path: "/vb/api/auth/password/login/finish",
             method: "POST",
             body: ["ceremony_id": begin.ceremonyID, "message": final.message],
             headers: [:]
         )
-        try acceptAuthentication(response)
+        try acceptAuthentication(response, generation: expectedGeneration, server: expectedServer)
     }
 
     func loginCode(type: String, target: String, code: String) async throws {
@@ -257,6 +326,8 @@ final class AuthManager: ObservableObject {
     }
 
     func register(_ input: [String: String]) async throws {
+        let expectedGeneration = generation
+        let expectedServer = server
         guard let password = input["password"] else { throw AuthError.badResponse }
         let first = try await callOpaque("registrationInit", [password])
         var body = input
@@ -266,17 +337,19 @@ final class AuthManager: ObservableObject {
         let begin = try await beginOPAQUE(path: "/vb/api/auth/password/register/begin", body: body)
         let final = try await callOpaque("registrationFinalize", [first.id, begin.message])
         let response = try await transport.request(
-            server: server,
+            server: expectedServer,
             path: "/vb/api/auth/password/register/finish",
             method: "POST",
             body: ["ceremony_id": begin.ceremonyID, "message": final.message],
             headers: [:]
         )
-        try acceptAuthentication(response)
+        try acceptAuthentication(response, generation: expectedGeneration, server: expectedServer)
     }
 
     /// 原生 Sign in with Apple。返回值表示 Apple 身份已验证，但还需要登录或注册来绑定。
     func signInWithApple() async throws -> Bool {
+        let expectedGeneration = generation
+        let expectedServer = server
         pendingTempToken = nil
         let nonceResponse = try await transport.request(
             server: server,
@@ -295,7 +368,7 @@ final class AuthManager: ObservableObject {
         defer { appleSignInClient = nil }
         let credential = try await client.signIn(nonce: nonce)
         let response = try await transport.request(
-            server: server,
+            server: expectedServer,
             path: "/vb/api/auth/thirdparty/exchange",
             method: "POST",
             body: [
@@ -319,7 +392,7 @@ final class AuthManager: ObservableObject {
             pendingTempToken = tempToken
             return true
         }
-        try acceptAuthentication(response)
+        try acceptAuthentication(response, generation: expectedGeneration, server: expectedServer)
         return false
     }
 
@@ -383,11 +456,16 @@ final class AuthManager: ObservableObject {
                 )
             }
         )
-        var archive = AuthStore.load(server: server) ?? AuthArchive()
+        let expectedGeneration = generation
+        let expectedServer = server
+        var archive = AuthStore.load(server: expectedServer) ?? AuthArchive()
         archive.accounts[uid] = AuthArchive.Account(credentials: next)
         archive.currentUID = uid
-        try AuthStore.save(archive, server: server)
+        try AuthStore.save(archive, server: expectedServer)
+        try assertCurrent(generation: expectedGeneration, server: expectedServer)
         credentials = next
+        recoveryError = nil
+        isReady = true
         publish(state: AuthState(signedIn: true, user: next.user, expiresAt: next.expiresAt))
         publishCookies(self.cookies(for: next))
         startRefreshTimer()
@@ -395,50 +473,64 @@ final class AuthManager: ObservableObject {
 
     // MARK: - 刷新
 
-    /// 统一刷新（singleflight）：并发调用共享同一次请求。
+    /// 统一刷新（singleflight）：同一代会话共享请求；切服后绝不等旧服务器的 flight。
     @discardableResult
     func refresh() async throws -> AuthState {
         guard let current = credentials else { throw AuthError.notSignedIn }
-        if let task = refreshTask { return try await task.value }
+        let expectedGeneration = generation
+        let expectedServer = server
+        if let task = refreshTask, refreshTaskGeneration == expectedGeneration {
+            return try await task.value
+        }
 
         let task = Task { @MainActor [weak self] () throws -> AuthState in
             guard let self else { throw AuthError.notSignedIn }
-            defer { self.refreshTask = nil }
+            defer {
+                if self.refreshTaskGeneration == expectedGeneration {
+                    self.refreshTask = nil
+                    self.refreshTaskGeneration = nil
+                }
+            }
             do {
                 let response = try await self.transport.request(
-                    server: self.server,
+                    server: expectedServer,
                     path: "/vb/api/auth/refresh",
                     method: "POST",
                     body: [:],
                     headers: ["Cookie": "\(current.refreshCookieName)=\(current.refreshToken)"]
                 )
+                try self.assertCurrent(generation: expectedGeneration, server: expectedServer)
                 let next = try AuthManager.credentials(from: response, now: Date())
                 guard next.user.id == current.user.id else { throw AuthError.accountMismatch }
-                var archive = AuthStore.load(server: self.server) ?? AuthArchive()
+                var archive = AuthStore.load(server: expectedServer) ?? AuthArchive()
                 archive.accounts[next.user.id] = AuthArchive.Account(credentials: next)
                 archive.currentUID = next.user.id
-                // 存不进去就直接失败：静默丢掉的话，刷新出来的凭据只活在内存里，
-                // 冷启动又变回未登录——正是这次要修的症状。
-                try AuthStore.save(archive, server: self.server)
+                // 存不进去就直接失败：静默丢掉的话，刷新出来的凭据只活在内存里。
+                try AuthStore.save(archive, server: expectedServer)
+                try self.assertCurrent(generation: expectedGeneration, server: expectedServer)
                 self.credentials = next
+                self.recoveryError = nil
                 self.publish(state: AuthState(signedIn: true, user: next.user, expiresAt: next.expiresAt))
                 self.publishCookies(self.cookies(for: next))
+                self.startRefreshTimer()
                 return self.state
             } catch {
-                if (error as? AuthError)?.requiresRelogin == true {
+                if (error as? AuthError)?.requiresRelogin == true,
+                   self.isCurrent(generation: expectedGeneration, server: expectedServer) {
                     self.clearLocal()
                 }
                 throw error
             }
         }
         refreshTask = task
+        refreshTaskGeneration = expectedGeneration
         return try await task.value
     }
 
     /// 供后续 Host 接入使用的最新 access token。
     func accessToken() async throws -> String {
         guard let current = credentials else { throw AuthError.notSignedIn }
-        if current.expiresAt <= Date().addingTimeInterval(30) {
+        if current.needsRefresh() {
             _ = try await refresh()
         }
         return credentials?.accessToken ?? current.accessToken
@@ -448,15 +540,18 @@ final class AuthManager: ObservableObject {
 
     /// 登出：先吊销服务端会话，再清本机凭据与 cookie。
     func signOut() async {
+        let expectedGeneration = generation
+        let expectedServer = server
         if let current = credentials {
             _ = try? await transport.request(
-                server: server,
+                server: expectedServer,
                 path: "/vb/api/auth/logout",
                 method: "POST",
                 body: [:],
                 headers: ["Authorization": "Bearer \(current.accessToken)"]
             )
         }
+        guard isCurrent(generation: expectedGeneration, server: expectedServer) else { return }
         clearLocal()
     }
 
@@ -470,17 +565,20 @@ final class AuthManager: ObservableObject {
     /// 邮件或短信服务启用时，调用方必须传入 delete_account 用途的验证码。
     func deleteAccount(codeType: String? = nil, code: String? = nil) async throws {
         guard let current = credentials else { throw AuthError.notSignedIn }
+        let expectedGeneration = generation
+        let expectedServer = server
         var proof: [String: String] = [:]
         if let codeType, !codeType.isEmpty { proof["code_type"] = codeType }
         if let code, !code.isEmpty { proof["code"] = code }
         let response = try await transport.request(
-            server: server,
+            server: expectedServer,
             path: AppConfig.accountDeletePath,
             method: "DELETE",
             body: proof.isEmpty ? nil : proof,
             headers: ["Authorization": "Bearer \(current.accessToken)"]
         )
         _ = response
+        try assertCurrent(generation: expectedGeneration, server: expectedServer)
         clearLocal()
     }
 
@@ -517,16 +615,20 @@ final class AuthManager: ObservableObject {
 
     private func authenticate(path: String, body: [String: String]) async throws {
         AicLog.debug("login: POST \(path) server=\(server.absoluteString)")
-        let response = try await transport.request(server: server, path: path, method: "POST",
+        let expectedGeneration = generation
+        let expectedServer = server
+        let response = try await transport.request(server: expectedServer, path: path, method: "POST",
                                                   body: body.merging(InstallIdentity.clientParams) { _, new in new },
                                                   headers: [:])
         AicLog.debug("login: response status=\(response.response.statusCode)")
-        try acceptAuthentication(response)
+        try acceptAuthentication(response, generation: expectedGeneration, server: expectedServer)
     }
 
-    private func acceptAuthentication(_ response: AuthTransport.Response) throws {
+    private func acceptAuthentication(_ response: AuthTransport.Response,
+                                      generation expectedGeneration: Int, server expectedServer: URL) throws {
+        try assertCurrent(generation: expectedGeneration, server: expectedServer)
         let next = try AuthManager.credentials(from: response, now: Date())
-        var archive = AuthStore.load(server: server) ?? AuthArchive()
+        var archive = AuthStore.load(server: expectedServer) ?? AuthArchive()
         let uid = next.user.id
         if !archive.currentUID.isEmpty, archive.currentUID != uid {
             archive.accounts.removeValue(forKey: archive.currentUID)
@@ -534,10 +636,13 @@ final class AuthManager: ObservableObject {
         archive.accounts[uid] = AuthArchive.Account(credentials: next)
         archive.currentUID = uid
         // 存不进去就直接失败：静默丢掉的话，界面会停在登录页而没有任何提示。
-        try AuthStore.save(archive, server: server)
+        try AuthStore.save(archive, server: expectedServer)
+        try assertCurrent(generation: expectedGeneration, server: expectedServer)
         AicLog.debug("login: credentials persisted, uid=\(uid)")
         credentials = next
         pendingTempToken = nil
+        recoveryError = nil
+        isReady = true
         publish(state: AuthState(signedIn: true, user: next.user, expiresAt: next.expiresAt))
         publishCookies(cookies(for: next))
         startRefreshTimer()
@@ -545,6 +650,9 @@ final class AuthManager: ObservableObject {
 
     /// 清本机登录态（凭据、cookie、状态）。
     private func clearLocal() {
+        generation += 1
+        refreshTask = nil
+        refreshTaskGeneration = nil
         stopRefreshTimer()
         if var archive = AuthStore.load(server: server), !archive.currentUID.isEmpty {
             archive.accounts.removeValue(forKey: archive.currentUID)
@@ -553,6 +661,8 @@ final class AuthManager: ObservableObject {
         }
         credentials = nil
         pendingTempToken = nil
+        recoveryError = nil
+        isReady = true
         publish(state: .signedOut)
         publishCookies([])
     }

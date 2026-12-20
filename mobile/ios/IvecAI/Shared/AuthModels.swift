@@ -36,6 +36,11 @@ struct AuthCredentials: Codable, Equatable {
     /// 壳转发给 WebView，网页端用它判断「有没有会话、是否已到期」（零请求短路）。
     /// 旧档案没有该字段，解码为 nil，cookie 回落用 access exp 构造。
     var sessionExpiryCookie: ParsedCookie?
+
+    /// 进入工作区或回到前台前，临期 access 必须先刷新，不能把过期 Cookie 直接交给网页。
+    func needsRefresh(at date: Date = Date(), within seconds: TimeInterval = 30) -> Bool {
+        expiresAt <= date.addingTimeInterval(seconds)
+    }
 }
 
 /// 对外公开的登录态：不含任何 token。
