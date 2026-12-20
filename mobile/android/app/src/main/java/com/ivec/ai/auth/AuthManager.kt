@@ -292,7 +292,12 @@ class AuthManager(
             connection.connectTimeout = 20_000
             connection.readTimeout = 20_000
             connection.setRequestProperty("Accept", "application/json")
-            headers.forEach { (key, value) -> connection.setRequestProperty(key, value) }
+            headers.forEach { (key, value) ->
+                if (!key.equals("Origin", ignoreCase = true)) connection.setRequestProperty(key, value)
+            }
+            // 平台对带 Cookie 的写操作（refresh）强制同源：Origin 必须与请求目标一致。
+            // 主机按 Host 请求头的规则省略默认端口，调用方不能覆盖这个头。
+            connection.setRequestProperty("Origin", originOf(url))
             if (body != null) {
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json")
@@ -321,4 +326,11 @@ class AuthManager(
     }
 
     private data class HttpResult(val status: Int, val body: String, val cookies: List<ParsedCookie>)
+
+    /** 请求 URL 对应的 origin：协议 + 主机 + 非默认端口。 */
+    private fun originOf(url: URL): String {
+        val port = url.port
+        val explicit = port != -1 && !((url.protocol == "http" && port == 80) || (url.protocol == "https" && port == 443))
+        return "${url.protocol}://${url.host}" + if (explicit) ":$port" else ""
+    }
 }
