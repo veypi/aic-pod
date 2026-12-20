@@ -1,4 +1,6 @@
 import { webview } from '@kit.ArkWeb';
+import { image } from '@kit.ImageKit';
+import { util } from '@kit.ArkTS';
 import { AuthManager } from '../shared/AuthManager';
 import { AuthError } from '../shared/Errors';
 import { AuthState, sameOrigin } from '../shared/Models';
@@ -152,8 +154,25 @@ export class AicHostBridge {
         this.onOpenLogin();
         return JSON.stringify({ 'ok': true });
       case 'auth_open_login':
+        // 网页发现 Cookie 失效时先用原生 refresh 票据恢复；断网 / 5xx 保持当前账户，
+        // 只有服务端明确清掉会话后才回原生登录页。
+        if (this.auth.state.signedIn) {
+          try {
+            await this.auth.refresh();
+            return JSON.stringify({ 'ok': true });
+          } catch (error) {
+            if (this.auth.state.signedIn) {
+              if (error instanceof Error) {
+                throw error;
+              }
+              throw new AuthError(String(error));
+            }
+          }
+        }
         this.onOpenLogin();
         return JSON.stringify({ 'ok': true });
+      case 'screenshot':
+        return await this.captureScreenshot();
       case 'account_delete':
         await this.auth.deleteAccount(String(params['code_type'] ?? ''), String(params['code'] ?? ''));
         this.onOpenLogin();
@@ -174,6 +193,35 @@ export class AicHostBridge {
         return JSON.stringify({ 'ok': true });
       default:
         throw new AuthError(`unsupported aicHost method: ${request.method}`);
+    }
+  }
+
+  /** 当前 ArkWeb surface 的可见位图，不走 getDisplayMedia，也不需要屏幕共享权限。 */
+  private async captureScreenshot(): Promise<string> {
+    const surfaceId = this.controller.getSurfaceId();
+    if (surfaceId.length === 0) {
+      throw new AuthError('screenshot: webview is not ready');
+    }
+    const pixelMap = await image.createPixelMapFromSurface(surfaceId);
+    const packer = image.createImagePacker();
+    try {
+      const info = pixelMap.getImageInfoSync();
+      const data = await packer.packToData(pixelMap, { format: 'image/png', quality: 100 });
+      const base64 = new util.Base64Helper().encodeToStringSync(new Uint8Array(data));
+      if (base64.length === 0) {
+        throw new AuthError('screenshot: empty capture');
+      }
+      return JSON.stringify({
+        'data_url': `data:image/png;base64,${base64}`,
+        'width': info.size.width,
+        'height': info.size.height
+      });
+    } finally {
+      try {
+        await packer.release();
+      } finally {
+        await pixelMap.release();
+      }
     }
   }
 

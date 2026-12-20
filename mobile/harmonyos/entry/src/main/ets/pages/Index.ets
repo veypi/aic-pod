@@ -8,7 +8,7 @@ import { WorkspaceView } from '../features/WorkspaceView';
 import { AppSettings, ShellSettings } from '../shared/AppSettings';
 import { AuthManager } from '../shared/AuthManager';
 import { L10n } from '../shared/L10n';
-import { AuthState, DEFAULT_SERVER, displayName } from '../shared/Models';
+import { AuthState, DEFAULT_SERVER, displayName, normalizeServer, rememberServer } from '../shared/Models';
 import { applySystemBars } from '../shared/System';
 import {
   ShellPreferences,
@@ -24,6 +24,7 @@ struct Index {
   private auth: AuthManager = new AuthManager(this.context, DEFAULT_SERVER);
   private settings: ShellSettings = {
     server: DEFAULT_SERVER,
+    servers: [DEFAULT_SERVER],
     theme: 'auto',
     language: 'system',
     consentAt: 0
@@ -57,6 +58,20 @@ struct Index {
     };
     this.initAvoidArea();
     this.bootstrap();
+  }
+
+  onPageShow(): void {
+    if (!this.ready) {
+      return;
+    }
+    this.auth.resume().catch((error: Error): void => {
+      if (this.auth.state.signedIn) {
+        this.startupError = this.l10n.error(error as Object);
+      } else {
+        this.startupError = '';
+        this.requiresLogin = true;
+      }
+    });
   }
 
   aboutToDisappear(): void {
@@ -119,7 +134,13 @@ struct Index {
       await this.auth.switchServer(this.settings.server);
       this.ready = true;
     } catch (error) {
-      this.startupError = this.l10n.error(error as Object);
+      if (this.auth.state.signedIn) {
+        this.startupError = this.l10n.error(error as Object);
+      } else {
+        // refresh 明确返回 401：清档后回原生登录页，不显示成网络初始化失败。
+        this.startupError = '';
+        this.requiresLogin = true;
+      }
       this.ready = true;
     }
   }
@@ -135,11 +156,22 @@ struct Index {
   }
 
   private async switchServer(raw: string): Promise<void> {
-    await this.auth.switchServer(raw);
+    const next = normalizeServer(raw); // 非法地址留在设置页报错，不进入工作区恢复流程。
+    this.ready = false;
+    let failure: Error | null = null;
+    try {
+      await this.auth.switchServer(next);
+    } catch (error) {
+      failure = error as Error;
+    }
+    // 即使目标服务器暂时不可达，也必须把 UI / 存档切到同一服务器，随后显示原生重试页。
+    this.ready = true;
     this.server = this.auth.server;
     this.settings.server = this.auth.server;
+    this.settings.servers = rememberServer(this.auth.server, this.settings.servers);
     await AppSettings.save(this.context, this.settings);
     this.requiresLogin = !this.auth.state.signedIn;
+    this.startupError = failure !== null && this.auth.state.signedIn ? this.l10n.error(failure) : '';
     this.showSettings = false;
     this.pageError = '';
     HostEventBus.emit('server.changed', JSON.stringify({ 'server': this.server }));
@@ -169,6 +201,7 @@ struct Index {
     }
     const updated: ShellSettings = {
       server: this.settings.server,
+      servers: this.settings.servers,
       theme: next.theme,
       language: next.locale,
       consentAt: this.settings.consentAt
@@ -342,6 +375,7 @@ struct Index {
           language: this.language,
           signedIn: this.signedIn,
           userName: this.userName,
+          history: this.settings.servers,
           onClose: (): void => {
             this.showSettings = false;
           },

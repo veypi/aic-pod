@@ -13,6 +13,7 @@ export struct SettingsView {
   @Prop language: string = 'system';
   signedIn: boolean = false;
   userName: string = '';
+  history: string[] = [];
   onClose: () => void = (): void => {};
   onServer: (server: string) => Promise<void> = async (_server: string): Promise<void> => {};
   onPreferences: (theme: string, language: string) => void = (_theme: string, _language: string): void => {};
@@ -215,6 +216,12 @@ export struct SettingsView {
             .width('100%')
             .height(48)
             .padding({ left: 14, right: 14 })
+            ForEach(this.history, (item: string) => {
+              this.RowLink(item, !this.busy, (): void => {
+                this.serverText = item;
+                this.saveServer();
+              })
+            }, (item: string): string => item)
             this.RowDivider()
             this.RowLink('settings.save_reconnect', !this.busy, (): void => {
               this.saveServer();

@@ -15,11 +15,16 @@ export class ApiClient {
     const client = http.createHttp();
     try {
       const requestHeaders: Record<string, string> = {
-        'Accept': 'application/json'
+        'Accept': 'application/json',
+        // 平台对带 Cookie 的写操作（refresh）强制同源：Origin 必须与请求目标一致。
+        // server 是规范化后的完整 origin，调用方不能覆盖这个头。
+        'Origin': server
       };
       if (headers !== undefined) {
         for (const key of Object.keys(headers)) {
-          requestHeaders[key] = headers[key];
+          if (key.toLowerCase() !== 'origin') {
+            requestHeaders[key] = headers[key];
+          }
         }
       }
       if (body !== undefined) {

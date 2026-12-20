@@ -25,6 +25,11 @@ export interface AuthState {
   expiresAt: number;
 }
 
+export function credentialsNeedRefresh(credentials: AuthCredentials, now: number = Date.now(),
+  withinMs: number = 30000): boolean {
+  return credentials.expiresAt <= now + withinMs;
+}
+
 export interface ParsedCookie {
   name: string;
   value: string;
@@ -103,14 +108,44 @@ export function normalizeServer(raw: string): string {
   if (match === null) {
     throw new Error('服务地址无效。请输入 http(s)://主机[:端口]，不要带路径。');
   }
-  const port = match[3] === undefined ? '' : match[3].substring(1);
+  const scheme = match[1].toLowerCase();
+  const host = match[2].toLowerCase();
+  let port = match[3] === undefined ? '' : match[3].substring(1);
   if (port.length > 0) {
     const number = Number(port);
     if (number < 1 || number > 65535) {
       throw new Error('服务地址端口无效。');
     }
   }
-  return value;
+  if ((scheme === 'https' && port === '443') || (scheme === 'http' && port === '80')) {
+    port = '';
+  }
+  return `${scheme}://${host}${port.length > 0 ? ':' + port : ''}`;
+}
+
+export const SERVER_HISTORY_LIMIT: number = 8;
+
+/** 历史服务器只保存合法完整 origin，去重并把最近使用项放在最前。 */
+export function rememberServer(server: string, history: string[]): string[] {
+  const current = normalizeServer(server);
+  const result: string[] = [current];
+  for (const item of history) {
+    try {
+      const normalized = normalizeServer(item);
+      if (normalized !== current && !result.includes(normalized)) {
+        result.push(normalized);
+      }
+    } catch (_) {
+    }
+    if (result.length >= SERVER_HISTORY_LIMIT) {
+      break;
+    }
+  }
+  return result.slice(0, SERVER_HISTORY_LIMIT);
+}
+
+export function normalizeServerHistory(history: string[], current: string): string[] {
+  return rememberServer(current, history);
 }
 
 export function sitePath(server: string, path: string): string {

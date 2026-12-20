@@ -43,7 +43,7 @@ export function bridgeScript(preferences: ShellPreferences): string {
       version: 1,
       platform: 'harmonyos',
       capabilities: {
-        auth: true, accountDelete: true, settings: true,
+        auth: true, accountDelete: true, settings: true, screenshot: true,
         share: false, clipboard: false, files: false, notify: false,
         external: false, deeplink: false, theme: true, locale: true
       },

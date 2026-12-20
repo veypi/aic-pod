@@ -63,6 +63,7 @@ function loadModule(relPath) {
 
 const Preferences = await import(loadModule('shared/Preferences.ets'));
 const BridgeScript = await import(loadModule('bridge/BridgeScript.ets'));
+const Models = await import(loadModule('shared/Models.ets'));
 
 function fakeWindow(post) {
   const events = {};
@@ -137,18 +138,26 @@ test('注入脚本定义 aicHost，首帧即可读到偏好', () => {
   assert.equal(host.platform, 'harmonyos');
   assert.equal(host.capabilities.theme, true);
   assert.equal(host.capabilities.locale, true);
+  assert.equal(host.capabilities.screenshot, true);
   assert.ok(sameJSON(host.preferences, { theme: 'dark', locale: 'zh-CN' }));
 });
 
 test('aicHost.call 走原生代理并解析返回值', async () => {
   const calls = [];
-  const harness = runBridge(BridgeScript.bridgeScript({ theme: 'auto', locale: 'system' }), (raw) => {
-    calls.push(JSON.parse(raw));
-    return Promise.resolve(JSON.stringify({ value: 'dark' }));
+  let harness;
+  harness = runBridge(BridgeScript.bridgeScript({ theme: 'auto', locale: 'system' }), (raw) => {
+    const request = JSON.parse(raw);
+    calls.push(request);
+    // ArkWeb 代理的返回值不是 Promise 回执；原生处理完后必须回调 __aicHostResolve。
+    setImmediate(() => harness.window.__aicHostResolve(request.id, { value: 'dark' }));
+    return '';
   });
   const result = await harness.window.aicHost.call('theme_set', { value: 'dark' });
   assert.equal(result.value, 'dark');
-  assert.ok(sameJSON(calls, [{ method: 'theme_set', params: { value: 'dark' } }]));
+  assert.equal(calls.length, 1);
+  assert.equal(typeof calls[0].id, 'string');
+  assert.equal(calls[0].method, 'theme_set');
+  assert.ok(sameJSON(calls[0].params, { value: 'dark' }));
 });
 
 test('原生推送新快照后页面里的偏好立即更新', () => {
@@ -177,4 +186,53 @@ test('文档开始注入只匹配受信任平台 origin，不使用全域规则'
   const source = readFileSync(join(ETS, 'features/WorkspaceView.ets'), 'utf8');
   assert.ok(source.includes("scriptRules: [sitePath(this.server, '*')]"));
   assert.ok(!source.includes("scriptRules: ['*']"));
+});
+
+test('历史服务器规范 origin、去重并把切回项放最前', () => {
+  const a = 'http://localhost:4000';
+  const b = 'http://localhost:4002';
+  let history = Models.rememberServer(a, []);
+  history = Models.rememberServer(b, history);
+  history = Models.rememberServer(a, history);
+  assert.deepEqual(history, [a, b]);
+  assert.deepEqual(Models.normalizeServerHistory(['https://Example.com:443/', 'bad'], 'https://example.com'),
+    ['https://example.com']);
+  const many = Array.from({ length: 12 }, (_, index) => `http://localhost:${4010 + index}`);
+  assert.equal(Models.rememberServer(a, many).length, Models.SERVER_HISTORY_LIMIT);
+});
+
+test('恢复门禁要求过期和临期 access 先刷新', () => {
+  const now = Date.now();
+  const credentials = {
+    accessToken: 'a', refreshToken: 'r', accessCookieName: 'access', refreshCookieName: 'refresh',
+    user: { id: 'a'.repeat(32), username: '', nickname: '' }, expiresAt: now + 120000
+  };
+  assert.equal(Models.credentialsNeedRefresh(credentials, now), false);
+  assert.equal(Models.credentialsNeedRefresh(credentials, now + 100000), true);
+  assert.equal(Models.credentialsNeedRefresh(credentials, now + 121000), true);
+});
+
+test('原生截图走 ArkWeb surface 并释放图像资源', () => {
+  const source = readFileSync(join(ETS, 'bridge/AicHostBridge.ets'), 'utf8');
+  assert.ok(source.includes('this.controller.getSurfaceId()'));
+  assert.ok(source.includes('image.createPixelMapFromSurface(surfaceId)'));
+  assert.ok(source.includes("format: 'image/png'"));
+  assert.ok(source.includes('await packer.release()'));
+  assert.ok(source.includes('await pixelMap.release()'));
+  assert.ok(!source.includes('navigator.mediaDevices'));
+});
+
+test('切服后的 refresh flight 按认证代次隔离，常规刷新不清空全部 Cookie', () => {
+  const source = readFileSync(join(ETS, 'shared/AuthManager.ets'), 'utf8');
+  assert.ok(source.includes('this.refreshFlightGeneration === generation'));
+  assert.ok(source.includes('if (this.refreshFlightGeneration === generation)'));
+  assert.ok(source.includes('private syncCookies(credentials: AuthCredentials, server: string, replaceAll: boolean = false)'));
+  assert.ok(source.includes('if (replaceAll)'));
+  assert.ok(source.includes('if (credentialsNeedRefresh(credentials))'));
+});
+
+test('原生请求声明与服务器一致的 Origin，refresh 不被同源校验拒绝', () => {
+  const source = readFileSync(join(ETS, 'shared/ApiClient.ets'), 'utf8');
+  assert.ok(source.includes("'Origin': server"));
+  assert.ok(source.includes("key.toLowerCase() !== 'origin'"));
 });

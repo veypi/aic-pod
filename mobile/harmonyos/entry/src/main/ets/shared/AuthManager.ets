@@ -16,6 +16,7 @@ import {
   AuthUser,
   emptyAuthConfig,
   normalizeServer,
+  credentialsNeedRefresh,
   ParsedCookie,
   signedOutState,
   sitePath,
@@ -34,6 +35,7 @@ export class AuthManager {
 
   private credentials: AuthCredentials | null = null;
   private refreshFlight: Promise<AuthState> | null = null;
+  private refreshFlightGeneration: number = -1;
   // 主动刷新定时器：access 快过期时自己刷新并重新下发 cookie，不依赖有人调 accessToken()。
   private refreshTimer: number = -1;
   private generation: number = 0;
@@ -62,9 +64,16 @@ export class AuthManager {
       this.clearCookies();
       return;
     }
-    this.syncCookies(credentials, server);
     this.credentials = credentials;
+    // 档案存在就先保留 signedIn 身份（上层 ready 门控尚未放行工作区）；
+    // refresh 断网时才能与 401 清档区分，不能误回登录页。
     this.publish(this.stateFor(credentials));
+    // 恢复时不能先把过期 access 交给 ArkWeb；必须先刷新，失败由上层显示原生重试页。
+    if (credentialsNeedRefresh(credentials)) {
+      await this.refresh();
+      return;
+    }
+    this.syncCookies(credentials, server, true);
     this.startRefreshTimer();
   }
 
@@ -73,6 +82,7 @@ export class AuthManager {
     this.generation += 1;
     this.credentials = null;
     this.refreshFlight = null;
+    this.refreshFlightGeneration = -1;
     this.server = next;
     this.clearCookies();
     this.publish(signedOutState());
@@ -222,21 +232,43 @@ export class AuthManager {
     if (this.credentials === null) {
       return Promise.reject(new AuthError('未登录，无法执行该操作。', 0, 0, true));
     }
-    if (this.refreshFlight !== null) {
+    const generation = this.generation;
+    if (this.refreshFlight !== null && this.refreshFlightGeneration === generation) {
       return this.refreshFlight;
     }
     const current = this.credentials;
-    this.refreshFlight = this.performRefresh(current).finally((): void => {
-      this.refreshFlight = null;
-    });
-    return this.refreshFlight;
+    const flight = this.performRefresh(current);
+    this.refreshFlight = flight;
+    this.refreshFlightGeneration = generation;
+    flight.finally((): void => {
+      // 旧服务器 flight 结束时不能清掉新服务器已经开始的 flight。
+      if (this.refreshFlightGeneration === generation) {
+        this.refreshFlight = null;
+        this.refreshFlightGeneration = -1;
+      }
+    }).catch((): void => {});
+    return flight;
+  }
+
+  /** 页面回到前台：后台计时器可能暂停，立即复核 access 并重新镜像 Cookie。 */
+  async resume(): Promise<void> {
+    const current = this.credentials;
+    if (current === null) {
+      return;
+    }
+    if (credentialsNeedRefresh(current)) {
+      await this.refresh();
+      return;
+    }
+    this.assertCurrent(this.generation, this.server);
+    this.syncCookies(current, this.server);
   }
 
   async accessToken(): Promise<string> {
     if (this.credentials === null) {
       throw new AuthError('未登录，无法执行该操作。', 0, 0, true);
     }
-    if (this.credentials.expiresAt <= Date.now() + 30000) {
+    if (credentialsNeedRefresh(this.credentials)) {
       await this.refresh();
     }
     if (this.credentials === null) {
@@ -470,6 +502,7 @@ export class AuthManager {
     this.generation += 1;
     this.credentials = null;
     this.refreshFlight = null;
+    this.refreshFlightGeneration = -1;
     this.clearCookies();
     this.publish(signedOutState());
     await this.store.clearCurrent(server);
@@ -591,8 +624,11 @@ export class AuthManager {
     this.onState(state);
   }
 
-  private syncCookies(credentials: AuthCredentials, server: string): void {
-    this.clearCookies();
+  private syncCookies(credentials: AuthCredentials, server: string, replaceAll: boolean = false): void {
+    // 刷新只覆盖当前会话；每次都 clearAll 会让在途请求撞上无 Cookie 空窗。
+    if (replaceAll) {
+      this.clearCookies();
+    }
     const secure = server.startsWith('https://') ? '; Secure' : '';
     const access = `${credentials.accessCookieName}=${credentials.accessToken}; Path=/; HttpOnly${secure}`;
     const refresh = `${credentials.refreshCookieName}=${credentials.refreshToken}; Path=/; HttpOnly${secure}`;

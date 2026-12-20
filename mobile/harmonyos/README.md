@@ -24,12 +24,14 @@ ivec ai 的 HarmonyOS 原生壳。工作区复用平台 Web，原生层负责登
 - 后端配置的 `redirect` 第三方授权；授权回到平台 origin 后由原生层接管 Cookie。
 - 华为账号原生登录（Account Kit，`exchange` 流程）：nonce → 系统授权页拿 ID Token → 服务端验签；未绑定身份进入绑定态，随后的登录 / 注册自动携带 `temp_token` 完成绑定，可取消。用户取消授权静默处理；错误经 `error.<业务码>` 键双语（原生码 1001502xxx 与本地 9000x），未收录的码显示通用文案 + 原始码。第三方按钮使用本地品牌图标（`media/provider_*`），单色图标随前景色反白。
 - access / refresh token 仅由原生认证管理器持有；只接受 `type=access`、`mod=inherit` 的动态 Web token，校验 refresh 与 access 的 uid 一致。
-- Asset Store 持久化、冷启动恢复、刷新 singleflight、刷新后 ArkWeb Cookie 镜像。
+- Asset Store 持久化、冷启动恢复、刷新 singleflight、刷新后 ArkWeb Cookie 镜像。原生请求统一带与服务器一致的 `Origin`（平台对 refresh 强制同源，缺失会被 `same-origin request required` 拒绝）。
 - 登出、注销、切服清理当前会话；按认证代次取消过期的登录 / 刷新响应，防止旧请求跨服务器或跨账户写回。
-- 设置：服务器、主题、语言、当前账户、登出、隐私与关于。
+- 设置：最近 8 个服务器一键切换、主题、语言、当前账户、登出、隐私与关于；服务器按完整 origin 规范化并保留各自登录档案。
+- 冷启动、切服和回到前台时先检查 access；临期或过期则先 refresh 再加载工作区，网络错误保留档案并显示原生重试页。切服后旧 refresh 响应不得写回新服务器，常规刷新不再先清空全部 Cookie。
 - 设备级偏好（主题 / 语言）：壳是唯一事实源，原生设置页与网页设置完全等价、双向同步；`window.aicHost.preferences` 快照随文档开始注入，首帧即可读到当前值。
 - 工作区 ArkWeb 容器、主框架加载错误与重试、站外链接交系统浏览器。
-- 统一 `window.aicHost`，`platform = harmonyos`；方法：`app_info`、`auth_state`、`auth_refresh`、`auth_sign_out`、`auth_open_login`、`account_delete`、`settings_open`、`theme_get`、`theme_set`、`locale_get`、`locale_set`、`page_error`；事件：`auth.changed`、`server.changed`、`theme.changed`、`locale.changed`。
+- 统一 `window.aicHost`，`platform = harmonyos`；方法：`app_info`、`auth_state`、`auth_refresh`、`auth_sign_out`、`auth_open_login`、`account_delete`、`settings_open`、`screenshot`、`theme_get`、`theme_set`、`locale_get`、`locale_set`、`page_error`；事件：`auth.changed`、`server.changed`、`theme.changed`、`locale.changed`。
+- 原生截图：`getSurfaceId()` → `image.createPixelMapFromSurface()` → PNG data URL；不需要 `getDisplayMedia` 或屏幕共享权限，PixelMap 与 ImagePacker 用后释放。
 - 桥同时使用 JavaScriptProxy URL 白名单和实际调用 frame origin 校验；token 不通过桥暴露。
 - 共享文案来自 `client-bridge/l10n.json`，品牌资源来自现有移动端资产，不维护第二份文案表。
 - 原生页面视觉与 iOS 端一致：色板集中在 `resources/base/element/color.json` 与 `resources/dark/element/color.json`（数值对齐 iOS `Theme.swift`，无壳内第二份配色）；深色随 `setColorMode` 走 dark 资源目录自动切换。
