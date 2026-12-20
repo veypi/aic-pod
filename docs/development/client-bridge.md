@@ -441,6 +441,7 @@ window.aicHost = {
   capabilities: {
     auth: true,
     settings: true,
+    screenshot: true,
     share: true,
     clipboard: true,
     files: true,
@@ -482,6 +483,7 @@ window.aicHost = {
 | `auth_open_login` | — | `{ok}` | 网页发现未登录时请求切回原生登录页 |
 | `account_delete` | `{code_type?, code?}` | `{ok}` | 账户注销；邮件或短信服务启用时必须提供 `delete_account` 验证码 |
 | `settings_open` | — | `{ok}` | 打开原生客户端设置页 |
+| `screenshot` | — | `{data_url, width, height}` | 捕获当前可见 WebView；原生位图，不走 `getDisplayMedia` |
 | `share` | `{text?, url?, title?}` | `{ok}` | 系统分享 |
 | `clipboard_write` | `{text}` | `{ok}` | 写剪贴板 |
 | `clipboard_read` | — | `{text}` | 读剪贴板，按系统权限执行 |
@@ -614,6 +616,7 @@ aic-pod/client-bridge/l10n.json
 | 原生登录与刷新 | `auth_state` / `auth_refresh` / `auth.changed` | aic 认证适配层 |
 | 登出回原生登录页 | `auth_sign_out` | aic 登出完成钩子 |
 | 自助注销账号 | 平台账户页调用 `DELETE /vb/api/auth/account`；原生入口可用 `account_delete` 带验证码 | 平台账户页 |
+| 页面截图 | `screenshot` | page `screenshot` 指令；iOS 用 `WKWebView.takeSnapshot`，HarmonyOS 用 ArkWeb surface PixelMap |
 | 文件上传 / 导出 | `files_pick` / `files_save` | 会话输入、成果导出 |
 | 分享会话成果 | `share` | 会话头部、成果卡片 |
 | 复制代码或链接 | `clipboard_write` | 代码块、链接 |
