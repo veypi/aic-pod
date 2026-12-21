@@ -17,6 +17,12 @@ import (
 //   - host/page（env.ImageData=true）：返回 image_data（data URI，自包含），
 //     超 600KB 自动压缩为 jpeg 并设置 image_compressed。
 func imageResult(env *Env, abs string, data []byte, mime string) (*Result, error) {
+	// 可解码校验（2026-12-21）：只看文件头会放过写了一半/损坏的图片，投给上游
+	// 就是 invalid image（corrupted or truncated）400，坏图还会留在会话上下文里
+	// 反复毒化后续每一轮。解不开就如实报错，不假装是图片。
+	if !imageutil.IsDecodable(data, mime) {
+		return nil, fsErr("read", "%s is not a decodable image (corrupted or truncated)", abs)
+	}
 	r := newResult()
 	r.Attrs = map[string]string{"mime": mime}
 	r.set("size", len(data))

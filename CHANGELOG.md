@@ -5,6 +5,10 @@
 构建产物版本统一从 `git describe` 注入，桌面使用 `mygo build -version`。
 更早版本见 GitHub Releases。
 
+## 未发布
+
+- **图片读取的可解码校验（2026-12-21）**：`fsx` read 图片前先经 `imageutil.IsDecodable` 全量解码校验（PNG/JPEG/GIF 完整解码；webp 解码器覆盖不全时退化为 RIFF/WEBP 容器 magic 与长度校验）。截断或损坏的图片（文件头完好但解不开）直接报错 `not a decodable image (corrupted or truncated)`，不再作为图片附件投给模型（避免上游 invalid image 400，且坏图留在会话上下文反复毒化后续轮次）。补 imageutil / fsx 回归。
+
 ## v0.13.2（2026-12-19）
 
 - **桌面原生页面截图**：MyGo 桥新增 `screenshot`，Go 侧通过主窗口 `CapturePage` 返回 PNG data URL，供平台 page screenshot 在桌面端走原生捕获，避免浏览器 getDisplayMedia 用户手势限制。

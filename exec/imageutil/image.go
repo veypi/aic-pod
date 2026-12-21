@@ -49,6 +49,38 @@ func IsViewableImageMime(mime string) bool {
 	return false
 }
 
+// IsDecodable 判定图片字节能否完整解码（不只是读文件头）。
+//
+// image.DecodeConfig 只解析头部：截断/损坏的 PNG 头完好、解码却失败，
+// 照样会被当成图片投给上游，上游必然回 invalid image（corrupted or
+// truncated）——整轮请求 400，图还会留在会话上下文里反复毒化后续每一轮。
+// 这里做全量解码判定；webp 解码器覆盖不全时退化为 RIFF 容器结构校验。
+func IsDecodable(data []byte, mime string) bool {
+	if len(data) == 0 {
+		return false
+	}
+	switch mime {
+	case "image/png", "image/jpeg", "image/gif":
+		_, err := decodeImage(data, mime)
+		return err == nil
+	case "image/webp":
+		if _, err := decodeImage(data, mime); err == nil {
+			return true
+		}
+		return webpContainerOK(data)
+	}
+	return false
+}
+
+// webpContainerOK 校验 RIFF/WEBP 容器：magic 正确且声明长度不超过实际字节。
+func webpContainerOK(data []byte) bool {
+	if len(data) < 12 || string(data[0:4]) != "RIFF" || string(data[8:12]) != "WEBP" {
+		return false
+	}
+	size := int(data[4]) | int(data[5])<<8 | int(data[6])<<16 | int(data[7])<<24
+	return size > 0 && size+8 <= len(data)
+}
+
 func pickMIME(orig string, compressed bool) string {
 	if compressed {
 		return "image/jpeg"
