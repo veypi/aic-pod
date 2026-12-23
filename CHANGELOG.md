@@ -5,7 +5,9 @@
 构建产物版本统一从 `git describe` 注入，桌面使用 `mygo build -version`。
 更早版本见 GitHub Releases。
 
-## 未发布
+## v0.13.3（2026-12-23）
+
+- **移动端认证与网络收口（随本版合入）**：iOS / HarmonyOS 登录态恢复门禁、服务器历史与原生截图桥（ArkWeb 截图）、Android 原生请求补 `Origin` 头；文档补充 main/dev 分支模型与发版流程、移动端认证口径。
 
 - **终端交互层重写为 Bubble Tea v2 内联 TUI（2026-12-23）**：删除逐行 `ReadString` 的旧 REPL，改用 `charm.land/bubbletea/v2` v2.4.1 + `bubbles/v2`（textarea/spinner/textinput）+ `lipgloss/v2` + `glamour/v2`（全部纯 Go，保持 `CGO_ENABLED=0` 静态交叉编译）。形态为 inline（不开 AltScreen）：已完成消息经 Markdown/代码高亮后通过 `tea.Println` 写入终端原生滚动历史，底部动态区只保留「当前流式消息尾部预览 + 多行输入框 + 状态栏」。支持 `Enter` 发送、`Shift+Enter`/`Ctrl+J`/`Alt+Enter` 换行、bracketed paste 多行粘贴进输入框、首末行 `↑/↓` 输入历史、`/` 命令提示、`/agents` `/sessions` 方向键与关键字过滤选择器（plain/管道模式回退为文本列表）、运行中排队与自动续发、spinner/重试提示/agent·model·session·token 状态栏、工具调用/审批等待/错误行内联展示、真实硬件光标（中文输入法候选框位置正确）。同时修复三处旧问题：①多行粘贴后续行互相覆盖 `pending` 丢内容；②`SESSION_STATE` 解析顶层 `last_error` 而真实平台在嵌套 `session.last_error` 导致线上报错不显示（现按 `session` 字段契约解析，`MESSAGE_STATE` 终态快照校准正文）；③中断后立即提交时旧流迟到事件串进新一轮（按 `streamSeq` 丢弃过期事件）。Ctrl-C 契约不变（运行中 `StopSession`+断流、空闲退出；`WithoutSignalHandler` 把信号转模型消息避免 `tea.InterruptMsg` 直接终止程序），管道输入 EOF 且队列清空后自动退出。非 TTY 输出不画动态帧（注意 v2.4.1 `nilRenderer.insertAbove` 为空实现，plain 模式由模型直接顺序写纯文本块，不依赖 `tea.Println`）。执行层与平台接口均未改动，无需重启设备执行层。
 
