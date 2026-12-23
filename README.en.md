@@ -50,7 +50,7 @@ Client Hints, automation markers and window size, reusing a dedicated profile; d
 # 2) Download the client for your platform from Releases (desktop app or CLI binary)
 echo "<your-key>" | aic bind   # bind the credential (written to ~/.aic/config.yaml)
 aic start -foreground          # run the execution layer in the foreground: connect and take tasks
-# in another terminal: bare `aic` on an interactive TTY enters the Agent REPL
+# in another terminal: bare `aic` on an interactive TTY enters the inline Agent TUI
 ```
 
 ```bash
@@ -137,8 +137,8 @@ Download the binary for your platform from [Releases](https://github.com/veypi/a
 ### Usage
 
 ```bash
-aic                                  # interactive TTY = Agent REPL; non-interactive = start (not foreground)
-aic agent [-agent <id>]              # terminal Agent (REPL; device credential + /api/ai + SSE streaming)
+aic                                  # interactive TTY = inline Agent TUI; non-interactive = start (not foreground)
+aic agent [-agent <id>]              # terminal Agent (inline TUI; device credential + /api/ai + SSE streaming)
 aic start [-foreground]              # start the execution layer (systemd/launchd when managed; else needs -foreground)
 aic stop                             # stop the execution layer (service manager, or SIGTERM to the state.json pid)
 aic restart [-foreground]            # restart the execution layer
@@ -149,6 +149,11 @@ aic version                          # client version
 aic -key "<key>"                     # temporary override
 # all flags: aic -h
 ```
+
+The inline Agent TUI uses Bubble Tea v2 (no full-screen AltScreen; conversation stays in native terminal scrollback):
+`Enter` sends, `Shift+Enter` / `Ctrl+J` / `Alt+Enter` inserts a newline, with multiline bracketed paste and `Up`/`Down` input history.
+`/agents` and `/sessions` open arrow-key/filter pickers when given no argument, `/model` sets the model, `/help` lists commands.
+`Ctrl-C` stops the current run while active and exits when idle (`Esc` also stops the active run). Non-TTY stdin/stdout uses plain text and exits after input EOF once the queue drains.
 
 **Bare `aic` no longer blocks in the foreground.** Managed units (systemd unit / launchd plist)
 and Docker must use the explicit `aic start -foreground` (the service main process must stay in

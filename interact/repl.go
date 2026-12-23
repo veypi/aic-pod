@@ -3,46 +3,41 @@ package interact
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
-	"strconv"
 	"strings"
 	"sync"
+	"syscall"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"golang.org/x/term"
 )
 
-// Options 是 REPL 的运行参数（Stdin/Stdout/Stderr/Signals 可注入，便于测试）。
+// Options 是终端交互层的运行参数（Stdin/Stdout/Stderr/Signals 可注入，便于测试）。
 type Options struct {
 	AgentID string // -agent 覆盖并更新记忆
 	Stdin   io.Reader
 	Stdout  io.Writer
 	Stderr  io.Writer
-	Signals <-chan os.Signal // 默认 os.Interrupt（Ctrl-C）
+	Signals <-chan os.Signal // 默认监听 os.Interrupt 与 SIGTERM
 }
 
-// Run 运行终端 REPL，直到 /quit、EOF 或非运行状态 Ctrl-C。
+// Run 运行内联式终端 Agent 界面（Bubble Tea inline TUI），直到 /quit、
+// 管道输入 EOF 后队列清空、空闲 Ctrl-C 或父 context 取消。
 func Run(ctx context.Context, c *Client, o Options) error {
+	return runTUI(ctx, c, o, nil)
+}
+
+func runTUI(ctx context.Context, c *Client, o Options, extra []tea.ProgramOption) error {
 	if o.Stdin == nil {
 		o.Stdin = os.Stdin
 	}
 	if o.Stdout == nil {
 		o.Stdout = os.Stdout
-	}
-	if o.Stderr == nil {
-		o.Stderr = os.Stderr
-	}
-	r := &repl{
-		c: c, in: bufio.NewReader(o.Stdin), out: o.Stdout, errOut: o.Stderr,
-		quit: make(chan struct{}), sig: o.Signals,
-	}
-	if r.sig == nil {
-		ch := make(chan os.Signal, 2)
-		signal.Notify(ch, os.Interrupt)
-		defer signal.Stop(ch)
-		r.sig = ch
 	}
 
 	agents, err := c.ListAgents(ctx)
@@ -52,324 +47,147 @@ func Run(ctx context.Context, c *Client, o Options) error {
 	if len(agents) == 0 {
 		return errors.New("没有可用 agent（请先在平台创建）")
 	}
-	r.agents = agents
+
 	sel := loadSelection()
-	r.sessionID = sel.SessionID
-	switch {
-	case o.AgentID != "":
-		r.agentID = o.AgentID
-	case sel.AgentID != "":
-		r.agentID = sel.AgentID
-	default:
-		r.agentID = agents[0].ID
+	wantAgent := sel.AgentID
+	if o.AgentID != "" {
+		wantAgent = o.AgentID
 	}
-	r.resolveAgent()
-	fmt.Fprintf(r.out, "aic agent —— %s\n", r.agentName)
-	fmt.Fprintln(r.out, "命令：/new 新会话 · /agents [编号|id] 切换 · /sessions [编号|id] 续聊 · /model <模型> · /quit 退出")
-	if r.sessionID != "" {
-		fmt.Fprintf(r.out, "续聊会话 %s（/new 开新会话）\n", r.sessionID)
+	if wantAgent == "" {
+		wantAgent = agents[0].ID
 	}
-	r.lines = make(chan string)
-	go r.readLines()
-	defer r.closeQuit()
-	return r.loop(ctx)
-}
-
-type repl struct {
-	c      *Client
-	in     *bufio.Reader
-	out    io.Writer
-	errOut io.Writer
-
-	lines  chan string
-	events <-chan Event
-	cancel context.CancelFunc
-	quit   chan struct{}
-	quitMu sync.Once
-	sig    <-chan os.Signal
-
-	agents    []Agent
-	agentID   string
-	agentName string
-	sessionID string
-	model     string
-	pending   string
-	eof       bool
-}
-
-func (r *repl) closeQuit() {
-	r.quitMu.Do(func() { close(r.quit) })
-}
-
-// resolveAgent 把 agentID 落到列表里的真实条目；不存在则回落第一个并提示。
-func (r *repl) resolveAgent() {
-	for _, a := range r.agents {
-		if a.ID == r.agentID {
-			r.agentName = a.Name
-			return
+	agentID, agentName := "", ""
+	for _, a := range agents {
+		if a.ID == wantAgent {
+			agentID, agentName = a.ID, a.Name
+			break
 		}
 	}
-	if r.agentID != "" {
-		fmt.Fprintf(r.out, "（agent %s 不存在或不可用，已回落到 %s）\n", r.agentID, r.agents[0].Name)
+	fallbackNote := ""
+	if agentID == "" {
+		agentID, agentName = agents[0].ID, agents[0].Name
+		fallbackNote = fmt.Sprintf("agent %s 不存在或不可用，已回落到 %s", wantAgent, agentName)
 	}
-	r.agentID = r.agents[0].ID
-	r.agentName = r.agents[0].Name
-}
+	sessionID := ""
+	if sel.SessionID != "" && agentID == sel.AgentID {
+		sessionID = sel.SessionID
+	}
 
-func (r *repl) readLines() {
-	for {
-		line, err := r.in.ReadString('\n')
-		line = strings.TrimRight(line, "\r\n")
-		if line != "" {
-			select {
-			case r.lines <- line:
-			case <-r.quit:
-				return
-			}
-		}
-		if err != nil {
-			close(r.lines) // EOF
-			return
-		}
-	}
-}
+	stdinTTY := isTerminalReader(o.Stdin)
+	stdoutTTY := isTerminalWriter(o.Stdout)
+	plain := !stdoutTTY
 
-// loop 统一事件循环：用户输入 / SSE 事件 / Ctrl-C。events 为 nil 时该分支永远阻塞。
-func (r *repl) loop(ctx context.Context) error {
-	for {
-		// EOF（stdin 关闭）且有活动流：等流结束再退出，避免截断输出。
-		if r.eof && r.events == nil {
-			return nil
-		}
-		select {
-		case <-r.quit:
-			return nil
-		case line, ok := <-r.lines:
-			if !ok {
-				r.eof = true
-				r.lines = nil // 关闭该分支
-				continue
-			}
-			r.handleLine(ctx, line)
-		case ev, ok := <-r.events:
-			if !ok {
-				r.finishStream(ctx)
-				continue
-			}
-			r.renderEvent(ev)
-		case <-r.sig:
-			r.interrupt()
-		}
+	banner := buildBanner(plain, agentName, sessionID, fallbackNote)
+	if _, err := io.WriteString(o.Stdout, banner+"\n\n"); err != nil {
+		return err
 	}
-}
 
-func (r *repl) handleLine(ctx context.Context, line string) {
-	if strings.HasPrefix(line, "/") {
-		r.handleCommand(ctx, line)
-		return
-	}
-	if r.events != nil {
-		// 流式期间的输入排队，本轮结束后提交（不打断正在生成的内容）。
-		r.pending = line
-		fmt.Fprintln(r.out, "（已排队，本轮结束后提交；Ctrl-C 停止本轮）")
-		return
-	}
-	r.submit(ctx, line)
-}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
-func (r *repl) submit(ctx context.Context, text string) {
-	sctx, cancel := context.WithCancel(ctx)
-	events, err := r.c.SubmitStream(sctx, SubmitRequest{
-		AgentID: r.agentID, SessionID: r.sessionID, Model: r.model,
-		Input: []InputItem{{Type: "text", Text: text}},
+	sigCh := o.Signals
+	if sigCh == nil {
+		ch := make(chan os.Signal, 4)
+		signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+		defer signal.Stop(ch)
+		sigCh = ch
+	}
+
+	m := newTUIModel(modelInit{
+		ctx:        runCtx,
+		client:     c,
+		agents:     agents,
+		agentID:    agentID,
+		agentName:  agentName,
+		sessionID:  sessionID,
+		plain:      plain,
+		pipeIn:     !stdinTTY,
+		pipeReader: bufio.NewReader(o.Stdin),
+		out:        &syncWriter{mu: &sync.Mutex{}, w: o.Stdout},
 	})
-	if err != nil {
-		cancel()
-		r.reportError(err)
-		return
-	}
-	r.cancel = cancel
-	r.events = events
-}
 
-func (r *repl) renderEvent(ev Event) {
-	switch ev.Name {
-	case "session.accepted":
-		var payload struct {
-			Accepted struct {
-				SessionID string `json:"session_id"`
-			} `json:"accepted"`
-		}
-		if json.Unmarshal(ev.Data, &payload) == nil && payload.Accepted.SessionID != "" {
-			r.sessionID = payload.Accepted.SessionID
-		}
-	case "MESSAGE_DELTA":
-		var payload struct {
-			Kind  string `json:"kind"`
-			Delta string `json:"delta"`
-		}
-		if json.Unmarshal(ev.Data, &payload) == nil && (payload.Kind == "" || payload.Kind == "text") {
-			fmt.Fprint(r.out, payload.Delta)
-		}
-	case "SESSION_STATE":
-		var payload struct {
-			Status    string `json:"status"`
-			LastError string `json:"last_error"`
-		}
-		if json.Unmarshal(ev.Data, &payload) == nil && payload.LastError != "" {
-			fmt.Fprintf(r.errOut, "\n错误：%s\n", payload.LastError)
-		}
-	case "MESSAGE_RETRY":
-		fmt.Fprint(r.out, "\n（重试中）")
-	default:
-		// 未知事件静默忽略（前向兼容）。
+	progOpts := []tea.ProgramOption{
+		tea.WithContext(runCtx),
+		tea.WithOutput(o.Stdout),
+		tea.WithoutSignalHandler(),
 	}
-}
-
-func (r *repl) finishStream(ctx context.Context) {
-	if r.cancel != nil {
-		r.cancel()
-		r.cancel = nil
-	}
-	r.events = nil
-	fmt.Fprintln(r.out)
-	saveSelection(Selection{AgentID: r.agentID, SessionID: r.sessionID})
-	if r.pending != "" {
-		text := r.pending
-		r.pending = ""
-		r.submit(ctx, text)
-	}
-}
-
-// interrupt Ctrl-C：运行中 → /stop + 断流；非运行状态 → 退出。
-func (r *repl) interrupt() {
-	if r.events != nil {
-		if r.sessionID != "" {
-			_ = r.c.StopSession(context.Background(), r.sessionID)
-		}
-		if r.cancel != nil {
-			r.cancel()
-			r.cancel = nil
-		}
-		r.events = nil
-		r.pending = ""
-		fmt.Fprintln(r.out, "\n已停止")
-		return
-	}
-	r.closeQuit()
-}
-
-func (r *repl) reportError(err error) {
-	var apiErr *APIError
-	if errors.As(err, &apiErr) {
-		fmt.Fprintf(r.errOut, "错误：%s\n", apiErr.Error())
-		if hint := apiErr.Hint(); hint != "" {
-			fmt.Fprintln(r.errOut, hint)
-		}
-		return
-	}
-	fmt.Fprintf(r.errOut, "错误：%v\n", err)
-}
-
-func (r *repl) handleCommand(ctx context.Context, line string) {
-	fields := strings.Fields(line)
-	switch fields[0] {
-	case "/quit", "/exit":
-		r.closeQuit()
-	case "/new":
-		r.sessionID = ""
-		fmt.Fprintln(r.out, "已开新会话")
-	case "/model":
-		if len(fields) < 2 {
-			fmt.Fprintln(r.out, "用法：/model <模型名>")
-			return
-		}
-		r.model = fields[1]
-		fmt.Fprintf(r.out, "模型已设为 %s\n", r.model)
-	case "/agents":
-		if len(fields) < 2 {
-			r.listAgents()
-			return
-		}
-		r.pickAgent(fields[1])
-	case "/sessions":
-		if len(fields) < 2 {
-			r.listSessions(ctx)
-			return
-		}
-		r.pickSession(ctx, fields[1])
-	default:
-		fmt.Fprintf(r.out, "未知命令 %s\n", fields[0])
-	}
-}
-
-func (r *repl) listAgents() {
-	for i, a := range r.agents {
-		mark := " "
-		if a.ID == r.agentID {
-			mark = "*"
-		}
-		fmt.Fprintf(r.out, "%s %d. %s (%s)\n", mark, i+1, a.Name, a.ID)
-	}
-	fmt.Fprintln(r.out, "用 /agents <编号|id> 切换")
-}
-
-func (r *repl) pickAgent(arg string) {
-	id := arg
-	if n, err := strconv.Atoi(arg); err == nil {
-		if n < 1 || n > len(r.agents) {
-			fmt.Fprintf(r.out, "编号超出范围：%d\n", n)
-			return
-		}
-		id = r.agents[n-1].ID
-	}
-	for _, a := range r.agents {
-		if a.ID == id {
-			r.agentID, r.agentName = a.ID, a.Name
-			r.sessionID = "" // 换 agent 开新会话
-			saveSelection(Selection{AgentID: r.agentID})
-			fmt.Fprintf(r.out, "已切换到 %s（新会话）\n", a.Name)
-			return
-		}
-	}
-	fmt.Fprintf(r.out, "找不到 agent：%s\n", arg)
-}
-
-func (r *repl) listSessions(ctx context.Context) {
-	sessions, err := r.c.ListSessions(ctx)
-	if err != nil {
-		r.reportError(err)
-		return
-	}
-	if len(sessions) == 0 {
-		fmt.Fprintln(r.out, "还没有会话")
-		return
-	}
-	for i, s := range sessions {
-		title := s.Title
-		if title == "" {
-			title = "（无标题）"
-		}
-		fmt.Fprintf(r.out, "%d. %s (%s)\n", i+1, title, s.ID)
-	}
-	fmt.Fprintln(r.out, "用 /sessions <编号|id> 续聊")
-}
-
-func (r *repl) pickSession(ctx context.Context, arg string) {
-	if n, err := strconv.Atoi(arg); err == nil {
-		sessions, err := r.c.ListSessions(ctx)
-		if err != nil {
-			r.reportError(err)
-			return
-		}
-		if n < 1 || n > len(sessions) {
-			fmt.Fprintf(r.out, "编号超出范围：%d\n", n)
-			return
-		}
-		r.sessionID = sessions[n-1].ID
+	if !stdinTTY {
+		progOpts = append(progOpts, tea.WithInput(nil))
 	} else {
-		r.sessionID = arg
+		progOpts = append(progOpts, tea.WithInput(o.Stdin))
 	}
-	saveSelection(Selection{AgentID: r.agentID, SessionID: r.sessionID})
-	fmt.Fprintf(r.out, "续聊会话 %s\n", r.sessionID)
+	if plain {
+		progOpts = append(progOpts, tea.WithoutRenderer())
+	}
+	progOpts = append(progOpts, extra...)
+
+	p := tea.NewProgram(m, progOpts...)
+	go func() {
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case s, ok := <-sigCh:
+				if !ok {
+					return
+				}
+				p.Send(signalMsg{sig: s})
+			}
+		}
+	}()
+
+	_, err = p.Run()
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, tea.ErrProgramKilled) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return nil
+	}
+	if errors.Is(err, tea.ErrInterrupted) {
+		return nil
+	}
+	return err
+}
+
+func isTerminalReader(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
+}
+
+func isTerminalWriter(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd())) && os.Getenv("TERM") != "dumb"
+}
+
+func buildBanner(plain bool, agentName, sessionID, fallbackNote string) string {
+	lines := []string{}
+	if plain {
+		lines = append(lines, "aic agent —— "+agentName)
+		lines = append(lines, "Enter 发送 · Shift+Enter/Ctrl+J 换行 · /help 查看命令 · /quit 退出")
+	} else {
+		title := lipgloss.NewStyle().Foreground(accentColor).Bold(true).Render("aic agent")
+		lines = append(lines, title+" —— "+lipgloss.NewStyle().Bold(true).Render(agentName))
+		lines = append(lines, lipgloss.NewStyle().Foreground(dimColor).Render("Enter 发送 · Shift+Enter/Ctrl+J 换行 · ↑↓ 历史 · /help 命令 · Ctrl-C 停止/退出"))
+	}
+	if sessionID != "" {
+		lines = append(lines, fmt.Sprintf("续聊会话 %s（/new 开新会话）", sessionID))
+	}
+	if fallbackNote != "" {
+		lines = append(lines, "（"+fallbackNote+"）")
+	}
+	return strings.Join(lines, "\n")
+}
+
+type syncWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (w *syncWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.w.Write(p)
 }

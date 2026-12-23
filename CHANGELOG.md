@@ -7,6 +7,8 @@
 
 ## 未发布
 
+- **终端交互层重写为 Bubble Tea v2 内联 TUI（2026-12-23）**：删除逐行 `ReadString` 的旧 REPL，改用 `charm.land/bubbletea/v2` v2.4.1 + `bubbles/v2`（textarea/spinner/textinput）+ `lipgloss/v2` + `glamour/v2`（全部纯 Go，保持 `CGO_ENABLED=0` 静态交叉编译）。形态为 inline（不开 AltScreen）：已完成消息经 Markdown/代码高亮后通过 `tea.Println` 写入终端原生滚动历史，底部动态区只保留「当前流式消息尾部预览 + 多行输入框 + 状态栏」。支持 `Enter` 发送、`Shift+Enter`/`Ctrl+J`/`Alt+Enter` 换行、bracketed paste 多行粘贴进输入框、首末行 `↑/↓` 输入历史、`/` 命令提示、`/agents` `/sessions` 方向键与关键字过滤选择器（plain/管道模式回退为文本列表）、运行中排队与自动续发、spinner/重试提示/agent·model·session·token 状态栏、工具调用/审批等待/错误行内联展示、真实硬件光标（中文输入法候选框位置正确）。同时修复三处旧问题：①多行粘贴后续行互相覆盖 `pending` 丢内容；②`SESSION_STATE` 解析顶层 `last_error` 而真实平台在嵌套 `session.last_error` 导致线上报错不显示（现按 `session` 字段契约解析，`MESSAGE_STATE` 终态快照校准正文）；③中断后立即提交时旧流迟到事件串进新一轮（按 `streamSeq` 丢弃过期事件）。Ctrl-C 契约不变（运行中 `StopSession`+断流、空闲退出；`WithoutSignalHandler` 把信号转模型消息避免 `tea.InterruptMsg` 直接终止程序），管道输入 EOF 且队列清空后自动退出。非 TTY 输出不画动态帧（注意 v2.4.1 `nilRenderer.insertAbove` 为空实现，plain 模式由模型直接顺序写纯文本块，不依赖 `tea.Println`）。执行层与平台接口均未改动，无需重启设备执行层。
+
 - **Dockerfile Go 版本对齐与 CLI 预装包描述清理（2026-12-21）**：`Dockerfile` 的 `GO_VERSION` 从 1.26.2 对齐到 1.27.5（对齐 `go.mod` 1.27.3 / `go.work` 1.27.5）；明确预编译设备程序只随 Desktop 构建内嵌（`core/cuares`，`-tags=aic_desktop`），纯 CLI 不带——清理 `core/cfg`、`core/cuares`、`exec/host/command_preinstall.go` 注释与 README/docs 中 `aic-skill-bin-*.tar.gz` / exe 旁 `skill-bin/` 的过时描述；`Makefile` 的 `skill-bin-%` 不再打包无用的 `aic-skill-bin-*.tar.gz`，`release` 目标同步去掉该产物。
 
 - **图片读取的可解码校验（2026-12-21）**：`fsx` read 图片前先经 `imageutil.IsDecodable` 全量解码校验（PNG/JPEG/GIF 完整解码；webp 解码器覆盖不全时退化为 RIFF/WEBP 容器 magic 与长度校验）。截断或损坏的图片（文件头完好但解不开）直接报错 `not a decodable image (corrupted or truncated)`，不再作为图片附件投给模型（避免上游 invalid image 400，且坏图留在会话上下文反复毒化后续轮次）。补 imageutil / fsx 回归。

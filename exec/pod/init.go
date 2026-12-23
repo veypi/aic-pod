@@ -10,9 +10,9 @@
 //	exec/          执行层：pod（装配）、host（设备运行时）、execution（vsh 执行编排）、
 //	              fsx（fs 工具层）、hostfs（文件数据面）、mcpx（MCP 连接）、vtools（服务登记）、
 //	              rtc、gitx、sshx、imageutil、walkrules
-//	interact/      交互层内核：会话客户端 + SSE + 终端 REPL（与执行层正交）
+//	interact/      交互层内核：会话客户端 + SSE + 内联终端 TUI（与执行层正交）
 //	gui/           桌面界面：MyGo 窗口，与执行层同进程（aic start 的 GUI 形态）
-//	cmd/aic/       命令行入口（aic）：生命周期命令 + 设置面 + 终端 REPL
+//	cmd/aic/       命令行入口（aic）：生命周期命令 + 设置面 + 内联终端 TUI
 //	build/         MyGo 签名资源与固定版本 CUA 下载脚本
 //
 // 本地不监听任何端口：设置面 = config.yaml（Go 侧 flags 原子写）；变更生效 = 重启执行层。

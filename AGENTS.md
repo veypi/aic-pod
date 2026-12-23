@@ -31,9 +31,11 @@ and the shared manifest parser lives in `aic-skills/manifest`.
 - `cmd/aic/` — the single binary `aic` (`go build ./cmd/aic`): the `config` / `bind` / `unbind`
   settings surface, the execution-layer lifecycle commands (`start` / `stop` / `restart` / `status`,
   `cmd/aic/lifecycle.go`), and the terminal interaction layer entry (`agent`, `cmd/aic/agent.go`).
-- `interact/` — the CLI interaction layer kernel (session client + SSE + REPL). Orthogonal to the
+- `interact/` — the CLI interaction layer kernel (session client + SSE + Bubble Tea v2 inline TUI;
+  `tui*.go` model/input/view, `render.go` glamour Markdown, `repl.go` entry). Orthogonal to the
   execution layer: it only uses `core/cfg` / `core/protocol`, never `exec/host` or `exec/execution`; no local
-  execution, no command forwarding, no execution-layer status in the REPL.
+  execution, no command forwarding, no execution-layer status in the TUI. Non-TTY stdin uses line input and
+  non-TTY stdout disables live frame rendering (plain blocks only); non-TTY slash lists stay text lists.
 - `gui/` — MyGo native login/settings/tray windows plus the platform WebView; GUI and execution
   layer share one process. `build/` holds MyGo entitlements, public CA certificates and the
   fixed-version CUA downloader; generated binaries stay out of Git.
@@ -99,7 +101,7 @@ make docker-build ; make docker-push ; make release ; make clean ; make help
   reroutes to another command implementation.
 - **No local listening port**: the settings surface is the layered config files plus native
   MyGo settings and `aic config`/`aic bind`. Do not reintroduce a local management API.
-- **Lifecycle semantics**: bare `aic` = Agent REPL on an interactive TTY, `start` otherwise
+- **Lifecycle semantics**: bare `aic` = inline Agent TUI on an interactive TTY, `start` otherwise
   (never foreground-blocking). Foreground requires explicit `aic start -foreground`; there is
   no daemonize path. Service units (systemd / launchd plist) and the Docker ENTRYPOINT must use that
   explicit form. `start` refuses to run when another execution-layer instance is alive

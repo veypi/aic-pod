@@ -16,7 +16,7 @@ type agentOptions struct {
 	Agent string `json:"agent" desc:"agent id（缺省取上次选择）"`
 }
 
-// runAgent 进入终端交互层（REPL）。凭据 = 设备凭证（config.yaml 的 key），
+// runAgent 进入终端交互层（内联 TUI）。凭据 = 设备凭证（config.yaml 的 key），
 // 不需要用户登录态；平台只开放 AI 能力面（/api/ai、/api/llm_proxy）。
 func runAgent(o agentOptions) error {
 	key := creds.Current()
@@ -36,7 +36,7 @@ func isTerminal(f *os.File) bool {
 	return term.IsTerminal(int(f.Fd()))
 }
 
-// isInteractiveTTY 只有交互式终端才进 REPL；管道 / 服务管理器 / CI 一律走 start。
+// isInteractiveTTY 只有交互式终端才进终端交互层；管道 / 服务管理器 / CI 一律走 start。
 func isInteractiveTTY() bool {
 	return isTerminal(os.Stdin)
 }

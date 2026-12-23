@@ -1,4 +1,4 @@
-// Package interact 是 CLI 交互层内核：平台 AI 能力面的会话客户端 + 终端 REPL。
+// Package interact 是 CLI 交互层内核：平台 AI 能力面的会话客户端 + Bubble Tea 内联终端 TUI。
 //
 // 与执行层正交：只依赖共享内核 core/cfg、core/protocol，不引用 exec/host、exec/execution；
 // 不做本地执行、不转发本地命令、不展示执行层状态。本地执行由执行层承担，

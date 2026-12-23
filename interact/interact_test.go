@@ -1,9 +1,11 @@
 package interact
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +16,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	tea "charm.land/bubbletea/v2"
 )
 
 // testCredential 构造合法设备凭证（uid 32 位 + host_id 36 位 + 四段 vbase credential）。
@@ -37,7 +41,6 @@ func TestNewClientUsesDeviceJWT(t *testing.T) {
 	if c.BaseURL != "https://ivec-ai.com" {
 		t.Fatalf("BaseURL = %q", c.BaseURL)
 	}
-	// 未绑定/非法凭证 → fail fast
 	if _, err := NewClient("https://ivec-ai.com", "not-a-credential"); err == nil {
 		t.Fatal("invalid credential must fail")
 	}
@@ -63,7 +66,6 @@ func TestReadSSE(t *testing.T) {
 	if got[0].Name != "session.accepted" {
 		t.Fatalf("first = %q", got[0].Name)
 	}
-	// 多行 data 以 \n 拼接
 	if string(got[1].Data) != "{\"kind\":\"text\",\"delta\":\"你\"}\n{\"delta\":\"好\"}" {
 		t.Fatalf("multi-line data = %q", got[1].Data)
 	}
@@ -84,178 +86,342 @@ func TestAPIErrorHint(t *testing.T) {
 	}
 }
 
-// fakePlatform 是 httptest 假平台（设备凭证 + AI 能力面）。
+// fakePlatform 是 httptest 假平台，SSE 帧形状与 aic 真实 SessionEvent 一致。
 type fakePlatform struct {
 	*httptest.Server
 	mu         sync.Mutex
-	stopped    []string
+	bodies     []SubmitRequest
+	rawBodies  []map[string]any
 	lastBearer string
-	lastBody   SubmitRequest
-	submitted  chan struct{}
-	block      bool
+	stopped    []string
+	onSubmit   func(w http.ResponseWriter, r *http.Request, body SubmitRequest, idx int)
+	stopCh     chan string
 }
 
-func newFakePlatform(t *testing.T, block bool) *fakePlatform {
-	f := &fakePlatform{submitted: make(chan struct{}), block: block}
+func newFakePlatform(t *testing.T) *fakePlatform {
+	t.Helper()
+	f := &fakePlatform{stopCh: make(chan string, 16)}
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.lastBearer = r.Header.Get("Authorization")
 		f.mu.Unlock()
 		switch {
-		case r.URL.Path == agentsPath:
-			_ = json.NewEncoder(w).Encode(map[string]any{"items": []map[string]any{{"id": "a1", "name": "测试 Agent", "status": "active"}}})
+		case r.URL.Path == agentsPath && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []map[string]any{
+				{"id": "a1", "name": "测试 Agent", "status": "active", "model": "model-a"},
+				{"id": "a2", "name": "代码 Agent", "status": "active", "model": "model-b"},
+			}})
+		case r.URL.Path == sessionsPath && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []map[string]any{
+				{"id": "s-old-1", "title": "第一个历史会话"},
+				{"id": "s-old-2", "title": "第二个历史会话"},
+			}})
 		case r.URL.Path == sessionsPath && r.Method == http.MethodPost:
+			raw, _ := io.ReadAll(r.Body)
 			var body SubmitRequest
-			_ = json.NewDecoder(r.Body).Decode(&body)
+			_ = json.Unmarshal(raw, &body)
+			var rawMap map[string]any
+			_ = json.Unmarshal(raw, &rawMap)
 			f.mu.Lock()
-			f.lastBody = body
+			idx := len(f.bodies)
+			f.bodies = append(f.bodies, body)
+			f.rawBodies = append(f.rawBodies, rawMap)
 			f.mu.Unlock()
 			w.Header().Set("Content-Type", "text/event-stream")
-			fl := w.(http.Flusher)
-			write := func(event, data string) {
-				fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
-				fl.Flush()
-			}
-			write("session.accepted", `{"accepted":{"session_id":"s1"}}`)
-			write("MESSAGE_DELTA", `{"kind":"text","delta":"你好"}`)
-			if f.block {
-				select {
-				case f.submitted <- struct{}{}:
-				default:
-				}
-				<-r.Context().Done() // 保持流打开，直到客户端取消
+			w.WriteHeader(http.StatusOK)
+			if f.onSubmit != nil {
+				f.onSubmit(w, r, body, idx)
 				return
 			}
-			write("MESSAGE_DELTA", `{"kind":"text","delta":"，世界"}`)
-			write("SESSION_STATE", `{"status":"idle"}`)
-		case strings.HasSuffix(r.URL.Path, "/stop"):
+			sseWrite(w, "session.accepted", `{"type":"session.accepted","accepted":{"session_id":"s1","model":"model-a"}}`)
+			sseWrite(w, "MESSAGE_DELTA", `{"type":"MESSAGE_DELTA","message_id":"m1","kind":"text","delta":"你好"}`)
+			sseWrite(w, "MESSAGE_DELTA", `{"type":"MESSAGE_DELTA","message_id":"m1","kind":"text","delta":"、世界"}`)
+			sseWrite(w, "SESSION_STATE", `{"type":"SESSION_STATE","session":{"status":"idle","total_tokens":42}}`)
+			sseWrite(w, "session.done", `{"type":"session.done","session_id":"s1","rev":3}`)
+		case strings.HasSuffix(r.URL.Path, "/stop") && r.Method == http.MethodPost:
 			f.mu.Lock()
 			f.stopped = append(f.stopped, r.URL.Path)
 			f.mu.Unlock()
+			select {
+			case f.stopCh <- r.URL.Path:
+			default:
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(f.Close)
+	t.Cleanup(f.Server.Close)
 	return f
 }
 
-func runTestREPL(t *testing.T, f *fakePlatform, input string, sig <-chan os.Signal) (string, string) {
+func sseWrite(w http.ResponseWriter, event, data string) {
+	fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
+	if fl, ok := w.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func isolateStateDir(t *testing.T) string {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", home)
-	t.Setenv("APPDATA", home)
+	dir := t.TempDir()
+	t.Setenv("AIC_STATE_DIR", dir)
+	t.Setenv("HOME", dir)
+	return dir
+}
+
+func testClientFor(t *testing.T, f *fakePlatform) *Client {
+	t.Helper()
 	_, key, _ := testCredential()
 	c, err := NewClient(f.URL, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out, errOut strings.Builder
-	if sig == nil {
-		sig = make(chan os.Signal)
-	}
-	err = Run(context.Background(), c, Options{
-		Stdin: strings.NewReader(input), Stdout: &out, Stderr: &errOut, Signals: sig,
+	return c
+}
+
+func TestTUIPipeRound(t *testing.T) {
+	isolateStateDir(t)
+	f := newFakePlatform(t)
+	c := testClientFor(t, f)
+	var out strings.Builder
+	err := Run(context.Background(), c, Options{
+		Stdin: strings.NewReader("你好\n"), Stdout: &out, Stderr: io.Discard, Signals: make(chan os.Signal),
 	})
 	if err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
-	return out.String(), errOut.String()
-}
+	got := out.String()
+	if !strings.Contains(got, "测试 Agent") || !strings.Contains(got, "你好、世界") {
+		t.Fatalf("输出缺少 banner 或流式正文：\n%s", got)
+	}
+	if strings.Contains(got, "\x1b[") {
+		t.Fatalf("非 TTY 输出不应包含 ANSI 控制序列：%q", got)
+	}
 
-func TestREPLRound(t *testing.T) {
-	f := newFakePlatform(t, false)
-	out, errOut := runTestREPL(t, f, "你好\n", nil)
-	if !strings.Contains(out, "你好，世界") {
-		t.Fatalf("输出缺少流式正文：\n%s", out)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.bodies) != 1 {
+		t.Fatalf("提交次数 = %d, want 1", len(f.bodies))
 	}
-	if !strings.Contains(out, "测试 Agent") {
-		t.Fatalf("输出缺少 agent 名：\n%s", out)
+	b := f.bodies[0]
+	if b.AgentID != "a1" || len(b.Input) != 1 || b.Input[0].Text != "你好" {
+		t.Fatalf("提交体 = %+v", b)
 	}
-	if errOut != "" {
-		t.Fatalf("stderr = %q", errOut)
+	if f.rawBodies[0]["stream"] != true {
+		t.Fatalf("stream 字段 = %v, want true", f.rawBodies[0]["stream"])
 	}
-	// Bearer = 设备凭证前 3 段；提交体带 agent_id 与 stream
 	_, _, bearer := testCredential()
 	if f.lastBearer != "Bearer "+bearer {
 		t.Fatalf("Authorization = %q", f.lastBearer)
 	}
-	if f.lastBody.AgentID != "a1" || len(f.lastBody.Input) != 1 || f.lastBody.Input[0].Text != "你好" {
-		t.Fatalf("提交体 = %+v", f.lastBody)
-	}
-	// 记忆：session_id 来自 session.accepted
-	dir, _ := os.UserHomeDir()
-	b, err := os.ReadFile(filepath.Join(dir, ".aic", "agent.json"))
+
+	p, err := selectionPath()
 	if err != nil {
 		t.Fatal(err)
 	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatalf("读取 agent.json: %v", err)
+	}
 	var sel Selection
-	if err := json.Unmarshal(b, &sel); err != nil {
+	if err := json.Unmarshal(data, &sel); err != nil {
 		t.Fatal(err)
 	}
 	if sel.AgentID != "a1" || sel.SessionID != "s1" {
 		t.Fatalf("记忆 = %+v, want a1/s1", sel)
 	}
+	if filepath.Base(p) != "agent.json" {
+		t.Fatalf("记忆路径异常: %s", p)
+	}
 }
 
-// notifyWriter 在 stdout 出现指定文本时通知（用于确定性地在流式中途发 Ctrl-C）。
-type notifyWriter struct {
+func TestTUIPipeSlashListsModelAndNestedSessionError(t *testing.T) {
+	isolateStateDir(t)
+	f := newFakePlatform(t)
+	f.onSubmit = func(w http.ResponseWriter, r *http.Request, body SubmitRequest, idx int) {
+		sseWrite(w, "session.accepted", `{"type":"session.accepted","accepted":{"session_id":"s-err","model":"m-override"}}`)
+		sseWrite(w, "SESSION_STATE", `{"type":"SESSION_STATE","session":{"status":"error","last_error":"上游额度不足"}}`)
+		sseWrite(w, "session.done", `{"type":"session.done","session_id":"s-err","rev":2}`)
+	}
+	input := "/agents\n/model m-override\n触发错误\n"
+	var out strings.Builder
+	err := Run(context.Background(), testClientFor(t, f), Options{
+		Stdin: strings.NewReader(input), Stdout: &out, Stderr: io.Discard, Signals: make(chan os.Signal),
+	})
+	if err != nil {
+		t.Fatalf("Run() = %v", err)
+	}
+	got := out.String()
+	for _, want := range []string{"代码 Agent (a2)", "模型已设为 m-override", "上游额度不足"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("输出缺少 %q：\n%s", want, got)
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.bodies) != 1 || f.bodies[0].Model != "m-override" || f.bodies[0].Input[0].Text != "触发错误" {
+		t.Fatalf("提交体 = %+v", f.bodies)
+	}
+}
+
+// notifyOnceWriter 在输出中首次出现指定子串时关闭通知 channel（并发写由外层 syncWriter 串行化）。
+type notifyOnceWriter struct {
 	w    io.Writer
+	sub  string
 	once sync.Once
 	ch   chan struct{}
 }
 
-func (n *notifyWriter) Write(p []byte) (int, error) {
-	if strings.Contains(string(p), "你好") {
+func (n *notifyOnceWriter) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), n.sub) {
 		n.once.Do(func() { close(n.ch) })
 	}
 	return n.w.Write(p)
 }
 
-func TestREPLInterruptStopsSession(t *testing.T) {
-	f := newFakePlatform(t, true)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", home)
-	t.Setenv("APPDATA", home)
-	_, key, _ := testCredential()
-	c, err := NewClient(f.URL, key)
-	if err != nil {
-		t.Fatal(err)
+func TestTUIPipeQueueAndEOFExit(t *testing.T) {
+	isolateStateDir(t)
+	f := newFakePlatform(t)
+	releaseFirst := make(chan struct{})
+	f.onSubmit = func(w http.ResponseWriter, r *http.Request, body SubmitRequest, idx int) {
+		sseWrite(w, "session.accepted", `{"type":"session.accepted","accepted":{"session_id":"s-q"}}`)
+		if idx == 0 {
+			select {
+			case <-releaseFirst:
+			case <-r.Context().Done():
+				return
+			}
+			sseWrite(w, "MESSAGE_DELTA", `{"type":"MESSAGE_DELTA","message_id":"m1","kind":"text","delta":"答一"}`)
+		} else {
+			sseWrite(w, "MESSAGE_DELTA", `{"type":"MESSAGE_DELTA","message_id":"m2","kind":"text","delta":"答二"}`)
+		}
+		sseWrite(w, "session.done", `{"type":"session.done","session_id":"s-q","rev":3}`)
 	}
-	sig := make(chan os.Signal, 2)
-	var out, errOut strings.Builder
-	nw := &notifyWriter{w: &out, ch: make(chan struct{})}
-	done := make(chan error, 1)
+
+	queuedCh := make(chan struct{})
+	var rawOut strings.Builder
+	nw := &notifyOnceWriter{w: &rawOut, sub: "已排队（第 1 条", ch: queuedCh}
+	errCh := make(chan error, 1)
 	go func() {
-		done <- Run(context.Background(), c, Options{
-			Stdin: strings.NewReader("你好\n"), Stdout: nw, Stderr: &errOut, Signals: sig,
+		errCh <- Run(context.Background(), testClientFor(t, f), Options{
+			Stdin: strings.NewReader("问题一\n问题二\n"), Stdout: nw, Stderr: io.Discard, Signals: make(chan os.Signal),
 		})
 	}()
+
 	select {
-	case <-nw.ch: // 正文已开始渲染 → 此时 session.accepted 已处理，sessionID=s1
+	case <-queuedCh:
 	case <-time.After(10 * time.Second):
-		t.Fatal("没有收到流式正文")
+		t.Fatal("第二条输入未进入排队")
 	}
-	sig <- os.Interrupt // 运行中 Ctrl-C = /stop + 断流
+	close(releaseFirst)
 	select {
-	case err := <-done:
+	case err := <-errCh:
 		if err != nil {
 			t.Fatalf("Run() = %v", err)
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatal("Ctrl-C 后未退出")
+		t.Fatal("EOF 且队列清空后未自动退出")
+	}
+
+	got := rawOut.String()
+	i1, i2 := strings.Index(got, "答一"), strings.Index(got, "答二")
+	if i1 < 0 || i2 < 0 || i2 < i1 {
+		t.Fatalf("两轮输出顺序异常（i1=%d i2=%d）：\n%s", i1, i2, got)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.stopped) != 1 || f.stopped[0] != sessionsPath+"/s1/stop" {
-		t.Fatalf("stopped = %v, want /api/ai/sessions/s1/stop", f.stopped)
+	if len(f.bodies) != 2 || f.bodies[0].Input[0].Text != "问题一" || f.bodies[1].Input[0].Text != "问题二" {
+		t.Fatalf("提交顺序不符：%+v", f.bodies)
+	}
+}
+
+// syncBuffer 供 Bubble Tea 实时渲染器并发写；可在出现指定文本时关闭 ready channel。
+type syncBuffer struct {
+	mu    sync.Mutex
+	b     bytes.Buffer
+	sub   string
+	once  sync.Once
+	ready chan struct{}
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	n, err := s.b.Write(p)
+	matched := s.sub != "" && strings.Contains(s.b.String(), s.sub)
+	s.mu.Unlock()
+	if matched {
+		s.once.Do(func() { close(s.ready) })
+	}
+	return n, err
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+func TestTUILiveInlineMultilinePasteStream(t *testing.T) {
+	isolateStateDir(t)
+	f := newFakePlatform(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	agents := []Agent{{ID: "a1", Name: "测试 Agent", Model: "model-a"}}
+	m := newTUIModel(modelInit{
+		ctx: ctx, client: testClientFor(t, f), agents: agents,
+		agentID: "a1", agentName: "测试 Agent", plain: false, out: io.Discard,
+	})
+
+	sbuf := &syncBuffer{sub: "你好、世界", ready: make(chan struct{})}
+	p := tea.NewProgram(m,
+		tea.WithContext(ctx),
+		tea.WithInput(nil),
+		tea.WithOutput(sbuf),
+		tea.WithWindowSize(90, 28),
+		tea.WithoutSignalHandler(),
+	)
+	runErr := make(chan error, 1)
+	go func() {
+		_, err := p.Run()
+		runErr <- err
+	}()
+
+	// bracketed paste 多行内容进输入框，不触发自动发送；随后 Enter 一次性提交。
+	p.Send(tea.PasteMsg{Content: "多行第一行\n多行第二行"})
+	p.Send(tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	select {
+	case <-sbuf.ready:
+	case <-time.After(10 * time.Second):
+		t.Fatal("完整助手回复未渲染到终端输出")
+	}
+	p.Quit()
+	select {
+	case err := <-runErr:
+		if err != nil {
+			t.Fatalf("Program.Run() = %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("p.Quit() 后未退出")
+	}
+
+	f.mu.Lock()
+	if len(f.bodies) != 1 || f.bodies[0].Input[0].Text != "多行第一行\n多行第二行" {
+		f.mu.Unlock()
+		t.Fatalf("多行粘贴提交体不符：%+v", f.bodies)
+	}
+	f.mu.Unlock()
+
+	screen := sbuf.String()
+	if !strings.Contains(screen, "多行第一行") || !strings.Contains(screen, "你好") {
+		t.Fatalf("inline 输出未包含用户块/助手块：\n%s", screen)
 	}
 }
 
 func TestRunRequiresAgents(t *testing.T) {
+	isolateStateDir(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
 	}))
@@ -269,6 +435,7 @@ func TestRunRequiresAgents(t *testing.T) {
 }
 
 func TestRunUnauthorizedHint(t *testing.T) {
+	isolateStateDir(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
@@ -278,11 +445,7 @@ func TestRunUnauthorizedHint(t *testing.T) {
 	c, _ := NewClient(srv.URL, key)
 	err := Run(context.Background(), c, Options{Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard, Signals: make(chan os.Signal)})
 	var apiErr *APIError
-	if err == nil || !strings.Contains(err.Error(), "401") {
-		t.Fatalf("Run() = %v, want 401", err)
+	if err == nil || !strings.Contains(err.Error(), "401") || !errors.As(err, &apiErr) {
+		t.Fatalf("Run() = %v, want *APIError 401", err)
 	}
-	if !strings.Contains(fmt.Sprint(err), "401") {
-		t.Fatal(err)
-	}
-	_ = apiErr
 }

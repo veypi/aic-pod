@@ -1,6 +1,6 @@
 // AIC CLI — 部署在 PC (Windows/macOS/Linux) 上的 host agent，通过 NATS 连接 AIC 平台。
 //
-// 主命令：交互式 TTY = `agent`（REPL），非交互 = `start`（非前台）；
+// 主命令：交互式 TTY = `agent`（内联终端 TUI），非交互 = `start`（非前台）；
 // 子命令：`start` / `stop` / `restart` / `status`（执行层生命周期）、`agent`（终端交互层）、
 // `config get|set`（读写本机设置，JSON 走 stdin/stdout）、`bind` / `unbind`（绑定凭证走 stdin）、
 // `version`（打印客户端版本）。`start` 在桌面终端里带界面（执行层 + MyGo 窗口同进程），
@@ -104,11 +104,11 @@ func main() {
 	cmd.SubCommand("status", "print execution layer status").Command = func() error { return runStatus() }
 
 	agentOpts := agentOptions{}
-	agentCmd := cmd.SubCommand("agent", "terminal agent (REPL)")
+	agentCmd := cmd.SubCommand("agent", "terminal agent (inline TUI)")
 	agentCmd.AutoRegister(&agentOpts)
 	agentCmd.Command = func() error { return runAgent(agentOpts) }
 
-	// 主命令：交互式 TTY → Agent REPL；非交互（管道 / 服务管理器 / CI）→ start（非前台）。
+	// 主命令：交互式 TTY → Agent 内联 TUI；非交互（管道 / 服务管理器 / CI）→ start（非前台）。
 	// 自动化路径一律写显式命令：unit / plist / Docker 用 `aic start -foreground`。
 	cmd.Command = func() error {
 		// .app 启动（Finder / Dock / open -a）：直接进界面，不看 TTY；失败要有原生对话框

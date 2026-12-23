@@ -16,7 +16,7 @@ import (
 
 // 生命周期子命令：start / stop / restart / status。
 // 管的是执行层（pod）实例：start 按环境决定带不带界面，其余只做生命周期。
-// bare `aic`：交互式 TTY = REPL，非交互 = start（非前台）；无界面前台运行必须显式
+// bare `aic`：交互式 TTY = 内联 Agent TUI，非交互 = start（非前台）；无界面前台运行必须显式
 // -foreground（自动化 / 服务管理器专用），无托管不做后台化。
 
 const (

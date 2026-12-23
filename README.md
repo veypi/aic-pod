@@ -43,7 +43,7 @@ Browser 由技能包内的服务驱动真实 Chrome，统一实际版本的 UA�
 # 2) 从 Releases 下载对应平台的客户端（desktop 安装包，或 CLI 单二进制）
 echo "<你的 KEY>" | aic bind   # 绑定凭证（写入 ~/.aic/config.yaml）
 aic start -foreground         # 前台启动执行层：连接平台并开始接受任务
-# 另开一个终端：交互式 TTY 下 bare `aic` 进入 Agent REPL
+# 另开一个终端：交互式 TTY 下 bare `aic` 进入内联 Agent 终端界面（TUI）
 ```
 
 ```bash
@@ -123,8 +123,8 @@ YAML 整体损坏时使用默认配置启动，仍可用 `aic config get|set` �
 ### 用法
 
 ```bash
-aic                                  # 交互式终端 = Agent REPL；非交互 = start（非前台）
-aic agent [-agent <id>]              # 终端 Agent（REPL；设备凭证 + /api/ai + SSE 流式）
+aic                                  # 交互式终端 = 内联 Agent TUI；非交互 = start（非前台）
+aic agent [-agent <id>]              # 终端 Agent（内联 TUI；设备凭证 + /api/ai + SSE 流式）
 aic start [-foreground]       # 启动执行层（有托管走 systemd/launchd；无托管需 -foreground）
 aic stop                       # 停止执行层（托管走服务管理器，否则按 state.json 的 pid 发 SIGTERM）
 aic restart [-foreground]     # 重启执行层
@@ -135,6 +135,11 @@ aic version                          # 客户端版本
 aic -key "<key>"                     # 临时参数覆盖
 # 查看全部参数：aic -h
 ```
+
+内联 Agent TUI 使用 Bubble Tea v2（无全屏 AltScreen，对话保留在终端原生滚动历史中）：
+`Enter` 发送，`Shift+Enter` / `Ctrl+J` / `Alt+Enter` 换行，支持多行粘贴进输入框与 `↑/↓` 输入历史；
+`/agents`、`/sessions` 无参数弹出方向键/关键字过滤选择器，`/model` 设置模型，`/help` 查看全部命令；
+`Ctrl-C` 运行中停止本轮、空闲退出（`Esc` 运行中停止本轮）。stdout/stdin 非 TTY（管道/重定向）时自动走纯文本输出并在输入 EOF 且队列清空后退出。
 
 **bare `aic` 不再前台阻塞**。托管单元（systemd unit / launchd plist）与 Docker 必须用显式
 `aic start -foreground`（服务主进程必须是前台进程）；install.sh 升级时会把老 unit 里裸的
