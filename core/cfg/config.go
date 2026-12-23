@@ -33,9 +33,9 @@ var Version = "v0.13.2"
 // DeviceType 客户端类型（cli/desktop），启动时固定（gui 形态启动时置为 "desktop"）。
 var DeviceType = "cli"
 
-// PreinstalledCommandPackages 是官方预装包清单：随发行携带设备程序（Desktop 的
-// resources/skill-bin / CLI 的 aic-skill-bin-*.tar.gz），启动定版到
-// ~/.aic/packages/<id>，用户无需 commands install 与 Go 工具链。
+// PreinstalledCommandPackages 是官方预装包清单：pod 内嵌包内容并在启动时定版到
+// ~/.aic/packages/<id>，用户无需 commands install。预编译设备程序只随 Desktop
+// 构建内嵌（core/cuares，-tags=aic_desktop）；纯 CLI 不带设备程序。
 //
 // 一处事实源：pod 启动定版（libs/host/command_preinstall.go）与 Desktop 首次
 // 运行写入的默认沙箱姿态（cli/config.go 的 config sandbox-defaults）共用本清单。

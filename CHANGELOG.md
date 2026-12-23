@@ -7,6 +7,8 @@
 
 ## 未发布
 
+- **Dockerfile Go 版本对齐与 CLI 预装包描述清理（2026-12-21）**：`Dockerfile` 的 `GO_VERSION` 从 1.26.2 对齐到 1.27.5（对齐 `go.mod` 1.27.3 / `go.work` 1.27.5）；明确预编译设备程序只随 Desktop 构建内嵌（`core/cuares`，`-tags=aic_desktop`），纯 CLI 不带——清理 `core/cfg`、`core/cuares`、`exec/host/command_preinstall.go` 注释与 README/docs 中 `aic-skill-bin-*.tar.gz` / exe 旁 `skill-bin/` 的过时描述；`Makefile` 的 `skill-bin-%` 不再打包无用的 `aic-skill-bin-*.tar.gz`，`release` 目标同步去掉该产物。
+
 - **图片读取的可解码校验（2026-12-21）**：`fsx` read 图片前先经 `imageutil.IsDecodable` 全量解码校验（PNG/JPEG/GIF 完整解码；webp 解码器覆盖不全时退化为 RIFF/WEBP 容器 magic 与长度校验）。截断或损坏的图片（文件头完好但解不开）直接报错 `not a decodable image (corrupted or truncated)`，不再作为图片附件投给模型（避免上游 invalid image 400，且坏图留在会话上下文反复毒化后续轮次）。补 imageutil / fsx 回归。
 
 ## v0.13.2（2026-12-19）

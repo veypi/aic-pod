@@ -11,7 +11,7 @@
 | 产物 | 构建入口 | 内容 |
 | --- | --- | --- |
 | Pod CLI | `make build`、`make cli-<os>-<arch>` | 原生执行、FS、MCP、技能命令、设备传输 |
-| 预装包设备程序 | `make skill-bin-<os>-<arch>` | browser/cua/cua_cast 与 `aic-skill-bin-<os>-<arch>.tar.gz` |
+| 预装包设备程序 | `make skill-bin-<os>-<arch>` | browser/cua/cua_cast（供 Desktop 内嵌，不单独发布） |
 | macOS Desktop | `make mygo-darwin-arm64` | `ivec ai.app` + DMG |
 | Windows Desktop | `make mygo-windows-amd64` | 纯 GUI 单 exe；CLI 是单独的 console 产物 |
 | Linux Desktop | `make mygo-linux-amd64` | MyGo tar.gz / deb / rpm |
@@ -40,8 +40,8 @@ core/cuares/embed/<os>-<arch>/
 
 启动定版按包过滤：browser 只接收自己的启动器；cua 接收两个启动器与驱动。embed 文件的
 只读权限不直接沿用，可执行文件落盘为 `0755`，重复定版也会修正旧权限。CLI 不带
-`aic_desktop` 标签，不嵌入这些资源，继续使用 exe 旁的 `skill-bin/` 或
-`AIC_SKILL_BIN_DIR`。
+`aic_desktop` 标签，不内嵌这些资源（纯 CLI 发行不带预编译设备程序）；`AIC_SKILL_BIN_DIR` 与
+exe 旁的 `skill-bin/` 只用于开发或手工部署覆盖。
 
 browser 的 Chrome 发现仍由 browser 包负责，可用 `AIC_BROWSER_PATH` 等包内契约指定；
 CUA 的 embedded/standalone 选择见 [cua-embedded.md](../development/cua-embedded.md)。

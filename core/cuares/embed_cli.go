@@ -4,6 +4,6 @@ package cuares
 
 import "embed"
 
-// Resources 在 CLI（无 aic_desktop tag）下为空：CLI 不内嵌资源，
-// 走可执行文件旁的 skill-bin/ 与系统安装（AIC_SKILL_BIN_DIR / AIC_CUA_DRIVER_PATH）。
+// Resources 在 CLI（无 aic_desktop tag）下为空：预编译设备程序只内嵌在 Desktop 构建，
+// 纯 CLI 不带；AIC_SKILL_BIN_DIR / AIC_CUA_DRIVER_PATH 仅作开发或手工部署覆盖。
 var Resources embed.FS

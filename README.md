@@ -28,7 +28,7 @@ aic-pod 是 AIC 平台的设备端客户端：它通过 NATS WebSocket 主动连
 | **cli** | 单二进制 `aic` | exec（统一准入 + 命令策略 + 原生沙箱，含 browser/cua/ssh/scp）、fs |
 
 设备 fs/exec 直接调用执行器和文件服务；独立服务使用 [MCP 连接](docs/reference/hosts-tools.md)。
-技能是云端静态内容；设备侧的 browser/cua/blender 与第三方包同形态——browser/cua 随 pod 启动预装（发行包附带预编译设备程序），其余包 `commands install <id>` 装好后按需启动。
+技能是云端静态内容；设备侧的 browser/cua/blender 与第三方包同形态——browser/cua 随 pod 启动预装（Desktop 发行包内嵌预编译设备程序，纯 CLI 只预装包内容、不带设备程序），其余包 `commands install <id>` 装好后按需启动。
 
 本文描述 2026-10-26 的现行统一命令与策略模型，核心迁移已完成；缓存、darwin 代理和
 实机收尾见 [docs/development/todo.md](docs/development/todo.md)。
@@ -192,8 +192,8 @@ docker logs -f aic-pod
 
 ## Browser / CUA
 
-browser 与 cua 是普通技能包（与第三方包同形态），由 Pod 启动定版预装：发行包附带预编译的
-`bin/<name>`，无需 `commands install` 与 Go 工具链；登记为 vsh 根命令，首次调用懒启动、后续共享连接。
+browser 与 cua 是普通技能包（与第三方包同形态），由 Pod 启动定版预装：Desktop 发行包内嵌预编译的
+`bin/<name>`（纯 CLI 不带），无需 `commands install` 与 Go 工具链；登记为 vsh 根命令，首次调用懒启动、后续共享连接。
 
 - `browser`——包内 Go 服务，自带 Chrome 并用 CDP 驱动；工具面为
   `targets` / `attach` / `navigate` / `snapshot` / `click` / `fill` / `screenshot` 等，
@@ -202,8 +202,8 @@ browser 与 cua 是普通技能包（与第三方包同形态），由 Pod 启�
   通过 `cua_cast:view` 提供主桌面 H.264 实时流。Windows 使用 DXGI `ddagrab`，macOS 使用
   `avfoundation`，浏览器以 WebCodecs 硬解；不再使用截图轮询。测试期 FFmpeg 需在 PATH 中。
 
-Desktop 内嵌 CUA 启动器与官方驱动；browser 的 Chrome 发现与运行环境见包内手册。独立 CLI
-使用随发行附带的设备启动器，上游运行依赖按包内手册安装。
+Desktop 发行包内嵌 browser/cua/cua_cast 与 CUA 官方驱动；纯 CLI 不带预编译设备程序。
+browser 的 Chrome 发现与运行环境见包内手册。
 
 ```sh
 browser                            # 工具目录

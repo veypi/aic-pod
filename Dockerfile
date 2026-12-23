@@ -11,7 +11,7 @@
 #   make docker-build-arm64    # linux/arm64
 FROM node:22-slim
 ARG TARGETARCH=amd64
-ARG GO_VERSION=1.26.2
+ARG GO_VERSION=1.27.5
 # Go 下载源：默认 golang.google.cn（Google 官方中国镜像，国内可达）；
 # 海外构建可覆盖为 https://go.dev/dl
 ARG GO_DL_BASE=https://golang.google.cn/dl

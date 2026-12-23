@@ -6,11 +6,11 @@ package host
 // 预装包刷成内嵌版本（整目录原子交换），用户无需 commands install。与早年
 // "技能代码写进 pod" 的耦合无关：pod 仍只解释 manifest 的 host 段。
 //
-// 免 Go 工具链：发布流水线按平台预编译设备程序，Desktop 经 extraResources
-// 附带并注入 AIC_SKILL_BIN_DIR；CLI 发行附带 skill-bin 包，默认可执行文件旁
-// 的 skill-bin/。定版时把 <资源目录>/<包>/ 复制进包内 bin/，run 的相对路径
-// 解析（command_model.go）不变。资源缺失时保留源码与旧构建产物，命令调用
-// 会报明确的"程序不存在"，不静默伪装成功。
+// 免 Go 工具链：发布流水线按平台预编译设备程序，只有 Desktop 构建内嵌这些资源
+// （经 core/cuares 释放，或 AIC_SKILL_BIN_DIR 注入）；纯 CLI 不带预编译设备程序。
+// 定版时把已有资源目录里的 <包>/ 复制进包内 bin/，run 的相对路径解析
+// （command_model.go）不变。资源缺失时保留源码与旧构建产物，命令调用会报明确的
+// "程序不存在"，不静默伪装成功。
 //
 // 预装包不可 commands install/update/uninstall（由 pod 版本统一管理）。
 
@@ -139,7 +139,8 @@ func (c *Client) preinstallCommandPackage(root string, state *commandPackageStat
 	// 没有附带二进制的环境（如源码运行）仍可使用设备自行构建的 bin/。
 	preserveCommandPackageArtifacts(final, tmp)
 	// 桌面版按包释放内嵌启动器与驱动；显式 AIC_SKILL_BIN_DIR 优先，便于开发覆盖。
-	// CLI 无内嵌资源，回退到随发行附带的资源目录（AIC_SKILL_BIN_DIR / exe 旁 skill-bin）。
+	// CLI 无内嵌资源（Release 返回 false），仅当存在外部资源目录
+	// （AIC_SKILL_BIN_DIR / exe 旁 skill-bin）时才铺入二进制。
 	released := false
 	if (id == "cua" || id == "browser") && os.Getenv("AIC_SKILL_BIN_DIR") == "" {
 		var err error
@@ -196,8 +197,8 @@ func (c *Client) preinstallCommandPackage(root string, state *commandPackageStat
 	return ids, nil
 }
 
-// copyPreinstalledBinaries 把发行附带的 <资源目录>/<包>/ 复制为包内 bin/。
-// 资源目录不存在或该包没有附带程序时什么都不做（源码运行形态）。
+// copyPreinstalledBinaries 把外部资源目录的 <包>/ 复制为包内 bin/。
+// 资源目录不存在或该包没有附带程序时什么都不做（纯 CLI / 源码运行形态）。
 func copyPreinstalledBinaries(packageRoot, id string) error {
 	resourceRoot := preinstallBinaryRoot()
 	if resourceRoot == "" {

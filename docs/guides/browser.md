@@ -8,7 +8,7 @@
 
 ## 1. 进程模型
 
-三者都是 aic-skills 的普通设备包：包根 `manifest.json` 通过 `host` 声明命令及其内嵌 `streams`，注册为 vsh 根命令。**browser/cua 由 pod 启动定版预装**，发行包附带预编译的 `bin/<name>`（Desktop 注入 `AIC_SKILL_BIN_DIR`）；blender 与第三方包仍 `commands install <id>`。pod 不内置任何服务逻辑。
+三者都是 aic-skills 的普通设备包：包根 `manifest.json` 通过 `host` 声明命令及其内嵌 `streams`，注册为 vsh 根命令。**browser/cua 由 pod 启动定版预装**，预编译的 `bin/<name>` 只随 Desktop 发行包内嵌（`AIC_SKILL_BIN_DIR` 注入），纯 CLI 不带设备程序；blender 与第三方包仍 `commands install <id>`。pod 不内置任何服务逻辑。
 
 | 服务 | 实现 | 形态 |
 | --- | --- | --- |

@@ -64,7 +64,7 @@ cli-windows-amd64:
 	@echo "→ $(BIN_DIR)/$(CLI_NAME)-windows-amd64.exe"
 
 # ==============================================================================
-# 官方预装包设备程序（CLI tar.gz 与桌面 go:embed 共用同一次构建）
+# 官方预装包设备程序（仅桌面 go:embed 使用；纯 CLI 不带设备程序）
 # ==============================================================================
 
 skill-bin-%:
@@ -80,12 +80,8 @@ skill-bin-%:
 		if [ "$$pkg" = "cua" ]; then \
 			(cd "$$skills_dir" && GOOS=$$os GOARCH=$$arch go build -ldflags "-s -w" -o "$$out/cua/cua_cast$$ext" ./cua/src/cua_cast) || exit 1; \
 		fi; \
-	done; \
-	stage=".skill-bin-pack-$$os-$$arch"; \
-	rm -rf "$(BIN_DIR)/$$stage"; mkdir -p "$(BIN_DIR)/$$stage"; cp -R "$$out" "$(BIN_DIR)/$$stage/skill-bin"; \
-	(cd $(BIN_DIR) && tar -czf "aic-skill-bin-$$os-$$arch.tar.gz" -C "$$stage" skill-bin); \
-	rm -rf "$(BIN_DIR)/$$stage"
-	@echo "→ $(BIN_DIR)/skill-bin/$* + aic-skill-bin-$*.tar.gz"
+	done
+	@echo "→ $(BIN_DIR)/skill-bin/$*"
 
 skill-bin-all: skill-bin-linux-amd64 skill-bin-linux-arm64 skill-bin-darwin-amd64 skill-bin-darwin-arm64 skill-bin-windows-amd64
 
@@ -156,7 +152,7 @@ run-docker-test:
 
 release: cli-all skill-bin-all mygo-all
 	gh release create $(VERSION) --title "$(VERSION)" --generate-notes \
-		$(BIN_DIR)/aic-cli-* $(BIN_DIR)/aic-skill-bin-* \
+		$(BIN_DIR)/aic-cli-* \
 		$(BIN_DIR)/darwin-arm64/*.dmg $(BIN_DIR)/windows-amd64/*.exe \
 		$(BIN_DIR)/linux-amd64/*.tar.gz $(BIN_DIR)/linux-amd64/*.deb $(BIN_DIR)/linux-amd64/*.rpm
 	@echo "→ GitHub release $(VERSION) created"
@@ -173,7 +169,7 @@ help:
 	@echo "  make mygo-darwin-arm64       macOS .app + DMG（本地 ad-hoc；CI 可签名公证）"
 	@echo "  make mygo-windows-amd64      Windows 纯 GUI 单 exe"
 	@echo "  make mygo-linux-amd64        Linux tar.gz / deb / rpm"
-	@echo "  make skill-bin-all           预装包设备程序 tar.gz"
+	@echo "  make skill-bin-all           预装包设备程序（Desktop 内嵌用）"
 	@echo "  make docker-build            build docker image ($(DOCKER_IMAGE):$(VERSION))"
 	@echo "  make release                 构建并创建 GitHub Release"
 	@echo "  make clean                   remove $(BIN_DIR)/"

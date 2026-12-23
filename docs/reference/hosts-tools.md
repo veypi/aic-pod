@@ -33,7 +33,7 @@ commands:
     protocol: mcp
 ```
 
-pod 不内置任何服务逻辑：browser/CUA/blender 都是 aic-skills 的普通设备包，包根 `manifest.json` 通过 `host` 声明命令及其内嵌 `streams`（如 `run: [bin/browser]`、`protocol: mcp`、`idle_timeout: 30m`）。browser/cua 启动定版预装且发行包附带预编译 `bin/<name>`；blender 与第三方包经 `commands install <id>` 安装，设备侧按包内手册准备运行程序。Desktop 分发运行依赖与预编译设备程序；独立 CLI 用 `aic-skill-bin-*.tar.gz` 并按技能说明安装上游软件。每条命令的 run 与 url 二选一；cwd 必须绝对路径，进程可设 no_sandbox:true。远程 MCP URL 只接受 `http/https`，不接受 `tcp://` 或其他 scheme。owner 也可用 `commands add/remove [--persist]` 在会话里增删（需 exec 规则放行 `commands`；不带 --persist 进程级生效）；删除配置即停用服务，不再保留 disabled 标记。当前远程 HTTP 使用设备网络规则、不继承 shell env、不跟随重定向；没有 OAuth/token 管理器。
+pod 不内置任何服务逻辑：browser/CUA/blender 都是 aic-skills 的普通设备包，包根 `manifest.json` 通过 `host` 声明命令及其内嵌 `streams`（如 `run: [bin/browser]`、`protocol: mcp`、`idle_timeout: 30m`）。browser/cua 启动定版预装，预编译 `bin/<name>` 只随 Desktop 发行包内嵌（纯 CLI 不带设备程序）；blender 与第三方包经 `commands install <id>` 安装，设备侧按包内手册准备运行程序。Desktop 分发运行依赖与预编译设备程序；纯 CLI 按技能说明安装上游软件。每条命令的 run 与 url 二选一；cwd 必须绝对路径，进程可设 no_sandbox:true。远程 MCP URL 只接受 `http/https`，不接受 `tcp://` 或其他 scheme。owner 也可用 `commands add/remove [--persist]` 在会话里增删（需 exec 规则放行 `commands`；不带 --persist 进程级生效）；删除配置即停用服务，不再保留 disabled 标记。当前远程 HTTP 使用设备网络规则、不继承 shell env、不跟随重定向；没有 OAuth/token 管理器。
 
 stdio 服务懒启动并复用一个 SDK session。进程由 vbox 负责；manager 只拥有配置与连接。一次取消不关闭服务；退出后的下一次显式调用可重新建连，失败写操作不自动重放。服务或启动权限配置更新时关闭旧连接。
 

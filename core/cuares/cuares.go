@@ -2,8 +2,7 @@
 //
 // 桌面版（mac/linux/windows，构建 tag aic_desktop）把资源 go:embed 进 exe，
 // 单二进制即可执行；运行时 Release 到包目录（cua-driver 是独立进程的二进制，
-// 必须落盘才能 exec）。CLI（无 aic_desktop tag）不内嵌资源，Release 返回 false，
-// 走可执行文件旁的 skill-bin/ 与系统安装。
+// 必须落盘才能 exec）。CLI（无 aic_desktop tag）不内嵌资源，Release 返回 false。
 package cuares
 
 import (
