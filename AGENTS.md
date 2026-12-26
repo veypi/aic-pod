@@ -11,8 +11,9 @@ blender) as tools an LLM can call.
 
 This repo owns: configuration and grant lifetimes, execution scheduling, command registration
 and command implementations, the exec/fs tool layer, transport contracts, desktop packaging and
-the CLI. It is the integration point for vsh (virtual shell and uniform `exec_policy` admission)
-and vbox (native-process FS/NET sandboxing); those libraries do not own each other's concerns.
+the CLI. It is the integration point for vsh (virtual shell and command scheduling) and vbox
+(native-process FS/NET sandboxing); Pod owns command admission, and those libraries do not own
+each other's concerns.
 It does **not** own: the platform side (accounts, approvals, prompts), or skills — skills are static
 cloud content, and device-side skills arrive as ordinary packages (root `manifest.json` + `src/`),
 registered as vsh root commands: browser/cua are preinstalled at startup from embedded content
@@ -81,10 +82,12 @@ make docker-build ; make docker-push ; make release ; make clean ; make help
 - **Sandbox fails closed**: with no usable backend the command is not run — never run bare.
 - **`nosandbox` is request-level and separately approved**: it always escalates to Critical(4) and
   an approval does not by itself waive the sandbox.
-- **Uniform command admission (current)**: every registered command — builtins, Pod
-  commands, MCP commands and vbox-backed native-program commands — passes through the same
-  `exec_policy` gate in vsh before its implementation runs. No SSH-only, native-only or
-  management-command bypass channel. Rejection means the implementation is not called.
+- **Uniform command admission (current)**: Pod owns admission, not vsh. Registered commands
+  (Pod, MCP and other registry commands) pass through `guardedRegistry`; native programs resolved
+  through the file-command path are admitted by `resolveFileCommand`. Both use the same exec rules,
+  with no SSH-only, native-only or management-command bypass. Rejection means the implementation is
+  not called and no native process starts. Shell-language builtins are not external capabilities and
+  do not take this gate.
 - **Policies belong to command implementations**: vbox-backed commands encapsulate FS/NET and
   call vbox; Pod `ssh` uses `ssh_policy`; Pod `curl` uses `net_policy`. Native-program commands
   are ordinary registered commands from vsh's perspective. `ssh_policy` never constrains
