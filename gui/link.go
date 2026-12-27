@@ -70,6 +70,8 @@ func reconcile(web *mygo.Session, seen bool, lastDerive time.Time) (bool, time.T
 		}
 		// 会话在本次运行中消失 = 登出：没有会话就没有设备身份。
 		logv.Info().Msg("web session signed out — stopping the device and clearing its credential")
+		clearLiveTabSession()
+		clearTabSession(originOf(cfg.Global.HomeURL()))
 		pod.StopHost()
 		if err := creds.Clear(); err != nil {
 			logv.Warn().Msgf("clear credential: %v", err)

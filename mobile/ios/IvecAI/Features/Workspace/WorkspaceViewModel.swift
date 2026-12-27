@@ -46,7 +46,7 @@ final class WorkspaceViewModel: ObservableObject {
         beginLoading()
     }
 
-    /// 重试 / 服务地址变更后重新加载工作区。
+    /// 重试 / 服务地址变更后重新加载当前工作区地址（WebViewContainer 取当前页地址）。
     func reload() {
         reloadToken += 1
         beginLoading()

@@ -55,12 +55,14 @@ func hostCapabilities() map[string]bool {
 	}
 }
 
-// desktopScript 把能力表与偏好快照注入 bridge.js：页面脚本执行前必须同步可得。
-func desktopScript(p preferences) string {
+// desktopScript 把能力表、偏好快照与标签会话恢复项注入 bridge.js：页面脚本执行前同步可得。
+func desktopScript(p preferences, boot *tabSessionBoot) string {
 	caps, _ := json.Marshal(hostCapabilities())
 	prefs, _ := json.Marshal(p)
+	tab, _ := json.Marshal(boot)
 	s := strings.Replace(bridgeJS, "__CAPABILITIES__", string(caps), 1)
-	return strings.Replace(s, "__PREFERENCES__", string(prefs), 1)
+	s = strings.Replace(s, "__PREFERENCES__", string(prefs), 1)
+	return strings.Replace(s, "__TAB_SESSION__", string(tab), 1)
 }
 
 // Host 是平台页可调用的 App 能力（window.aicHost v1 的 Go 侧，见 bridge.js）。
@@ -118,6 +120,8 @@ func (h *Host) Call(method string, params json.RawMessage) (any, error) {
 	case "page_error":
 		logv.Warn().Msgf("page error: %s", string(params))
 		return ok, nil
+	case "tab_session_save":
+		return savePageTabSession(params)
 	case "external_open":
 		raw, err := externalURL(params)
 		if err != nil {

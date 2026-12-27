@@ -1,6 +1,70 @@
 // 平台页的 App 能力桥（window.aicHost v1）与桌面管理面（window.aicDesktop），
 // 由 MyGo 在页面脚本之前注入；能力表与偏好快照由 Go 侧填入。
 (() => {
+  // 等价浏览器恢复旧标签：在页面 Profile 脚本读取 sessionStorage 之前还原本标签工作副本。
+  // 只在初次加载目标地址、且该 origin 尚无 sessionStorage 时写入一次；随后由标签自身接管。
+  const tabSession = __TAB_SESSION__
+  if (window.top === window && !window.__aicTabSessionRestored) {
+    window.__aicTabSessionRestored = true
+    try {
+      if (tabSession && tabSession.url && tabSession.session &&
+          location.pathname + location.search + location.hash === tabSession.url &&
+          !sessionStorage.getItem("aic.profile.session")) {
+        sessionStorage.setItem("aic.profile.session", tabSession.session)
+      }
+    } catch (_) {}
+  }
+  // 标签会话变化监听（只做一次）：history 路由、Profile 工作副本写入、页面离开时回报原生层。
+  if (window.top === window && !window.__aicTabSessionHooks) {
+    window.__aicTabSessionHooks = true
+    let tabTimer = null
+    const reportTab = () => {
+      tabTimer = null
+      try {
+        const payload = {
+          url: location.pathname + location.search + location.hash,
+          session: sessionStorage.getItem("aic.profile.session") || "",
+        }
+        mygo.call("Host.Call", "tab_session_save", payload).catch(err => console.warn("tab session save failed", err))
+      } catch (_) {}
+    }
+    const scheduleTabReport = () => {
+      try {
+        if (tabTimer !== null) clearTimeout(tabTimer)
+        tabTimer = setTimeout(reportTab, 150)
+      } catch (_) {}
+    }
+    try {
+      const pushState = history.pushState
+      const replaceState = history.replaceState
+      history.pushState = function () {
+        const r = pushState.apply(this, arguments)
+        scheduleTabReport()
+        return r
+      }
+      history.replaceState = function () {
+        const r = replaceState.apply(this, arguments)
+        scheduleTabReport()
+        return r
+      }
+      window.addEventListener("popstate", scheduleTabReport)
+      window.addEventListener("hashchange", scheduleTabReport)
+      window.addEventListener("pagehide", reportTab)
+      const setItem = Storage.prototype.setItem
+      const removeItem = Storage.prototype.removeItem
+      Storage.prototype.setItem = function (key, value) {
+        const r = setItem.apply(this, arguments)
+        if (this === window.sessionStorage && String(key) === "aic.profile.session") scheduleTabReport()
+        return r
+      }
+      Storage.prototype.removeItem = function (key) {
+        const r = removeItem.apply(this, arguments)
+        if (this === window.sessionStorage && String(key) === "aic.profile.session") scheduleTabReport()
+        return r
+      }
+      scheduleTabReport() // 首文档也落一次地址，覆盖不经 SPA history 的整页加载
+    } catch (_) {}
+  }
   if (window.aicHost) return
   const listeners = new Map()
   const dispatch = (event, payload) => {

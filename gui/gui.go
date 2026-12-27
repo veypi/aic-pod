@@ -66,7 +66,6 @@ func Run() error {
 	}
 	installCLI()
 	registerOpaque()
-	registerShell()
 	pages, err := newPageStorage()
 	if err != nil {
 		return err

@@ -50,7 +50,7 @@ final class AicHostBridge: NSObject, WKScriptMessageHandler {
 
     /// 注入页面的桥脚本（documentStart 执行）。
     /// 偏好快照写进脚本：页面启动即拿到当前值，不靠异步补写。
-    static func script(preferences: PreferenceSnapshot) -> String {
+    static func script(preferences: PreferenceSnapshot, tabSession: String = "null") -> String {
         let snapshot = preferences.jsonLiteral
         return """
     (function () {
@@ -70,6 +70,68 @@ final class AicHostBridge: NSObject, WKScriptMessageHandler {
             reject(new Error(String((error && error.message) || error)));
           }
         });
+      }
+
+      // 标签会话恢复必须在 profile.js 读取 sessionStorage 之前同步完成。
+      var savedTabSession = \(tabSession);
+      if (window.top === window && !window.__aicTabSessionRestored) {
+        window.__aicTabSessionRestored = true;
+        try {
+          if (savedTabSession && savedTabSession.url && savedTabSession.session &&
+              location.pathname + location.search + location.hash === savedTabSession.url &&
+              !sessionStorage.getItem('aic.profile.session')) {
+            sessionStorage.setItem('aic.profile.session', savedTabSession.session);
+          }
+        } catch (_) {}
+      }
+      if (window.top === window && !window.__aicTabSessionHooks) {
+        window.__aicTabSessionHooks = true;
+        var tabTimer = null;
+        var reportTab = function () {
+          tabTimer = null;
+          try {
+            post('tab_session_save', {
+              url: location.pathname + location.search + location.hash,
+              session: sessionStorage.getItem('aic.profile.session') || ''
+            }).catch(function (error) { console.warn('tab session save failed', error); });
+          } catch (_) {}
+        };
+        var scheduleTabReport = function () {
+          try {
+            if (tabTimer !== null) clearTimeout(tabTimer);
+            tabTimer = setTimeout(reportTab, 150);
+          } catch (_) {}
+        };
+        try {
+          var pushState = history.pushState;
+          var replaceState = history.replaceState;
+          history.pushState = function () {
+            var r = pushState.apply(this, arguments);
+            scheduleTabReport();
+            return r;
+          };
+          history.replaceState = function () {
+            var r = replaceState.apply(this, arguments);
+            scheduleTabReport();
+            return r;
+          };
+          window.addEventListener('popstate', scheduleTabReport);
+          window.addEventListener('hashchange', scheduleTabReport);
+          window.addEventListener('pagehide', reportTab);
+          var setItem = Storage.prototype.setItem;
+          var removeItem = Storage.prototype.removeItem;
+          Storage.prototype.setItem = function (key, value) {
+            var r = setItem.apply(this, arguments);
+            if (this === window.sessionStorage && String(key) === 'aic.profile.session') scheduleTabReport();
+            return r;
+          };
+          Storage.prototype.removeItem = function (key) {
+            var r = removeItem.apply(this, arguments);
+            if (this === window.sessionStorage && String(key) === 'aic.profile.session') scheduleTabReport();
+            return r;
+          };
+          scheduleTabReport();
+        } catch (_) {}
       }
 
       window.__aicHostResolve = function (id, result) {
