@@ -26,11 +26,13 @@ final class AppCoordinator: ObservableObject {
     let preferences: PreferenceHub
     private let pageStorage = PageStorage()
     private let watch: WatchConnectivityService
+    private let mobileHost: MobileHostLifecycleController
 
     init(config: ServerConfig) {
         let auth = AuthManager(server: config.server)
         self.auth = auth
         self.config = config
+        self.mobileHost = MobileHostLifecycleController(auth: auth)
         let hub = PreferenceHub(store: config.preferences)
         self.preferences = hub
         watch = WatchConnectivityService(auth: auth)
@@ -52,12 +54,14 @@ final class AppCoordinator: ObservableObject {
             self.bridge.applyPreferences(self.preferences.snapshot,
                                         change: (kind: kind, value: value))
         }
+        mobileHost.startObserving()
         auth.restore()
         watch.start()
     }
 
     /// 平台地址变化：换服务器即换登录档案。
     func switchServer(_ url: URL) {
+        mobileHost.stop()
         bridge.trustedServer = url
         auth.switchServer(url)
         requiresNativeLogin = false
@@ -71,6 +75,7 @@ final class AppCoordinator: ObservableObject {
 
     /// 工作区加载失败时的退出登录：服务器不可达，不等服务端吊销，直接清本机登录态回登录页。
     func signOutLocally() async {
+        mobileHost.stop()
         await auth.signOutLocally()
         requiresNativeLogin = true
         pageError = nil

@@ -26,6 +26,7 @@
 | [reference/hosts-tools.md](reference/hosts-tools.md) | 设备执行、文件与工具服务的调用契约（协议、日志、MCP） | 改 exec/fs/协议面或接入调用方前必读 |
 | [reference/host-sandbox.md](reference/host-sandbox.md) | host 执行权限与原生沙箱：规则域、grant、fail-closed 边界 | 改权限/沙箱前必读 |
 | [reference/host-vtools.md](reference/host-vtools.md) | host-vtools：通用工具服务注册机制（统一 commands、流通道） | 新增设备侧服务或改注册层前 |
+| [reference/mobile-host.md](reference/mobile-host.md) | 移动端 JS Host 执行端与原生桥契约（iOS/鸿蒙隐藏 WebView + QuickJS 沙箱） | 改移动端执行端、`exec_lang` 或原生桥前必读 |
 
 ## guides
 

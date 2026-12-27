@@ -160,6 +160,7 @@
     "common.minimise": "最小化",
 
     "error.40001": "登录信息有误，请检查后重试",
+    "error.apple_sign_in_failed": "Apple 登录未完成，请重试或改用其他登录方式",
     "error.40002": "请完整填写登录信息",
     "error.40010": "该登录方式未开放",
     "error.40100": "请先登录",
@@ -346,6 +347,7 @@
     "common.minimise": "Minimise",
 
     "error.40001": "Check your sign-in details and try again",
+    "error.apple_sign_in_failed": "Sign in with Apple did not complete. Please try again or use another sign-in method.",
     "error.40002": "Complete all required fields",
     "error.40010": "This sign-in method is disabled",
     "error.40100": "Please sign in first",

@@ -1,0 +1,83 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  parseDeviceCredential, natsVerify, decodeEnvelopeBytes, connectClientName, parseConnectProtocolVersion,
+} from "../src/protocol.js";
+import { deriveKTool } from "../src/crypto.js";
+
+const KTOOL = "lmxaIVI5gvaf-gE8JIxAoisq_vjdKcMd8LZ8at6ImKo";
+const HOST_ID = "0123456789abcdef0123456789abcdef0001";
+const UID = "0123456789abcdef0123456789abcdef";
+const R1 = JSON.parse('{"host_id":"0123456789abcdef0123456789abcdef0001","subject":"u.0123456789abcdef0123456789abcdef.h.host_0123456789abcdef0123456789abcdef0001.tools.req","caller":"0123456789abcdef0123456789abcdef","origin":"sess_1","authorization_until_ms":1767201800000,"nonce":"n_abc123","deadline_ms":1767200300000,"request":{"protocol":"hosts_nats/3","request_id":"r_1","action":"exec","exec":{"script":"return await phone.battery();","stdin":"abc","wait_ms":30000},"timeout_ms":35000},"signature":"lQILLq67i_ohYCjZTfmmVjnYEFvirFpO2KrknvX8qzg"}');
+const R2 = JSON.parse('{"host_id":"0123456789abcdef0123456789abcdef0001","subject":"u.0123456789abcdef0123456789abcdef.h.host_0123456789abcdef0123456789abcdef0001.tools.req","caller":"0123456789abcdef0123456789abcdef","origin":"sess_2","scope":"fs","authorization_until_ms":1767201800000,"nonce":"n_abc123","deadline_ms":1767200300000,"request":{"protocol":"hosts_nats/3","request_id":"r_2","action":"fs","fs":{"method":"text","action":"read","args":{"path":"/notes/a.txt","offset":10,"limit":50}},"timeout_ms":15000},"signature":"By_DA8EHrBXMnmJwtuqGjLaIsVOFm3LGHGCkcr_3f8Y"}');
+
+test("CONNECT protocol name format matches Go ConnectClientName contract", () => {
+  const name = connectClientName(HOST_ID);
+  assert.equal(name, `aic/1/${HOST_ID}`);
+  assert.equal(parseConnectProtocolVersion(name), "1");
+  assert.equal(parseConnectProtocolVersion("aic/2/custom-instance/sub"), "2");
+  for (const bad of ["", "aic/1", "aic//x", "aic/1/", "host-aic-1", "aic/1/my device", " aic/1/x"]) {
+    assert.throws(() => parseConnectProtocolVersion(bad));
+  }
+});
+
+test("DeriveKTool matches Go HKDF-SHA256 vector", async () => {
+  assert.equal(await deriveKTool("dGVzdC1zZWNyZXQtMDEyMzQ1Njc4OWFiY2RlZg", "host_vec01"), "VMTmXHIBYWUnxQenEBwsqJKgDG_zZdAQXMRyksiwIIg");
+  assert.equal(await deriveKTool("0123456789abcdef0123456789abcdef0123456789abcdef", HOST_ID), KTOOL);
+});
+
+test("NatsVerify accepts exact Go-signed envelopes and rejects tampering", async () => {
+  const now = 1767200000000;
+  const e1 = decodeEnvelopeBytes(JSON.stringify(R1));
+  const e2 = decodeEnvelopeBytes(JSON.stringify(R2));
+  await natsVerify(KTOOL, HOST_ID, R1.subject, e1, now);
+  await natsVerify(KTOOL, HOST_ID, R2.subject, e2, now);
+
+  const tampered = structuredClone(e1);
+  tampered.request.exec.script = "return 1";
+  await assert.rejects(natsVerify(KTOOL, HOST_ID, R1.subject, tampered, now), /signature/i);
+
+  const badCaller = structuredClone(e1);
+  badCaller.caller = UID.slice(0, -1) + "0";
+  badCaller.subject = `u.${badCaller.caller}.h.host_${HOST_ID}.tools.req`;
+  await assert.rejects(natsVerify(KTOOL, HOST_ID, badCaller.subject, badCaller, now), /unauthorized|signature/i);
+
+  await assert.rejects(natsVerify(KTOOL, HOST_ID, R1.subject, e1, now + 20 * 60 * 1000), /validity window/i);
+});
+
+test("NatsVerify matches Go HTML-escaped canonical JSON (script with < > & U+2028)", async () => {
+  const obj = {
+    host_id: HOST_ID,
+    subject: `u.${UID}.h.host_${HOST_ID}.tools.req`,
+    caller: UID, origin: "sess_live_1", authorization_until_ms: 1767201800000, nonce: "n_escape", deadline_ms: 1767200015000,
+    request: { protocol: "hosts_nats/3", request_id: "r_escape", action: "exec", exec: { script: 'if (a < b && a > 0) return "\u2028ok\u2029";', wait_ms: 15000 }, timeout_ms: 15000 },
+    signature: "glb7bQRXQPMVqFDfqAeA02RJagym7595UF0pdF1kuX0",
+  };
+  const env = decodeEnvelopeBytes(JSON.stringify(obj));
+  await natsVerify("test-escape-k-tool", HOST_ID, env.subject, env, 1767200000000);
+});
+
+test("decodeEnvelopeBytes rejects unknown fields and null/non-object args", () => {
+  const withExtra = { ...R1, extra: 1 };
+  assert.throws(() => decodeEnvelopeBytes(JSON.stringify(withExtra)), /unknown field/i);
+  const badArgs = structuredClone(R2);
+  badArgs.request.fs.args = null;
+  assert.throws(() => decodeEnvelopeBytes(JSON.stringify(badArgs)), /object/i);
+});
+
+test("parseDeviceCredential matches ParseDeviceCredential semantics", () => {
+  const b64 = (obj) => Buffer.from(JSON.stringify(obj)).toString("base64url");
+  const jwt = `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ uid: UID, sub: UID, ver: 3, type: "static" })}.sig`;
+  const composite = `${HOST_ID}.${jwt}.secret42`;
+  const parsed = parseDeviceCredential(composite);
+  assert.equal(parsed.hostID, HOST_ID);
+  assert.equal(parsed.uid, UID);
+  assert.equal(parsed.credVer, 3);
+  assert.equal(parsed.secret, "secret42");
+  assert.equal(parsed.credential, `${jwt}.secret42`);
+  assert.equal(parsed.authToken, jwt);
+
+  assert.throws(() => parseDeviceCredential(`${HOST_ID}.${jwt}`));
+  assert.throws(() => parseDeviceCredential(`1123456789abcdef0123456789abcdef0001.${jwt}.s2`));
+  assert.throws(() => parseDeviceCredential(`${HOST_ID}.${b64({ uid: UID, ver: 1, type: "access" })}.sig`));
+});

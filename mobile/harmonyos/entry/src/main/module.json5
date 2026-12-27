@@ -43,6 +43,23 @@
     "requestPermissions": [
       {
         "name": "ohos.permission.INTERNET"
+      },
+      // 移动端本地 JS Host 的日历查询/写入能力（运行时仍走 abilityAccessCtrl 请求授权）。
+      {
+        "name": "ohos.permission.READ_CALENDAR",
+        "reason": "$string:permission_reason_read_calendar",
+        "usedScene": {
+          "abilities": ["EntryAbility"],
+          "when": "inuse"
+        }
+      },
+      {
+        "name": "ohos.permission.WRITE_CALENDAR",
+        "reason": "$string:permission_reason_write_calendar",
+        "usedScene": {
+          "abilities": ["EntryAbility"],
+          "when": "inuse"
+        }
       }
     ]
   }

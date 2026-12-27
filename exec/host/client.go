@@ -198,7 +198,7 @@ func (c *Client) connect() error {
 
 	natsURL := ResolveNATSURL(c.options().Host)
 	opts := []nats.Option{
-		nats.Name("aic-host-" + c.hostID),
+		nats.Name(protocol.ConnectClientName(c.hostID)),
 		// 静态凭证发送前三段 JWT；protocol secret（第 4 段）留在本地，不进入 CONNECT。
 		nats.TokenHandler(c.natsTokenHandler),
 		nats.ReconnectWait(2 * time.Second),
@@ -379,7 +379,7 @@ func (c *Client) buildCaps() *protocol.Caps {
 	return &protocol.Caps{
 		HostID:        c.hostID,
 		CredentialVer: c.credVer,
-		AgentVersion:  c.options().Version,
+		ClientVersion: c.options().Version,
 		DeviceType:    c.options().DeviceType,
 		Hostname:      hostname,
 		DeviceInfo:    deviceInfo(),

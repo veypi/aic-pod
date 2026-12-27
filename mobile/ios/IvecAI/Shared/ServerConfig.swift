@@ -88,6 +88,14 @@ final class ServerConfig: ObservableObject {
     /// 取不到才用错误自带的描述；两者都空时给通用文案（空文案渲染出来是空白，
     /// 用户只会看到"点了没反应"）。
     func errorText(_ error: Error) -> String {
+        if let apple = error as? AppleSignInError {
+            switch apple {
+            case .cancelled:
+                return ""
+            case .authorizationFailed:
+                return L10nStore.text("error.apple_sign_in_failed", language: resolvedLanguage)
+            }
+        }
         if let auth = error as? AuthError, let code = auth.businessCode,
            let text = L10nStore.table[resolvedLanguage]?["error.\(code)"], !text.isEmpty {
             return text

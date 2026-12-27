@@ -2,17 +2,34 @@ package protocol
 
 // Caps 是 host 能力声明（§6.3 caps v2），随 host 每次连接/重连发布，
 // 服务端以最近一次为准；host 离线即不可用，不依据过期 caps 转发。
+// 脚本解释器方言（caps.exec_lang）：缺省/空 = vsh（存量 Pod/Desktop 零迁移）。
+const (
+	ExecLangVSH = "vsh"
+	ExecLangJS  = "js"
+)
+
 type Caps struct {
-	ToolProtocols []string    `json:"tool_protocols,omitempty"`
-	HostID        string      `json:"host_id"`
-	CredentialVer uint64      `json:"credential_ver"`
-	AgentVersion  string      `json:"agent_version"`
+	ToolProtocols []string `json:"tool_protocols,omitempty"`
+	HostID        string   `json:"host_id"`
+	CredentialVer uint64   `json:"credential_ver"`
+	// ClientVersion 是客户端自报软件版本（纯展示元数据，平台不解析、不校验格式、不据此门禁）。
+	ClientVersion string      `json:"client_version"`
 	DeviceType    string      `json:"device_type,omitempty"`
 	Hostname      string      `json:"hostname,omitempty"`
 	DeviceInfo    *DeviceInfo `json:"device_info,omitempty"`
-	FS            FSCaps      `json:"fs"`
+	// ExecLang 声明 exec.script 的解释器方言（"vsh" / "js"），仅作调用方脚本格式提示与预检分支。
+	ExecLang string `json:"exec_lang,omitempty"`
+	FS       FSCaps `json:"fs"`
 	// Mgmt 分别声明已启动的 RTC / proxy 及开放命令；不包含凭据。
 	Mgmt *MgmtCaps `json:"mgmt,omitempty"`
+}
+
+// EffectiveExecLang 返回规范化方言：只有显式 "js" 才走 JS 分支，其余一律 vsh。
+func (c Caps) EffectiveExecLang() string {
+	if c.ExecLang == ExecLangJS {
+		return ExecLangJS
+	}
+	return ExecLangVSH
 }
 
 // TransportCaps declares one running command transport without credentials.

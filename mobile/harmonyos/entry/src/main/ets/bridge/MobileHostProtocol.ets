@@ -1,0 +1,173 @@
+/**
+ * 移动端 JS Host 桥 envelope / 回包 / 凭证辅助纯函数。
+ * 只使用标准 JS 语义与显式类型，不依赖 HarmonyOS runtime，方便 node 直接测试。
+ */
+
+export class MobileHostError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'MobileHostError';
+    this.code = code;
+  }
+}
+
+export interface MobileHostInbound {
+  kind: string; // 'invoke' | 'status' | 'stop'
+  id: string;
+  method: string;
+  params: Record<string, Object>;
+  status: Object | null;
+}
+
+export interface CompositeCredential {
+  hostId: string;
+  credential: string;
+  authToken: string;
+  uid: string;
+}
+
+function isPlainObject(value: Object | undefined | null): boolean {
+  return value !== undefined && value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** 解析 JS 发来的 JSON 字符串 envelope；params 兼容 JSON 对象或 JSON 字符串。 */
+export function parseMobileHostMessage(raw: string): MobileHostInbound {
+  if (typeof raw !== 'string' || raw.length === 0) {
+    throw new MobileHostError('invalid_argument', 'Bridge message must be a non-empty JSON string');
+  }
+  let root: Record<string, Object>;
+  try {
+    const parsed = JSON.parse(raw) as Object;
+    if (!isPlainObject(parsed)) {
+      throw new Error('envelope is not an object');
+    }
+    root = parsed as Record<string, Object>;
+  } catch (_) {
+    throw new MobileHostError('invalid_argument', 'Bridge message is not valid JSON');
+  }
+
+  const type = typeof root['type'] === 'string' ? String(root['type']) : '';
+  if (type === 'invoke') {
+    const id = root['id'] !== undefined && root['id'] !== null ? String(root['id']) : '';
+    const method = root['method'] !== undefined && root['method'] !== null ? String(root['method']) : '';
+    if (id.length === 0 || method.length === 0) {
+      throw new MobileHostError('invalid_argument', 'invoke requires non-empty id and method');
+    }
+    let params: Record<string, Object> = {};
+    const rawParams = root['params'];
+    if (rawParams !== undefined && rawParams !== null) {
+      if (typeof rawParams === 'string') {
+        try {
+          const decoded = JSON.parse(rawParams) as Object;
+          if (isPlainObject(decoded)) {
+            params = decoded as Record<string, Object>;
+          }
+        } catch (_) {
+          throw new MobileHostError('invalid_argument', 'invoke params string is not valid JSON');
+        }
+      } else if (isPlainObject(rawParams)) {
+        params = rawParams as Record<string, Object>;
+      }
+    }
+    return { kind: 'invoke', id: id, method: method, params: params, status: null };
+  }
+  if (type === 'status') {
+    const emptyStatus: Record<string, Object> = {};
+    const emptyParams: Record<string, Object> = {};
+    const status = isPlainObject(root['status']) ? root['status'] as Object : emptyStatus;
+    return { kind: 'status', id: '', method: '', params: emptyParams, status: status };
+  }
+  if (type === 'stop') {
+    const emptyParams: Record<string, Object> = {};
+    return { kind: 'stop', id: '', method: '', params: emptyParams, status: null };
+  }
+  throw new MobileHostError('invalid_argument', `Unsupported bridge message type: ${type}`);
+}
+
+function escapeJsLineSeparators(json: string): string {
+  return json.replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+}
+
+export function buildReplyEnvelope(id: string, result: Object | null): Record<string, Object> {
+  const emptyResult: Record<string, Object> = {};
+  return {
+    'type': 'reply',
+    'id': id,
+    'ok': true,
+    'result': result === null ? emptyResult : result
+  };
+}
+
+export function buildErrorEnvelope(id: string, code: string, message: string): Record<string, Object> {
+  const safeCode = code.length > 0 ? code : 'internal';
+  const detail: Record<string, Object> = {
+    'code': safeCode,
+    'message': message.length > 0 ? message : 'Native bridge call failed'
+  };
+  return {
+    'type': 'reply',
+    'id': id,
+    'ok': false,
+    'error': detail
+  };
+}
+
+/** 回包脚本：window.__aicMobileHostReceive(<json 对象字面量>)。 */
+export function buildReceiveScript(envelope: Record<string, Object>): string {
+  const json = escapeJsLineSeparators(JSON.stringify(envelope));
+  return `window.__aicMobileHostReceive(${json})`;
+}
+
+/** start 接收 JSON 字符串字面量：window.aicMobileHost.start(<JSON.stringify(configJSON)>)。 */
+export function buildStartScript(configJSON: string): string {
+  const literal = escapeJsLineSeparators(JSON.stringify(configJSON));
+  return `window.aicMobileHost && window.aicMobileHost.start(${literal})`;
+}
+
+export function buildTickScript(): string {
+  return 'window.aicMobileHost && window.aicMobileHost.tick()';
+}
+
+export function buildStopScript(): string {
+  return 'window.aicMobileHost && window.aicMobileHost.stop()';
+}
+
+/** 解析 `<36位host_id>.<4段credential>` composite，返回前 3 段 JWT authToken。 */
+export function parseCompositeCredential(composite: string): CompositeCredential | null {
+  if (typeof composite !== 'string') {
+    return null;
+  }
+  const trimmed = composite.trim();
+  const dot = trimmed.indexOf('.');
+  if (dot !== 36) {
+    return null;
+  }
+  const hostId = trimmed.substring(0, dot);
+  if (!/^[0-9a-f]{32}[0-9]{4}$/.test(hostId) || hostId.substring(32) === '0000') {
+    return null;
+  }
+  const credential = trimmed.substring(dot + 1);
+  const parts = credential.split('.');
+  if (parts.length !== 4) {
+    return null;
+  }
+  for (const part of parts) {
+    if (part.length === 0 || !/^[A-Za-z0-9_-]+$/.test(part)) {
+      return null;
+    }
+  }
+  return {
+    hostId: hostId,
+    credential: credential,
+    authToken: parts.slice(0, 3).join('.'),
+    uid: hostId.substring(0, 32)
+  };
+}
+
+/** App 版本规范成 vX.Y.Z（平台对 harmonyos 只放行 va.b.c 格式）。 */
+export function normalizeAgentVersion(versionName: string): string {
+  const cleaned = (versionName || '').trim().replace(/^v+/, '');
+  return /^[0-9]+\.[0-9]+\.[0-9]+$/.test(cleaned) ? `v${cleaned}` : 'v0.1.0';
+}

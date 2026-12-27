@@ -1,6 +1,7 @@
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { HostEventBus } from '../bridge/AicHostBridge';
+import { MobileHostController, MobileHostForegroundBus } from '../bridge/MobileHostController';
 import { LoginView } from '../features/LoginView';
 import { OAuthView } from '../features/OAuthView';
 import { SettingsView } from '../features/SettingsView';
@@ -31,6 +32,7 @@ struct Index {
   private context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
   private l10n: L10n = new L10n();
   private auth: AuthManager = new AuthManager(this.context, DEFAULT_SERVER);
+  private mobileHost: MobileHostController = new MobileHostController(this.context, this.auth);
   private settings: ShellSettings = {
     server: DEFAULT_SERVER,
     servers: [DEFAULT_SERVER],
@@ -70,12 +72,17 @@ struct Index {
         this.oauthURL = '';
       }
       HostEventBus.emit('auth.changed', JSON.stringify(state));
+      this.syncMobileHost();
+    };
+    MobileHostForegroundBus.listener = (foreground: boolean): void => {
+      this.mobileHost.setForeground(foreground);
     };
     this.initAvoidArea();
     this.bootstrap();
   }
 
   onPageShow(): void {
+    this.mobileHost.setForeground(true);
     if (!this.ready) {
       return;
     }
@@ -86,7 +93,15 @@ struct Index {
         this.startupError = '';
         this.requiresLogin = true;
       }
+    }).finally((): void => {
+      this.syncMobileHost();
     });
+  }
+
+  private syncMobileHost(): void {
+    const user = this.auth.state.user;
+    this.mobileHost.syncAuthState(this.ready, this.auth.state.signedIn, this.auth.server,
+      user === null ? '' : user.id);
   }
 
   aboutToDisappear(): void {
@@ -159,6 +174,7 @@ struct Index {
       }
       this.ready = true;
     }
+    this.syncMobileHost();
   }
 
   private async agree(): Promise<void> {
@@ -210,6 +226,7 @@ struct Index {
     this.showSettings = false;
     this.pageError = '';
     HostEventBus.emit('server.changed', JSON.stringify({ 'server': this.server }));
+    this.syncMobileHost();
   }
 
   private preferences(): ShellPreferences {
@@ -477,6 +494,28 @@ struct Index {
       .width('100%')
       .height('100%')
       .padding({ top: this.avoidTop, bottom: this.avoidBottom })
+
+      // 独立隐藏 ArkWeb：跑移动端 JS Host（mobile_host.html），与工作区 WebView 完全分开。
+      // 不用 visibility(None)（会导致 ArkWeb 不初始化 surface）；1x1 负坐标 + 透明 + 不响应触摸保证存活且不可见不挡事件。
+      Web({ src: $rawfile('mobile_host.html'), controller: this.mobileHost.controller })
+        .javaScriptAccess(true)
+        .domStorageAccess(false)
+        .fileAccess(false)
+        .javaScriptProxy({
+          object: this.mobileHost.proxyObject,
+          name: 'aicMobileHostBridge',
+          methodList: ['post'],
+          asyncMethodList: [],
+          controller: this.mobileHost.controller
+        })
+        .onPageEnd((): void => {
+          this.mobileHost.onPageEnd();
+        })
+        .width(1)
+        .height(1)
+        .position({ x: -20, y: -20 })
+        .opacity(0)
+        .hitTestBehavior(HitTestMode.None)
 
     }
     .width('100%')

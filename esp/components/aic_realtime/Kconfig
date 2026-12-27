@@ -1,0 +1,15 @@
+menu "AIC Realtime voice client"
+
+    config AIC_REALTIME_MAX_RX_JSON
+        int "Max reassembled Realtime WS text message bytes"
+        default 262144
+
+    config AIC_REALTIME_TASK_STACK
+        int "Realtime manager task stack (bytes)"
+        default 16384
+
+    config AIC_REALTIME_CB_STACK
+        int "Realtime event callback task stack (bytes)"
+        default 6144
+
+endmenu

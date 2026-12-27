@@ -550,7 +550,7 @@ page 是**设备级本地空间**，不按服务器或 uid 隔离，切服/切�
 | 桥注入 | preload `contextBridge` | `WKUserScript` + Promise 回执 | `postMessage` / JavascriptInterface |
 | 登录 | 原生登录页 + 默认 session Cookie | 原生登录页 + WebView Cookie | 同 iOS |
 | token 保管 | 主进程安全存储 | Keychain | Keystore |
-| Pod | 本地 Go backend | 不作为常驻后台设备 | 按平台能力另行评估 |
+| Pod | 本地 Go backend | 内嵌同生命周期 JS Host 执行端（`exec_lang=js`，无常驻后台守护，契约见 `../reference/mobile-host.md`） | 按平台能力另行评估 |
 | 文件 | Electron dialog / 原生路径 | UIDocumentPicker | Storage Access Framework |
 | page 存储 | `~/.aic/page_storage/` | App 沙盒 `Application Support/page_storage/` | 未启用时 OPFS |
 | 分享 | 系统分享或剪贴板 | UIActivityViewController | Intent |
@@ -641,7 +641,7 @@ aic-pod/client-bridge/l10n.json
 - aic 定时任务、长任务和提醒必须以服务端调度为可靠兜底。
 - Desktop Pod 常驻时可以执行设备任务，但 App 退出、系统休眠和断网都要被视为正常情况。
 - iOS App 被杀或进入后台后，不承诺 NATS 长连接、定时器或本地任务继续运行。
-- 移动端正持续接入的首先是 App 能力桥，不为了实现统一登录而虚构一个可靠的常驻移动 Pod。
+- 移动端的设备能力对 AI 暴露为内嵌 JS Host 执行端（iOS/鸿蒙 `exec_lang=js`，在线窗口内可经 `_host` 调 `exec`/`fs`），对网页 UI 暴露为 App 能力桥 `window.aicHost`；二者共用原生能力但互不替代，不伪造一个可靠的常驻后台移动 Pod。
 
 ## 十、安全边界
 

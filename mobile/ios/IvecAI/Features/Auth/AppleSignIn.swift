@@ -18,14 +18,25 @@ struct AppleSignInCredential {
 @MainActor
 final class AppleSignInClient: NSObject {
     private var continuation: CheckedContinuation<AppleSignInCredential, Error>?
+    /// 必须强引用持有控制器直到回调结束：delegate 是弱引用，仅局部变量会在弹窗期间被 ARC 回收，
+    /// 提前析构会让授权流程以 ASAuthorizationErrorUnknown(1000) 中断。
+    private var activeController: ASAuthorizationController?
 
     func signIn(nonce: String) async throws -> AppleSignInCredential {
+        // 重入保护：先让旧请求按取消结束，避免两个 continuation 串台。
+        if activeController != nil || continuation != nil {
+            let oldController = activeController
+            activeController = nil
+            finish(.failure(AppleSignInError.cancelled))
+            oldController?.cancel()
+        }
         let request = ASAuthorizationAppleIDProvider().createRequest()
         request.requestedScopes = [.fullName, .email]
         request.nonce = nonce
         let controller = ASAuthorizationController(authorizationRequests: [request])
         controller.delegate = self
         controller.presentationContextProvider = self
+        activeController = controller
         return try await withCheckedThrowingContinuation { continuation in
             self.continuation = continuation
             controller.performRequests()
@@ -35,6 +46,7 @@ final class AppleSignInClient: NSObject {
     private func finish(_ result: Result<AppleSignInCredential, Error>) {
         let continuation = continuation
         self.continuation = nil
+        activeController = nil
         continuation?.resume(with: result)
     }
 }
@@ -53,6 +65,7 @@ extension AppleSignInClient: ASAuthorizationControllerPresentationContextProvidi
 extension AppleSignInClient: ASAuthorizationControllerDelegate {
     func authorizationController(controller: ASAuthorizationController,
                                  didCompleteWithAuthorization authorization: ASAuthorization) {
+        guard controller === activeController else { return }
         do {
             guard let credential = authorization.credential as? ASAuthorizationAppleIDCredential,
                   let tokenData = credential.identityToken,
@@ -77,6 +90,14 @@ extension AppleSignInClient: ASAuthorizationControllerDelegate {
     }
 
     func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
-        finish(.failure(error))
+        guard controller === activeController else { return }
+        let classified = AppleSignInErrorClassifier.classify(error)
+        if case .authorizationFailed(let domain, let code) = classified {
+            let chain = AppleSignInErrorClassifier.underlyingChain(of: error as NSError)
+                .map { "\($0.domain):\($0.code)" }
+                .joined(separator: ",")
+            AicLog.debug("Apple sign-in failed domain=\(domain) code=\(code) underlying=[\(chain)]")
+        }
+        finish(.failure(classified))
     }
 }

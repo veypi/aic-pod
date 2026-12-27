@@ -5,6 +5,12 @@
 构建产物版本统一从 `git describe` 注入，桌面使用 `mygo build -version`。
 更早版本见 GitHub Releases。
 
+## 未发布
+
+- **接入协议版本改 CONNECT `name` 声明 + `agent_version` 改名 `client_version`**：新增 `core/protocol/connect.go`（`ConnectProtocolVersion = "1"`、`ConnectClientName(instance)` → `"aic/1/<instance>"`、`ParseConnectProtocolVersion`）；Go Pod `exec/host` 连接改用它作 `nats.Name`、caps 改发 `client_version`；移动端共享 JS Host 运行时 `wsconnect` 的 `name` 与 caps `client_version` 同步改；ESP32 固件 `aic_client` 的 CONNECT `name` 改用 `aic_nats_format_connect_name`（`aic/1/<host_id>`）并改名 `client_version` 字段与配置项（旧 `agent_version` caps 键不再发送，平台已不读旧键）。平台端只在 CONNECT 鉴权阶段校验协议版本，`client_version` 原样存库展示。**破坏性：未带 `aic/1/...` CONNECT `name` 的旧客户端会被新平台拒连，Pod / 移动端 / ESP 固件需与平台同批升级并重装。**
+- **修复 iOS 取消 Apple 登录误报红字与控制器提前释放**：`AppleSignInClient` 用 `activeController` 强引用持有 `ASAuthorizationController` 至回调结束（修复局部变量在弹窗期间被 ARC 提前释放导致流程以 `ASAuthorizationErrorUnknown 1000` 异常中断），重入先结束旧请求并忽略非当前控制器的迟到回调。新增纯逻辑 `AppleSignInErrorClassifier` 区分取消与失败（官方 1001 及底层错误链中的 1001 判为取消；裸 1000 不静默吞，仅打 `AicLog` 域码/底层码诊断并展示本地化友好文案 `error.apple_sign_in_failed`），`LoginView` 取消时保持 `errorMessage` 为空。回归脚本 `scripts/test-apple-signin.sh`。**生效需重新构建安装 iOS App。**
+- **iOS / HarmonyOS 内嵌 JS Host 执行端（与 App 同进程同生命周期，`exec_lang="js"`）**：壳在登录 ready 后由原生 `POST /api/nc/ensure`（显式 Bearer + `Origin`）派生设备凭证并存 Keychain / Asset Store（access token 不进 WebView），托管独立隐藏 WebView 运行共用的 `mobile/host-runtime` 单文件本地包（NATS `wsconnect` 走 `/api/nc`、WebCrypto HKDF/HMAC K_tool 验签与签名、caps v2 + 原生驱动的 15s presence tick、nonce 防重放）。`exec` 在内嵌 QuickJS WASM 沙箱中执行 async JS 脚本（内存/栈/超时中断与 cancel 取消，沙箱内无 DOM/fetch），暴露 `phone.info/battery` 与 EventKit / Calendar Kit 日程增删改查及 `commands()` 发现；`fs` 在受管沙盒文件根（防 `..`/symlink 逃逸、原子写）上实现 `Method="text"` 五动作，供 AI `fs` 工具直达。`caps` 新增可选 `exec_lang` 字段；原生桥方法共 15 项（设备/电池/对时 3、日程 5、文件 7）在两端 Swift/ArkTS 对齐实现，由原生 15s tick 防隐藏定时器节流；登出/切服/换号完整停止。契约见 `docs/reference/mobile-host.md`。**生效需重新安装 iOS / 鸿蒙 App（iOS / 鸿蒙需配套支持 `exec_lang` 的平台版本）。**
+
 ## v0.13.4（2026-12-27）
 
 - **CUA 预装包升级原生采集、双向控制流与原生直投（依赖 `aic-skills v0.4.16`）**：`make skill-bin-<darwin-arch>` 在构建 `cua`/`cua_cast` 后用 `xcrun clang` 编译 `cua/native/cua_sck.m`（ScreenCaptureKit 采集 + VideoToolbox H.264/HEVC 硬编、按需关键帧与空闲保活）并显式开启 `CGO_ENABLED=1` 构建 `cua_cast`，同时加入 `core/cuares` 的 cua 包释放白名单；xcrun 或原生二进制不可用时回退 FFmpeg / MCP。`cua_cast` 新增 `control` 流支持多显示器与 Agent 虚拟屏切换、流内画质切换（省流 30fps / 均衡 60fps / 高清 60fps HEVC）及 macOS 进程内 CGEvent 原生直投（非原生回退 MCP 并按驱动 schema 过滤参数）。另修复 Windows 构建残留 `rsrc_*.syso` 覆盖 MyGo 图标与版本资源的问题（`cli-windows-amd64` 构建后自动清理，`mygo-windows-amd64` 构建前清理）。**生效需重新构建 Desktop / 重启 pod。**
