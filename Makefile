@@ -60,7 +60,8 @@ cli-windows-amd64:
 	@echo "→ generating Windows resources (icon + version info)..."
 	cd $(MAIN_DIR) && go-winres make --in ../../resources/winres.json --arch amd64 \
 		--product-version $(WIN_VERSION) --file-version $(WIN_VERSION) --out rsrc
-	GOOS=windows GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o "$(BIN_DIR)/$(CLI_NAME)-windows-amd64.exe" $(MAIN_DIR)
+	@GOOS=windows GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o "$(BIN_DIR)/$(CLI_NAME)-windows-amd64.exe" $(MAIN_DIR); \
+		rc=$$?; rm -f $(MAIN_DIR)/rsrc_*.syso; exit $$rc
 	@echo "→ $(BIN_DIR)/$(CLI_NAME)-windows-amd64.exe"
 
 # ==============================================================================
@@ -78,7 +79,19 @@ skill-bin-%:
 		mkdir -p "$$out/$$pkg"; \
 		(cd "$$skills_dir" && GOOS=$$os GOARCH=$$arch go build -ldflags "-s -w" -o "$$out/$$pkg/$$pkg$$ext" ./$$pkg/src) || exit 1; \
 		if [ "$$pkg" = "cua" ]; then \
-			(cd "$$skills_dir" && GOOS=$$os GOARCH=$$arch go build -ldflags "-s -w" -o "$$out/cua/cua_cast$$ext" ./cua/src/cua_cast) || exit 1; \
+			if [ "$$os" = "darwin" ] && [ "$$(uname -s)" = "Darwin" ] && command -v xcrun >/dev/null 2>&1; then \
+				c_arch="arm64"; [ "$$arch" = "amd64" ] && c_arch="x86_64"; \
+				(cd "$$skills_dir" && CGO_ENABLED=1 CC="xcrun clang -arch $$c_arch" GOOS=$$os GOARCH=$$arch go build -ldflags "-s -w" -o "$$out/cua/cua_cast$$ext" ./cua/src/cua_cast) || exit 1; \
+			else \
+				(cd "$$skills_dir" && CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -ldflags "-s -w" -o "$$out/cua/cua_cast$$ext" ./cua/src/cua_cast) || exit 1; \
+			fi; \
+			if [ "$$os" = "darwin" ] && command -v xcrun >/dev/null 2>&1; then \
+				c_arch="arm64"; [ "$$arch" = "amd64" ] && c_arch="x86_64"; \
+				xcrun clang -fobjc-arc -O2 -mmacosx-version-min=12.3 -arch "$$c_arch" \
+					-framework Foundation -framework CoreGraphics -framework CoreMedia \
+					-framework VideoToolbox -framework ScreenCaptureKit -framework AppKit \
+					"$$skills_dir/cua/native/cua_sck.m" -o "$$out/cua/cua_sck" || exit 1; \
+			fi; \
 		fi; \
 	done
 	@echo "→ $(BIN_DIR)/skill-bin/$*"
@@ -109,6 +122,7 @@ mygo-darwin-arm64: mygo-resources-darwin-arm64
 	@echo "→ $(BIN_DIR)/darwin-arm64/ivec ai.app + DMG"
 
 mygo-windows-amd64: mygo-resources-windows-amd64
+	@rm -f $(MAIN_DIR)/rsrc_*.syso
 	GOFLAGS=-tags=aic_desktop go tool mygo build -platform windows/amd64 -version "$(VERSION)" -sign "$(MYGO_SIGN)" $(MYGO_NOTARIZE_FLAG) -skip-installer
 	@echo "→ $(BIN_DIR)/windows-amd64/ivec ai.exe"
 
