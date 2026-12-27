@@ -25,11 +25,11 @@ ad-hoc strict 验签通过。CI 已改为 Developer ID + `aic-notary` profile �
 
 ### 官方包预装后的收尾（2026-11-02）
 
-browser/cua 已改为 pod 启动定版预装 + 发行包附带预编译 `bin/<name>`（见
-`exec/host/command_preinstall.go`、`make skill-bin-*`），不再要求用户装 Go 工具链。尚待：
+browser/cua 已改为 pod 启动定版预装；Desktop 发行包内嵌预编译设备程序，纯 CLI 不附带
+（见 `exec/host/command_preinstall.go` 与 `core/cuares`）。尚待：
 
-- **实机验收**：Desktop 安装包与 CLI 的 `skill-bin` 解包布局、预装命令注册与画面流；
-  源码运行 pod（无附带二进制）的手动构建回退路径。
+- **实机验收**：Desktop 安装包的预装命令注册与画面流；源码运行 pod / CLI（无附带二进制）
+  的手动构建路径。
 - **平台侧画面入口**：历史内置 Browser UI 的 `aic-browser` 标签生产零登记，前端默认
   值是否切换到 `<alias>:<stream>`（browser:view）需与前端确认。
 

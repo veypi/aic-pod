@@ -495,6 +495,16 @@ window.aicHost = {
 | `theme_get` / `theme_set` | get 无参数；set `{value}` | `{value}` | 主题偏好：`auto/light/dark` |
 | `locale_get` / `locale_set` | get 无参数；set `{value}` | `{value}` | 语言偏好：`system/zh-CN/en-US` |
 | `page_error` | `{message, stack?, url?}` | `{ok}` | 网页错误上报给宿主 |
+| `tab_session_save` | `{url, session}` | `{ok}` | 壳内标签会话上报（由原生注入脚本直接调用，不经 `client-host.js`） |
+
+#### 单标签会话与恢复（Desktop / iOS / HarmonyOS）
+
+原生工作区 WebView 等价浏览器的一个标签页：
+
+- **存活期不拆**：回前台 token 刷新遇到网络/5xx 失败、页面加载失败时，错误/重试提示只做覆盖层或保留在同一 WebView 内，不用条件分支替换掉工作区 WebView。重试加载当前页面地址，不固定跳 `/`。Desktop 加载失败也不再导航到 `aic-shell://` 等待页，而是按原失败地址退避重试（旧定时器在新导航或成功后作废）。
+- **冷启动恢复**：新建 WebView（如进程被系统回收后重启）恢复同一标签的两项状态——最后站内地址（`pathname + search + hash`）与 `sessionStorage["aic.profile.session"]`（Profile 选择 + 未保存布局工作副本）。原生注入脚本在页面脚本之前同步写回 `sessionStorage`，因此网页侧 `profile.js` / `hydrateLayout()` 无需改动；`main` 窗口因当前 URL 即上次 URL 而同时复原。
+- **保存与隔离**：注入脚本监听 `history.pushState/replaceState`、`popstate`、`hashchange`、`sessionStorage` 对应键写入及首文档/离开页事件，防抖 150ms 调 `tab_session_save`。原生侧校验 `uid` 取当前原生登录态、地址必须是本服务器 origin 的相对站内路径（拒绝 `//`、`/login`、`/logout`、`/vb/*`），会话 JSON 必须是 `v:1`；按服务器 origin 分键持久化，记录归属 uid，登出/换账号后不匹配即不恢复，登出时同时清除当前服务器存档与桌面仍存活页面的内存 `sessionStorage`。
+- **存储落点**：Desktop = `<状态根>/tab_sessions.json`（每 origin 一条）；iOS = `UserDefaults`（按 canonical origin 分键）；HarmonyOS = Preferences `ivec_ai_tab_session`（按服务器分键、串行写入）。正式 Profile 档仍只由用户显式 `profile save` 写 UFS，标签会话不写正式档。
 
 删除原草案中的 `auth_set_token`：网页不向宿主上传长期 token，宿主也不通过桥把 token 暴露给网页。
 

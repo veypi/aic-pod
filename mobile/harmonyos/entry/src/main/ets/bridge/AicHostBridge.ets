@@ -1,9 +1,12 @@
+import { common } from '@kit.AbilityKit';
 import { webview } from '@kit.ArkWeb';
 import { image } from '@kit.ImageKit';
 import { util } from '@kit.ArkTS';
 import { AuthManager } from '../shared/AuthManager';
 import { AuthError } from '../shared/Errors';
 import { AuthState, sameOrigin } from '../shared/Models';
+import { buildTabSession } from '../shared/TabSession';
+import { TabSessionStore } from '../shared/TabSessionStore';
 import {
   PreferencesHost,
   ShellPreferences,
@@ -44,6 +47,8 @@ export class AicHostBridge {
   private auth: AuthManager | null = null;
   private server: string = '';
   private preferences: PreferencesHost | null = null;
+  private context: common.UIAbilityContext | null = null;
+  private sessionBootstrap: string = 'null';
   onOpenSettings: () => void = (): void => {};
   onOpenLogin: () => void = (): void => {};
   onPageError: (message: string) => void = (_message: string): void => {};
@@ -52,10 +57,13 @@ export class AicHostBridge {
     this.controller = controller;
   }
 
-  configure(auth: AuthManager | null, server: string, preferences: PreferencesHost): void {
+  configure(auth: AuthManager | null, server: string, preferences: PreferencesHost,
+    context: common.UIAbilityContext, sessionBootstrap: string = 'null'): void {
     this.auth = auth;
     this.server = server;
     this.preferences = preferences;
+    this.context = context;
+    this.sessionBootstrap = sessionBootstrap;
   }
 
   // 壳是偏好的唯一事实源：桥永远从原生读取当前值，不自己缓存一份。
@@ -87,7 +95,7 @@ export class AicHostBridge {
   }
 
   script(): string {
-    return bridgeScript(this.currentPreferences());
+    return bridgeScript(this.currentPreferences(), this.sessionBootstrap);
   }
 
   emit(event: string, payload: Object): void {
@@ -190,6 +198,20 @@ export class AicHostBridge {
         return JSON.stringify({ 'value': await this.setPreference('locale', requireLocale(String(params['value'] ?? ''))) });
       case 'page_error':
         this.onPageError(String(params['message'] ?? ''));
+        return JSON.stringify({ 'ok': true });
+      case 'tab_session_save':
+        // 壳内标签会话：归属取原生当前登录 uid，不信任页面自报 uid。
+        if (this.context !== null && this.auth.state.signedIn && this.auth.state.user !== null) {
+          const record = buildTabSession(
+            this.server,
+            this.auth.state.user.id,
+            String(params['url'] ?? ''),
+            String(params['session'] ?? '')
+          );
+          if (record !== null) {
+            await TabSessionStore.save(this.context, this.server, record);
+          }
+        }
         return JSON.stringify({ 'ok': true });
       default:
         throw new AuthError(`unsupported aicHost method: ${request.method}`);

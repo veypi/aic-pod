@@ -151,6 +151,17 @@ final class AppCoordinator: ObservableObject {
         case "page_error":
             pageError = params["message"] as? String
             return ["ok": true]
+        case "tab_session_save":
+            // 壳内标签会话（注入脚本直接上报）：只在已登录时保存，归属取原生当前 uid。
+            if auth.isSignedIn, let uid = auth.state.user?.id {
+                TabSessionStore().save(
+                    server: auth.server,
+                    uid: uid,
+                    rawURL: params["url"] as? String ?? "",
+                    session: params["session"] as? String ?? ""
+                )
+            }
+            return ["ok": true]
         case "fs_stat":
             return try pageStorage.stat(path: params["path"] as? String ?? "")
         case "fs_list":

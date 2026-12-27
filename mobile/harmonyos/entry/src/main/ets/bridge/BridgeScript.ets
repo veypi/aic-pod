@@ -7,10 +7,23 @@ export function preferencesLiteral(preferences: ShellPreferences): string {
 
 // 注入网页的 aicHost 引导脚本。幂等：重复注入只刷新偏好快照，不重复挂错误监听。
 // 快照放在脚本里，保证文档开始（root.html 自身脚本之前）就能读到设备偏好。
-export function bridgeScript(preferences: ShellPreferences): string {
+export function bridgeScript(preferences: ShellPreferences, tabSessionJSON: string = 'null'): string {
   const snapshot = preferencesLiteral(preferences);
+  const tabSession = tabSessionJSON.replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   return `(function () {
   var prefs = ${snapshot};
+  var savedTabSession = ${tabSession};
+  // 等价浏览器恢复旧标签：在 profile.js 读取 sessionStorage 之前同步还原本标签工作副本。
+  if (window.top === window && !window.__aicTabSessionRestored) {
+    window.__aicTabSessionRestored = true;
+    try {
+      if (savedTabSession && savedTabSession.url && savedTabSession.session &&
+          location.pathname + location.search + location.hash === savedTabSession.url &&
+          !sessionStorage.getItem('aic.profile.session')) {
+        sessionStorage.setItem('aic.profile.session', savedTabSession.session);
+      }
+    } catch (_) {}
+  }
   var listeners = window.__aicHostListeners || (window.__aicHostListeners = {});
   // 回调桥：post 不同步返回结果，原生处理完经 __aicHostResolve/__aicHostReject 回电。
   var pending = window.__aicHostPending || (window.__aicHostPending = {});
@@ -79,6 +92,55 @@ export function bridgeScript(preferences: ShellPreferences): string {
     };
   } else {
     window.aicHost.preferences = prefs;
+  }
+  if (window.top === window && !window.__aicTabSessionHooks) {
+    window.__aicTabSessionHooks = true;
+    var tabTimer = null;
+    var reportTab = function () {
+      tabTimer = null;
+      try {
+        window.aicHost.call('tab_session_save', {
+          url: location.pathname + location.search + location.hash,
+          session: sessionStorage.getItem('aic.profile.session') || ''
+        }).catch(function (error) { console.warn('tab session save failed', error); });
+      } catch (_) {}
+    };
+    var scheduleTabReport = function () {
+      try {
+        if (tabTimer !== null) clearTimeout(tabTimer);
+        tabTimer = setTimeout(reportTab, 150);
+      } catch (_) {}
+    };
+    try {
+      var pushState = history.pushState;
+      var replaceState = history.replaceState;
+      history.pushState = function () {
+        var r = pushState.apply(this, arguments);
+        scheduleTabReport();
+        return r;
+      };
+      history.replaceState = function () {
+        var r = replaceState.apply(this, arguments);
+        scheduleTabReport();
+        return r;
+      };
+      window.addEventListener('popstate', scheduleTabReport);
+      window.addEventListener('hashchange', scheduleTabReport);
+      window.addEventListener('pagehide', reportTab);
+      var setItem = Storage.prototype.setItem;
+      var removeItem = Storage.prototype.removeItem;
+      Storage.prototype.setItem = function (key, value) {
+        var r = setItem.apply(this, arguments);
+        if (this === window.sessionStorage && String(key) === 'aic.profile.session') scheduleTabReport();
+        return r;
+      };
+      Storage.prototype.removeItem = function (key) {
+        var r = removeItem.apply(this, arguments);
+        if (this === window.sessionStorage && String(key) === 'aic.profile.session') scheduleTabReport();
+        return r;
+      };
+      scheduleTabReport();
+    } catch (_) {}
   }
   if (!window.__aicHostHooks) {
     window.__aicHostHooks = true;

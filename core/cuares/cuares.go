@@ -13,7 +13,7 @@ import (
 )
 
 // Release 把属于 id 的内嵌资源释放到包目录 pkgRoot。browser 只接收 bin/browser；
-// cua 接收 bin/cua、bin/cua_cast 与 aic_cua 驱动，绝不把一个包的资源铺进另一个包。
+// cua 接收 bin/cua、bin/cua_cast、bin/cua_sck 与 aic_cua 驱动，绝不把一个包的资源铺进另一个包。
 // 返回是否释放了资源（CLI 无内嵌资源时返回 false）。
 func Release(pkgRoot, id string) (bool, error) {
 	root := platformDir()
@@ -67,7 +67,7 @@ func packageResource(rel, id string) bool {
 		return rel == "bin/browser" || rel == "bin/browser.exe"
 	case "cua":
 		return strings.HasPrefix(rel, "aic_cua/") || rel == "bin/cua" || rel == "bin/cua.exe" ||
-			rel == "bin/cua_cast" || rel == "bin/cua_cast.exe"
+			rel == "bin/cua_cast" || rel == "bin/cua_cast.exe" || rel == "bin/cua_sck"
 	default:
 		return false
 	}

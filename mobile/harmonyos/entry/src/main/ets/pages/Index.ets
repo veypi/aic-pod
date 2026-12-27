@@ -6,9 +6,18 @@ import { OAuthView } from '../features/OAuthView';
 import { SettingsView } from '../features/SettingsView';
 import { WorkspaceView } from '../features/WorkspaceView';
 import { AppSettings, ShellSettings } from '../shared/AppSettings';
+import { tabSessionBootstrapJSON } from '../shared/TabSession';
+import { TabSessionStore } from '../shared/TabSessionStore';
 import { AuthManager } from '../shared/AuthManager';
 import { L10n } from '../shared/L10n';
-import { AuthState, DEFAULT_SERVER, displayName, normalizeServer, rememberServer } from '../shared/Models';
+import {
+  AuthState,
+  DEFAULT_SERVER,
+  displayName,
+  normalizeServer,
+  rememberServer,
+  WORKSPACE_PATH
+} from '../shared/Models';
 import { applySystemBars } from '../shared/System';
 import {
   ShellPreferences,
@@ -32,6 +41,9 @@ struct Index {
 
   @State private ready: boolean = false;
   @State private startupError: string = '';
+  @State private workspacePath: string = WORKSPACE_PATH;
+  @State private sessionBootstrap: string = 'null';
+  @State private workspaceOpened: boolean = false;
   @State private signedIn: boolean = false;
   @State private requiresLogin: boolean = false;
   @State private showSettings: boolean = false;
@@ -48,6 +60,9 @@ struct Index {
 
   aboutToAppear(): void {
     this.auth.onState = (state: AuthState): void => {
+      if (!state.signedIn) {
+        this.workspaceOpened = false;
+      }
       this.signedIn = state.signedIn;
       this.userName = displayName(state.user);
       if (state.signedIn) {
@@ -132,6 +147,7 @@ struct Index {
       this.theme = this.settings.theme;
       this.language = this.settings.language;
       await this.auth.switchServer(this.settings.server);
+      await this.restoreTabSessionTarget();
       this.ready = true;
     } catch (error) {
       if (this.auth.state.signedIn) {
@@ -155,9 +171,27 @@ struct Index {
     }
   }
 
+  private async restoreTabSessionTarget(): Promise<void> {
+    const user = this.auth.state.user;
+    const uid = user === null ? '' : user.id;
+    const record = await TabSessionStore.load(this.context, this.server, uid);
+    this.workspacePath = record !== null ? record.url : WORKSPACE_PATH;
+    this.sessionBootstrap = tabSessionBootstrapJSON(record);
+  }
+
+  private retryForegroundSession(): void {
+    this.startupError = '';
+    this.auth.resume().catch((error: Error): void => {
+      if (this.auth.state.signedIn) {
+        this.startupError = this.l10n.error(error as Object);
+      }
+    });
+  }
+
   private async switchServer(raw: string): Promise<void> {
     const next = normalizeServer(raw); // 非法地址留在设置页报错，不进入工作区恢复流程。
     this.ready = false;
+    this.workspaceOpened = false;
     let failure: Error | null = null;
     try {
       await this.auth.switchServer(next);
@@ -165,8 +199,9 @@ struct Index {
       failure = error as Error;
     }
     // 即使目标服务器暂时不可达，也必须把 UI / 存档切到同一服务器，随后显示原生重试页。
-    this.ready = true;
     this.server = this.auth.server;
+    await this.restoreTabSessionTarget();
+    this.ready = true;
     this.settings.server = this.auth.server;
     this.settings.servers = rememberServer(this.auth.server, this.settings.servers);
     await AppSettings.save(this.context, this.settings);
@@ -183,6 +218,7 @@ struct Index {
 
   // 工作区加载失败时的退出登录：服务器不可达，不等服务端吊销，直接清本机登录态回登录页。
   private signOut(): void {
+    this.workspaceOpened = false;
     this.auth.signOutLocally()
       .then((): void => {
         this.requiresLogin = true;
@@ -257,6 +293,39 @@ struct Index {
     });
   }
 
+  @Builder
+  StartupErrorPanel() {
+    Column({ space: 18 }) {
+      Text(this.l10n.t('app.init_failed'))
+        .fontSize(22)
+        .fontWeight(FontWeight.Medium)
+      Text(this.startupError)
+        .fontSize(14)
+        .fontColor($r('app.color.text_secondary'))
+        .textAlign(TextAlign.Center)
+      Button(this.l10n.t('common.retry'))
+        .width(180)
+        .height(44)
+        .borderRadius(10)
+        .fontColor($r('app.color.on_ink'))
+        .backgroundColor($r('app.color.ink'))
+        .onClick((): void => {
+          if (this.workspaceOpened && this.signedIn && !this.requiresLogin) {
+            this.retryForegroundSession();
+          } else {
+            this.workspaceOpened = false;
+            this.ready = false;
+            this.bootstrap();
+          }
+        })
+    }
+    .width('100%')
+    .height('100%')
+    .padding(30)
+    .justifyContent(FlexAlign.Center)
+    .backgroundColor($r('app.color.brand_bg'))
+  }
+
   build() {
     Stack() {
       Column()
@@ -276,53 +345,42 @@ struct Index {
         .width('100%')
         .height('100%')
         .justifyContent(FlexAlign.Center)
-      } else if (this.startupError.length > 0) {
-        Column({ space: 18 }) {
-          Text(this.l10n.t('app.init_failed'))
-            .fontSize(22)
-            .fontWeight(FontWeight.Medium)
-          Text(this.startupError)
-            .fontSize(14)
-            .fontColor($r('app.color.text_secondary'))
-            .textAlign(TextAlign.Center)
-          Button(this.l10n.t('common.retry'))
-            .width(180)
-            .height(44)
-            .borderRadius(10)
-            .fontColor($r('app.color.on_ink'))
-            .backgroundColor($r('app.color.ink'))
-            .onClick((): void => {
-              this.ready = false;
-              this.bootstrap();
-            })
-        }
-        .width('100%')
-        .height('100%')
-        .padding(30)
-        .justifyContent(FlexAlign.Center)
+      } else if (this.startupError.length > 0 && !this.workspaceOpened) {
+        // 冷启动首次恢复尚未成功：工作区还没挂载，显示原生重试门控。
+        this.StartupErrorPanel()
       } else {
         if (this.signedIn && !this.requiresLogin) {
-          WorkspaceView({
-            auth: this.auth,
-            server: this.server,
-            l10n: this.l10n,
-            theme: this.theme,
-            locale: this.language,
-            onOpenSettings: (): void => {
-              this.showSettings = true;
-            },
-            onOpenLogin: (): void => {
-              this.requiresLogin = true;
-            },
-            onSignOut: (): void => {
-              this.signOut();
-            },
-            onPageError: (message: string): void => {
-              this.pageError = message;
-            },
-            onPreference: (kind: string, value: string): Promise<string> => {
-              return this.setPreference(kind, value);
-            }
+          Stack() {
+            WorkspaceView({
+              auth: this.auth,
+              server: this.server,
+              workspacePath: this.workspacePath,
+              sessionBootstrap: this.sessionBootstrap,
+              l10n: this.l10n,
+              theme: this.theme,
+              locale: this.language,
+              onOpenSettings: (): void => {
+                this.showSettings = true;
+              },
+              onOpenLogin: (): void => {
+                this.workspaceOpened = false;
+                this.requiresLogin = true;
+              },
+              onSignOut: (): void => {
+                this.signOut();
+              },
+              onPageError: (message: string): void => {
+                this.pageError = message;
+              },
+              onPreference: (kind: string, value: string): Promise<string> => {
+                return this.setPreference(kind, value);
+              }
+            })
+          }
+          .width('100%')
+          .height('100%')
+          .onAppear((): void => {
+            this.workspaceOpened = true;
           })
         } else {
           LoginView({
@@ -341,6 +399,10 @@ struct Index {
               this.oauthURL = url;
             }
           })
+        }
+        if (this.startupError.length > 0) {
+          // 工作区已打开后的前台恢复失败：只叠提示，不拆下面的 Web。
+          this.StartupErrorPanel()
         }
       }
 

@@ -3,6 +3,7 @@ import { webview } from '@kit.ArkWeb';
 import { AicHostBridge, HostEventBus } from '../bridge/AicHostBridge';
 import { AuthManager } from '../shared/AuthManager';
 import { sameOrigin, sitePath, WORKSPACE_PATH } from '../shared/Models';
+import { relativeTabURL } from '../shared/TabSession';
 import { ShellPreferences, PreferencesHost } from '../shared/Preferences';
 import { openExternal } from '../shared/System';
 import { L10n } from '../shared/L10n';
@@ -14,6 +15,8 @@ const LOAD_TIMEOUT_MS: number = 20000;
 export struct WorkspaceView {
   auth?: AuthManager;
   server: string = '';
+  workspacePath: string = WORKSPACE_PATH;
+  sessionBootstrap: string = 'null';
   l10n?: L10n;
   @Prop theme: string = 'auto';
   @Prop locale: string = 'system';
@@ -30,6 +33,7 @@ export struct WorkspaceView {
   private bridge: AicHostBridge = new AicHostBridge(this.controller);
   private context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
   private loadTimer: number = -1;
+  private currentURL: string = '';
   @State private loaded: boolean = false;
   @State private loadError: string = '';
 
@@ -37,12 +41,17 @@ export struct WorkspaceView {
     return this.l10n?.t(key, '', this.locale) ?? key;
   }
 
+  private targetURL(): string {
+    return sitePath(this.server, this.workspacePath);
+  }
+
   aboutToAppear(): void {
+    this.currentURL = this.targetURL();
     const host: PreferencesHost = {
       preferences: (): ShellPreferences => ({ theme: this.theme, locale: this.locale }),
       setPreference: (kind: string, value: string): Promise<string> => this.onPreference(kind, value)
     };
-    this.bridge.configure(this.auth ?? null, this.server, host);
+    this.bridge.configure(this.auth ?? null, this.server, host, this.context, this.sessionBootstrap);
     this.bridge.onOpenSettings = this.onOpenSettings;
     this.bridge.onOpenLogin = this.onOpenLogin;
     this.bridge.onPageError = this.onPageError;
@@ -86,16 +95,25 @@ export struct WorkspaceView {
     }
   }
 
-  // 重试：重新加载工作区地址（失败页本身没有可刷新的内容）。
+  // 重试：等价浏览器刷新当前标签地址，不回固定首页。
   private retry(): void {
+    let candidate = this.currentURL;
+    try {
+      const live = this.controller.getUrl();
+      if (live.length > 0) candidate = live;
+    } catch (_) {
+    }
+    const relative = relativeTabURL(candidate, this.server);
+    const target = relative.length > 0 ? sitePath(this.server, relative) : this.targetURL();
+    this.currentURL = target;
     this.beginLoading();
-    this.controller.loadUrl(sitePath(this.server, WORKSPACE_PATH));
+    this.controller.loadUrl(target);
   }
 
   build() {
     Stack() {
       Web({
-        src: sitePath(this.server, WORKSPACE_PATH),
+        src: this.targetURL(),
         controller: this.controller
       })
         .javaScriptAccess(true)
@@ -115,6 +133,7 @@ export struct WorkspaceView {
         .onPageBegin((event) => {
           this.beginLoading();
           if (sameOrigin(event.url, this.server)) {
+            this.currentURL = event.url;
             this.controller.runJavaScript(this.bridge.script()).catch((): void => {});
           }
         })

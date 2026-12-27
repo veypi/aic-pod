@@ -25,6 +25,7 @@
 		375317F1EE2AFEBA714151BA /* APIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1521E4B4DC60E310A4519584 /* APIClient.swift */; };
 		38A49E43CE28A97AD13B85B2 /* AicLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E303951F9E63F5E54CE7270 /* AicLog.swift */; };
 		3B549A12D8FD4B0F7693015D /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFAF77C7958073B37235B1D0 /* RootView.swift */; };
+		42237ACFF305C0AF9F0DAF4A /* TabSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49E9C60FDFC13644E9C9E2BB /* TabSession.swift */; };
 		501DBE89CF767A0C3DAE5BD1 /* SettingsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE3622B0C2D0D33B5DBCD811 /* SettingsViewModel.swift */; };
 		5C83B6E9A35A25A2131AF35C /* WatchContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEA4833F5A19E9CF20670791 /* WatchContract.swift */; };
 		5CB0B2AE40DFAB4F96DB435A /* AuthManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1D08E93221D0A5CD3DBC0E3 /* AuthManager.swift */; };
@@ -111,6 +112,7 @@
 		2B2E0FC2DD36915EAE8CE0B5 /* LoginView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginView.swift; sourceTree = "<group>"; };
 		2E303951F9E63F5E54CE7270 /* AicLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AicLog.swift; sourceTree = "<group>"; };
 		35516C55F01243CE41B1C072 /* AppleSignIn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleSignIn.swift; sourceTree = "<group>"; };
+		49E9C60FDFC13644E9C9E2BB /* TabSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabSession.swift; sourceTree = "<group>"; };
 		4A054159C18B103ED45DFAEE /* ServerOrigin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerOrigin.swift; sourceTree = "<group>"; };
 		4AC9231D7BED1A3D00F6ED95 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		4FFB101E141D595FE5998601 /* wasm_exec.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = wasm_exec.js; sourceTree = "<group>"; };
@@ -258,6 +260,7 @@
 				61428B234454AE8ACFD47C98 /* ServerConfig.swift */,
 				8B55EB1C2BCDCA223D9CB642 /* ServerHistory.swift */,
 				4A054159C18B103ED45DFAEE /* ServerOrigin.swift */,
+				49E9C60FDFC13644E9C9E2BB /* TabSession.swift */,
 				63507713FCE55D6D5944E352 /* Theme.swift */,
 			);
 			path = Shared;
@@ -563,6 +566,7 @@
 				12B56BD665B6A5B4ADD60F2C /* ServerConfig.swift in Sources */,
 				29DB4CEBD8AE71C4D168905A /* ServerHistory.swift in Sources */,
 				C98C940B4DB0E3E6F6BD1AD1 /* ServerOrigin.swift in Sources */,
+				42237ACFF305C0AF9F0DAF4A /* TabSession.swift in Sources */,
 				305614899EC438179B7F3AD7 /* Theme.swift in Sources */,
 				278DC1FD214C7EAC9AC1D855 /* WatchContract.swift in Sources */,
 			);

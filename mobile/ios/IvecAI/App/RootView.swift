@@ -14,6 +14,13 @@ struct RootView: View {
     @ObservedObject var coordinator: AppCoordinator
     @ObservedObject private var auth: AuthManager
     @StateObject private var workspace: WorkspaceViewModel
+    /// 一旦工作区打开过，后续前台恢复/刷新失败只叠提示层，不拆 WKWebView。
+    @State private var workspaceOpened = false
+
+    /// 冷启动首次恢复未成功前不放行工作区；已打开后保持原实例存活。
+    private var mountsWorkspace: Bool {
+        !showsLogin && (workspaceOpened || (auth.isReady && auth.recoveryError == nil))
+    }
 
     init(config: ServerConfig, coordinator: AppCoordinator) {
         self.config = config
@@ -29,6 +36,21 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
+            if mountsWorkspace {
+                ZStack {
+                    WorkspaceView(
+                        model: workspace,
+                        config: config,
+                        onOpenSettings: { coordinator.showsSettings = true },
+                        onSignOut: { Task { await coordinator.signOutLocally() } }
+                    )
+                }
+                .onAppear { workspaceOpened = true }
+            } else if !showsLogin && !auth.isReady {
+                Color.brandBackground
+            }
+
+            // 提示/错误层只做覆盖：若 mountsWorkspace 为真，下面的原 WebView 保持挂载。
             if !auth.isReady {
                 VStack(spacing: 12) {
                     ProgressView()
@@ -49,25 +71,18 @@ struct RootView: View {
                         .font(.system(size: 13))
                         .foregroundStyle(Color.brandSecondary)
                         .multilineTextAlignment(.center)
-                    Button(config.t("common.retry")) { auth.restore() }
+                    Button(config.t("common.retry")) { auth.resume() }
                         .buttonStyle(.borderedProminent)
                     Button(config.t("workspace.settings")) { coordinator.showsSettings = true }
                 }
                 .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.brandBackground)
-            } else if showsLogin {
+            } else if !mountsWorkspace {
                 LoginView(
                     config: config,
                     auth: auth,
                     onOpenSettings: { coordinator.showsSettings = true }
-                )
-            } else {
-                WorkspaceView(
-                    model: workspace,
-                    config: config,
-                    onOpenSettings: { coordinator.showsSettings = true },
-                    onSignOut: { Task { await coordinator.signOutLocally() } }
                 )
             }
 
@@ -97,8 +112,18 @@ struct RootView: View {
             }
             .presentationDetents([.large])
         }
+        .onChange(of: showsLogin) { _, login in
+            if login { workspaceOpened = false }
+        }
+        .onChange(of: config.server) { _, _ in
+            // 显式切服换 origin，不复用旧服务器的 WebView 现场。
+            workspaceOpened = false
+            workspace.workspacePath = AppConfig.workspacePath
+        }
         .onChange(of: auth.isSignedIn) { _, signedIn in
             AicLog.debug("rootview isSignedIn -> \(signedIn) (requiresNativeLogin=\(coordinator.requiresNativeLogin))")
+            // 壳层 prop 只服务显式导航；新登录账号默认 /，冷启动存档由 WebViewContainer 独立读取。
+            workspace.workspacePath = AppConfig.workspacePath
             if signedIn {
                 coordinator.didSignIn()
             }

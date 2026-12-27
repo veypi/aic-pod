@@ -4,6 +4,7 @@ import { http } from '@kit.NetworkKit';
 import { webview } from '@kit.ArkWeb';
 import { ApiClient, ApiResponse } from './ApiClient';
 import { AuthStore } from './AuthStore';
+import { TabSessionStore } from './TabSessionStore';
 import { cookieHeaderCookies, jwtExpiresAt, jwtPayload, jwtType, jwtUID, responseCookies } from './Cookies';
 import { AuthError } from './Errors';
 import { HuaweiSignInClient } from './HuaweiSignIn';
@@ -505,6 +506,7 @@ export class AuthManager {
     this.refreshFlightGeneration = -1;
     this.clearCookies();
     this.publish(signedOutState());
+    await TabSessionStore.clear(this.context, server);
     await this.store.clearCurrent(server);
   }
 

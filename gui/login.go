@@ -622,8 +622,11 @@ func enterWorkspace() {
 	if win == nil {
 		return
 	}
-	if page := win.Page(); page != nil && page.URL() != cfg.Global.HomeURL() {
-		_ = page.LoadURL(cfg.Global.HomeURL())
+	if page := win.Page(); page != nil {
+		target, _ := workspaceStart(cfg.Global.HomeURL())
+		if page.URL() != target {
+			_ = page.LoadURL(target)
+		}
 	}
 	win.Show()
 	win.Focus()
@@ -665,9 +668,11 @@ func closeKeepalive() {
 
 // signOutAll：会话没了就等于登出——停执行层、清设备凭证、收起工作区、回到登录窗。
 func signOutAll() {
+	clearLiveTabSession()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	appAuth.signOut(ctx)
+	clearTabSession(originOf(cfg.Global.HomeURL()))
 	pod.StopHost()
 	_ = creds.Clear()
 	if w := main.Load(); w != nil {

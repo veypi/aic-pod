@@ -64,8 +64,9 @@ function loadModule(relPath) {
 const Preferences = await import(loadModule('shared/Preferences.ets'));
 const BridgeScript = await import(loadModule('bridge/BridgeScript.ets'));
 const Models = await import(loadModule('shared/Models.ets'));
+const TabSession = await import(loadModule('shared/TabSession.ets'));
 
-function fakeWindow(post) {
+function fakeWindow(post, withTabSession = false) {
   const events = {};
   const window = {
     addEventListener(type, handler) {
@@ -74,14 +75,45 @@ function fakeWindow(post) {
     },
     aicHostNative: { post }
   };
-  return { window, events };
+  const sandbox = { window, console };
+  const harness = { window, events, context: null };
+  if (withTabSession) {
+    function Storage() {}
+    Storage.prototype.values = new Map();
+    Storage.prototype.getItem = function (k) { return this.values.has(String(k)) ? this.values.get(String(k)) : null; };
+    Storage.prototype.setItem = function (k, v) { this.values.set(String(k), String(v)); };
+    Storage.prototype.removeItem = function (k) { this.values.delete(String(k)); };
+    const sessionStorage = new Storage();
+    const location = { pathname: '/', search: '', hash: '' };
+    const applyURL = (u) => {
+      const match = /^([^?#]*)(?:\?([^#]*))?(?:#(.*))?$/.exec(u);
+      location.pathname = match[1];
+      location.search = match[2] ? '?' + match[2] : '';
+      location.hash = match[3] ? '#' + match[3] : '';
+    };
+    const history = {
+      pushState: (_s, _t, u) => { if (u) applyURL(u); },
+      replaceState: (_s, _t, u) => { if (u) applyURL(u); }
+    };
+    let timer = null;
+    window.top = window;
+    sandbox.location = location;
+    sandbox.sessionStorage = sessionStorage;
+    sandbox.history = history;
+    sandbox.Storage = Storage;
+    sandbox.setTimeout = (fn) => { timer = fn; return 1; };
+    sandbox.clearTimeout = () => { timer = null; };
+    harness.sessionStorage = sessionStorage;
+    harness.flushTimer = () => { const fn = timer; timer = null; if (fn) fn(); };
+  }
+  const context = vm.createContext(sandbox);
+  harness.context = context;
+  return harness;
 }
 
-function runBridge(script, post) {
-  const harness = fakeWindow(post);
-  const context = vm.createContext({ window: harness.window, console });
-  vm.runInContext(script, context);
-  harness.context = context;
+function runBridge(script, post, withTabSession = false) {
+  const harness = fakeWindow(post, withTabSession);
+  vm.runInContext(script, harness.context);
   return harness;
 }
 
@@ -229,6 +261,69 @@ test('切服后的 refresh flight 按认证代次隔离，常规刷新不清空�
   assert.ok(source.includes('private syncCookies(credentials: AuthCredentials, server: string, replaceAll: boolean = false)'));
   assert.ok(source.includes('if (replaceAll)'));
   assert.ok(source.includes('if (credentialsNeedRefresh(credentials))'));
+});
+
+test('标签会话校验只放行同 origin 的工作区相对路径与 v1 Profile session', () => {
+  const server = 'https://ivec-ai.com';
+  assert.equal(TabSession.relativeTabURL('https://ivec-ai.com/skills?x=1#p', server), '/skills?x=1#p');
+  assert.equal(TabSession.relativeTabURL('/agents/aic/sessions/s1', server), '/agents/aic/sessions/s1');
+  for (const bad of ['', '//evil.com/x', 'https://evil.com/x', '/login?redirect=%2Fskills', '/logout', '/vb/api/auth/refresh', '/a b']) {
+    assert.equal(TabSession.relativeTabURL(bad, server), '', `should reject ${bad}`);
+  }
+  const session = JSON.stringify({ v: 1, sel: 'default', work: null });
+  const record = TabSession.buildTabSession(server, 'uid-a', '/skills', session);
+  assert.ok(record !== null);
+  assert.equal(TabSession.buildTabSession(server, 'uid-a', '/skills', '{"v":2}'), null);
+  const boot = JSON.parse(TabSession.tabSessionBootstrapJSON(record));
+  assert.deepEqual(boot, { url: '/skills', session });
+  assert.equal(Object.hasOwn(boot, 'uid'), false, 'uid 不注入网页桥脚本');
+});
+
+test('注入脚本冷启动还原本标签 sessionStorage，并监听地址与布局变化上报', () => {
+  const session = JSON.stringify({ v: 1, sel: 'default', work: null });
+  const nextSession = JSON.stringify({ v: 1, sel: 'default', work: { base: 'default' } });
+  const record = TabSession.buildTabSession('https://ivec-ai.com', 'uid-a',
+    '/agents/aic/sessions/s1?q=1#top', session);
+  const sent = [];
+  const script = BridgeScript.bridgeScript({ theme: 'auto', locale: 'system' },
+    TabSession.tabSessionBootstrapJSON(record));
+  const harness = runBridge(script, (raw) => { sent.push(JSON.parse(raw)); return ''; }, true);
+  // harness 初始 URL 设为存档 URL 时重跑一份，模拟真实首次目标文档。
+  const harness2 = fakeWindow((raw) => { sent.push(JSON.parse(raw)); return ''; }, true);
+  harness2.context.location.pathname = '/agents/aic/sessions/s1';
+  harness2.context.location.search = '?q=1';
+  harness2.context.location.hash = '#top';
+  vm.runInContext(script, harness2.context);
+  assert.equal(harness2.sessionStorage.getItem('aic.profile.session'), session);
+  assert.equal(sent.length, 0, '首次恢复只排一次防抖上报，不立即同步回环');
+  harness2.flushTimer();
+  assert.equal(sent.length, 1, '首文档防抖后落一次当前地址');
+  sent.length = 0;
+
+  harness2.context.history.pushState({}, '', '/skills?tab=mine');
+  harness2.sessionStorage.setItem('aic.profile.session', nextSession);
+  harness2.flushTimer();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].method, 'tab_session_save');
+  assert.deepEqual(sent[0].params, { url: '/skills?tab=mine', session: nextSession });
+
+  // 已存在本标签 sessionStorage 时不被旧快照覆盖。
+  const fresh = fakeWindow(() => '', true);
+  fresh.context.location.pathname = '/agents/aic/sessions/s1';
+  fresh.context.location.search = '?q=1';
+  fresh.context.location.hash = '#top';
+  fresh.sessionStorage.setItem('aic.profile.session', nextSession);
+  vm.runInContext(script, fresh.context);
+  assert.equal(fresh.sessionStorage.getItem('aic.profile.session'), nextSession);
+});
+
+test('移动工作区已打开后，前台恢复失败只叠提示而不切换 ready 门控拆 WebView', () => {
+  const indexSource = readFileSync(join(ETS, 'pages/Index.ets'), 'utf8');
+  assert.ok(indexSource.includes('this.retryForegroundSession()'));
+  assert.ok(indexSource.includes('this.startupError.length > 0 && !this.workspaceOpened'));
+  const workspaceSource = readFileSync(join(ETS, 'features/WorkspaceView.ets'), 'utf8');
+  assert.ok(workspaceSource.includes('src: this.targetURL()'));
+  assert.ok(workspaceSource.includes('this.controller.loadUrl(target)'));
 });
 
 test('原生请求声明与服务器一致的 Origin，refresh 不被同源校验拒绝', () => {

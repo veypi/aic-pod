@@ -1,7 +1,6 @@
 package gui
 
 import (
-	"strings"
 	"testing"
 	"time"
 )
@@ -17,17 +16,21 @@ func TestRetryDelay(t *testing.T) {
 	}
 }
 
-func TestWaitingHTML(t *testing.T) {
-	page := waitingHTML("http://localhost:4002", "zh-CN")
-	for _, want := range []string{"正在连接平台", "http://localhost:4002", "稍后自动重试"} {
-		if !strings.Contains(page, want) {
-			t.Fatalf("等待页缺 %q", want)
+func TestRetryPlatformURLKeepsOriginAndPath(t *testing.T) {
+	origin := "http://localhost:4002"
+	got, ok := retryPlatformURL("http://localhost:4002/agents/aic/sessions/s1?q=1#h", origin)
+	if !ok || got != "http://localhost:4002/agents/aic/sessions/s1?q=1#h" {
+		t.Fatalf("站内失败地址应原样重试，得到 %q (%v)", got, ok)
+	}
+	for _, bad := range []string{
+		"http://localhost:4000/agents/aic",
+		"https://localhost:4002/agents/aic",
+		"http://evil.example/agents/aic",
+		"aic-shell://localhost/waiting.html",
+		"about:blank",
+	} {
+		if _, ok := retryPlatformURL(bad, origin); ok {
+			t.Fatalf("不应重试非平台地址: %s", bad)
 		}
-	}
-	if !strings.Contains(waitingHTML("http://h", "en-US"), "Connecting to the platform") {
-		t.Fatal("英文等待页没出来")
-	}
-	if strings.Contains(waitingHTML("http://h/<script>alert(1)</script>", "en-US"), "<script>") {
-		t.Fatal("平台地址里的尖括号没转义")
 	}
 }

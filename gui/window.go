@@ -25,9 +25,10 @@ func open() {
 	web := mygo.NewSession(appName + "-" + cfg.ServerKey(cfg.Global.Host))
 	appHost.attach(web, nil)
 	signedIn := appAuth.signedIn()
-	start := home
-	if !signedIn {
-		start = "about:blank"
+	start := "about:blank"
+	var tabBoot *tabSessionBoot
+	if signedIn {
+		start, tabBoot = workspaceStart(home)
 	}
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:     "ivec ai",
@@ -42,7 +43,7 @@ func open() {
 		Page: mygo.PageOptions{
 			Session:              web,
 			TrustedOrigins:       []string{originOf(home)}, // 平台页可调 Host / Desktop 桥
-			PreloadScript:        desktopScript(preferences{Theme: appHost.preference("theme"), Locale: appHost.preference("locale")}),
+			PreloadScript:        desktopScript(preferences{Theme: appHost.preference("theme"), Locale: appHost.preference("locale")}, tabBoot),
 			BackgroundThrottling: mygo.ThrottlingOff,
 		},
 	})

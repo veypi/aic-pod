@@ -5,6 +5,11 @@
 构建产物版本统一从 `git describe` 注入，桌面使用 `mygo build -version`。
 更早版本见 GitHub Releases。
 
+## v0.13.4（2026-12-27）
+
+- **CUA 预装包升级原生采集、双向控制流与原生直投（依赖 `aic-skills v0.4.16`）**：`make skill-bin-<darwin-arch>` 在构建 `cua`/`cua_cast` 后用 `xcrun clang` 编译 `cua/native/cua_sck.m`（ScreenCaptureKit 采集 + VideoToolbox H.264/HEVC 硬编、按需关键帧与空闲保活）并显式开启 `CGO_ENABLED=1` 构建 `cua_cast`，同时加入 `core/cuares` 的 cua 包释放白名单；xcrun 或原生二进制不可用时回退 FFmpeg / MCP。`cua_cast` 新增 `control` 流支持多显示器与 Agent 虚拟屏切换、流内画质切换（省流 30fps / 均衡 60fps / 高清 60fps HEVC）及 macOS 进程内 CGEvent 原生直投（非原生回退 MCP 并按驱动 schema 过滤参数）。另修复 Windows 构建残留 `rsrc_*.syso` 覆盖 MyGo 图标与版本资源的问题（`cli-windows-amd64` 构建后自动清理，`mygo-windows-amd64` 构建前清理）。**生效需重新构建 Desktop / 重启 pod。**
+- **桌面与移动端标签会话恢复（TabSession）**：桌面 `gui`、iOS 与鸿蒙工作区 WebView 按服务器 origin + uid 持久化最后站内地址与 `sessionStorage` 工作副本（登出清除，不写正式 Profile），冷启动新 WebView 直接恢复上次站内地址并在 documentStart 写回 sessionStorage，语义与浏览器恢复旧标签一致；加载/前台恢复失败面板改为覆盖层不卸载工作区，重试改为重载当前标签地址而非固定回 `/`。契约文档已同步 `docs/development/mobile.md`、`docs/architecture/interaction-exec.md` 与 `docs/development/client-bridge.md`。**生效需重新构建 Desktop / 移动端包。**
+
 ## v0.13.3（2026-12-23）
 
 - **移动端认证与网络收口（随本版合入）**：iOS / HarmonyOS 登录态恢复门禁、服务器历史与原生截图桥（ArkWeb 截图）、Android 原生请求补 `Origin` 头；文档补充 main/dev 分支模型与发版流程、移动端认证口径。

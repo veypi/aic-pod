@@ -266,7 +266,10 @@ final class AuthManager: ObservableObject {
     /// App 回到前台：定时器在后台可能暂停，先复核 access，再让网页继续使用旧 Cookie。
     func resume() {
         guard isReady, let current = credentials else { return }
+        // 重试期间保持 recoveryError 非空，避免冷启动恢复门控在刷新成功前先放行工作区；
+        // 刷新成功由 refresh() 清 recoveryError。工作区已打开时外层只叠提示，不拆 WebView。
         guard current.needsRefresh() else {
+            recoveryError = nil
             // WebKit 可能自行清理过存储；用原生持有的同一份凭据重新镜像。
             publishCookies(cookies(for: current))
             return
@@ -660,6 +663,7 @@ final class AuthManager: ObservableObject {
             try? AuthStore.save(archive, server: server)
         }
         credentials = nil
+        TabSessionStore().clear(server: server)
         pendingTempToken = nil
         recoveryError = nil
         isReady = true

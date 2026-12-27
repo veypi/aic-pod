@@ -26,6 +26,8 @@ cmd/aic                 唯一 Go main
 - `global_config.yaml`：本机项与当前服务器指针；
 - `servers/<key>/config.yaml`：该服务器的 host、设备凭证与授权；
 - Web 登录 cookie 由 MyGo 具名 session 持久化，按服务器隔离；
+- `tab_sessions.json` 按服务器 origin + uid 保存标签会话（最后站内地址与
+  `aic.profile.session` 工作副本），供新 WebView 冷启动等价恢复浏览器旧标签；登出清除。
 - 设备凭证只在 `core/creds` 中读写，所有配置事务共用 `cfg.LockUpdate`。
 
 服务器 key 包含 scheme、非默认端口和路径部署哈希，防止不同平台或同主机不同产品路径串用
@@ -43,6 +45,9 @@ access token 只走请求头，不写设备配置。
   发信号。
 - 关主窗只隐藏，托盘常驻；真正退出才停止执行层。切换服务器先停旧对账与 host，再按新
   session 重建工作区。
+- 主 WebView 在平台加载失败时不跳 `aic-shell://` 等待页、不拆实例，按原失败地址退避重试
+  （新导航或加载成功作废旧定时器）；新窗口启动有标签存档则直接打开上次地址并在
+  documentStart 恢复 `sessionStorage` 工作副本。
 
 macOS `.app` 内二进制也可作 CLI，GUI 启动时在 `~/.aic/bin/aic` 建软链。Windows 桌面版是
 GUI 子系统单 exe，命令行使用单独的 console 子系统 `aic-cli-windows-amd64.exe`。

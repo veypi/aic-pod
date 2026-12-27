@@ -8,6 +8,15 @@ import (
 	"testing"
 )
 
+func TestCuaNativeHelperResourceOwnership(t *testing.T) {
+	if !packageResource("bin/cua_sck", "cua") {
+		t.Fatal("cua_sck should be released into cua package")
+	}
+	if packageResource("bin/cua_sck", "browser") {
+		t.Fatal("cua_sck must never be released into browser package")
+	}
+}
+
 func TestReleaseBrowserLayout(t *testing.T) {
 	dir := t.TempDir()
 	released, err := Release(dir, "browser")
