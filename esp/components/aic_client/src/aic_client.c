@@ -10,6 +10,7 @@
 #include "freertos/queue.h"
 #include "freertos/event_groups.h"
 #include "freertos/semphr.h"
+#include "freertos/idf_additions.h"
 
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -472,6 +473,16 @@ static void process_job(aic_client_handle_t h, job_msg_t *job,
     if (!jw.failed) nats_publish(h, job->reply, NULL, (const uint8_t *)resp_buf, jw.len);
 }
 
+static void worker_exit(aic_client_handle_t h) {
+    xSemaphoreTake(h->run_mutex, portMAX_DELAY);
+    if (h->workers_alive > 0) h->workers_alive--;
+    int left = h->workers_alive;
+    xSemaphoreGive(h->run_mutex);
+    if (left == 0) xEventGroupSetBits(h->events, EV_WORKERS_DONE);
+    /* The parent reaps the suspended task during destroy/restart; never self-delete. */
+    vTaskSuspend(NULL);
+}
+
 static void worker_task(void *arg) {
     aic_client_handle_t h = (aic_client_handle_t)arg;
     uint8_t *arena_buf = (uint8_t *)xmem(WORKER_ARENA_CAP);
@@ -480,7 +491,11 @@ static void worker_task(void *arg) {
     char *resp_buf = (char *)xmem(RESP_JSON_CAP);
     if (!arena_buf || !pre_buf || !out_buf || !resp_buf) {
         ESP_LOGE(TAG, "worker buffer allocation failed");
-        vTaskDelete(NULL);
+        free(arena_buf);
+        free(pre_buf);
+        free(out_buf);
+        free(resp_buf);
+        worker_exit(h);
         return;
     }
     while (!(xEventGroupGetBits(h->events) & EV_STOP)) {
@@ -494,12 +509,7 @@ static void worker_task(void *arg) {
     free(pre_buf);
     free(out_buf);
     free(resp_buf);
-    xSemaphoreTake(h->run_mutex, portMAX_DELAY);
-    h->workers_alive--;
-    int left = h->workers_alive;
-    xSemaphoreGive(h->run_mutex);
-    if (left == 0) xEventGroupSetBits(h->events, EV_WORKERS_DONE);
-    vTaskDelete(NULL);
+    worker_exit(h);
 }
 
 /* ---- NATS stream callbacks (run on WS client task) ---- */
@@ -760,7 +770,23 @@ static void sup_task(void *arg) {
     set_state(h, AIC_CLIENT_STOPPED, NULL);
     h->started = false;
     h->sup_exited = true;
-    vTaskDelete(NULL);
+    vTaskSuspend(NULL);
+}
+
+/* Reap only tasks that have exited and suspended. Called before a restart and by destroy. */
+static void reap_tasks(aic_client_handle_t h) {
+    if (h->sup_exited && h->sup_task) {
+        vTaskDelete(h->sup_task);
+        h->sup_task = NULL;
+    }
+    if (h->workers_alive == 0) {
+        for (int i = 0; i < CONFIG_AIC_CLIENT_WORKERS; i++) {
+            if (h->workers[i]) {
+                vTaskDelete(h->workers[i]);
+                h->workers[i] = NULL;
+            }
+        }
+    }
 }
 
 /* ---- public API ---- */
@@ -840,23 +866,32 @@ esp_err_t aic_client_register_cmd(aic_client_handle_t h, const aic_cmd_entry_t *
 
 esp_err_t aic_client_start(aic_client_handle_t h) {
     if (!h) return ESP_ERR_INVALID_ARG;
+    if (!h->started && h->workers_alive > 0) return ESP_ERR_INVALID_STATE;
+    if (!h->started) reap_tasks(h);
     if (h->started) return ESP_OK;
     h->started = true;
     h->sup_exited = false;
     xEventGroupClearBits(h->events, EV_STOP);
-    if (xTaskCreate(sup_task, "aic_sup", CONFIG_AIC_CLIENT_SUP_STACK, h, 5, &h->sup_task) != pdPASS) {
+    if (xTaskCreateWithCaps(sup_task, "aic_sup", CONFIG_AIC_CLIENT_SUP_STACK, h, 5, &h->sup_task,
+                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         h->started = false;
         return ESP_ERR_NO_MEM;
     }
     xEventGroupClearBits(h->events, EV_WORKERS_DONE);
     h->workers_alive = CONFIG_AIC_CLIENT_WORKERS;
     for (int i = 0; i < CONFIG_AIC_CLIENT_WORKERS; i++) {
+        /* Worker executes sysinfo/flash and board/NVS commands: its stack must stay
+         * internal for cache-disabled paths. Only the network supervisor uses PSRAM. */
         if (xTaskCreate(worker_task, "aic_worker", CONFIG_AIC_CLIENT_WORKER_STACK, h, 5, &h->workers[i]) != pdPASS) {
             ESP_LOGE(TAG, "worker task create failed");
             h->workers_alive--;
         }
     }
-    if (h->workers_alive == 0) xEventGroupSetBits(h->events, EV_WORKERS_DONE);
+    if (h->workers_alive == 0) {
+        xEventGroupSetBits(h->events, EV_WORKERS_DONE);
+        xEventGroupSetBits(h->events, EV_STOP);
+        return ESP_ERR_NO_MEM;
+    }
     return ESP_OK;
 }
 
@@ -869,7 +904,7 @@ esp_err_t aic_client_stop(aic_client_handle_t h) {
 
 esp_err_t aic_client_destroy(aic_client_handle_t h) {
     if (!h) return ESP_OK;
-    xEventGroupSetBits(h->events, EV_STOP);
+    if (h->events) xEventGroupSetBits(h->events, EV_STOP);
     if (h->started && !h->sup_exited) {
         /* supervisor was started and is still running: wait for exit flag */
         for (int i = 0; i < 80 && !h->sup_exited; i++) vTaskDelay(pdMS_TO_TICKS(100));
@@ -879,6 +914,7 @@ esp_err_t aic_client_destroy(aic_client_handle_t h) {
         xEventGroupWaitBits(h->events, EV_WORKERS_DONE, pdFALSE, pdFALSE, pdMS_TO_TICKS(8000));
         if (h->workers_alive > 0) return ESP_ERR_TIMEOUT;
     }
+    reap_tasks(h);
     free(h->server_url);
     free(h->credential);
     free(h->wss_url);

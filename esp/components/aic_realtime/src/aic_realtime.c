@@ -24,6 +24,11 @@
 
 static const char *TAG = "aic_realtime";
 
+#define RT_MEM_ERROR(stage) ESP_LOGE(TAG, "%s: internal_free=%u internal_largest=%u psram_free=%u", \
+    stage, (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL), \
+    (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL), \
+    (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT))
+
 #define RT_BLK_SAMPLES   2048
 #define UP_BLOCKS        16
 #define DN_BLOCKS        192
@@ -55,6 +60,20 @@ typedef struct {
     char text[256];
     char status[32];
 } cb_msg_t;
+
+typedef struct {
+    StaticEventGroup_t events;
+    StaticSemaphore_t tx_mutex;
+    StaticSemaphore_t up_sem;
+    StaticQueue_t up_free;
+    StaticQueue_t up_ready;
+    StaticQueue_t dn_free;
+    StaticQueue_t dn_ready;
+    uint8_t up_free_storage[UP_BLOCKS];
+    uint8_t up_ready_storage[UP_BLOCKS];
+    uint8_t dn_free_storage[DN_BLOCKS];
+    uint8_t dn_ready_storage[DN_BLOCKS];
+} rtos_mem_t;
 
 struct aic_realtime {
     char *server_url;
@@ -94,7 +113,10 @@ struct aic_realtime {
     QueueHandle_t q_up_free, q_up_ready;
     QueueHandle_t q_dn_free, q_dn_ready;
     QueueHandle_t q_cb;
+    uint8_t *q_cb_storage;
+    StaticQueue_t *q_cb_struct;
     SemaphoreHandle_t up_sem;
+    rtos_mem_t *rtos_mem;
 
     pcm_block_t up_blocks[UP_BLOCKS];
     pcm_block_t dn_blocks[DN_BLOCKS];
@@ -558,6 +580,7 @@ static void backoff_wait(aic_realtime_handle_t h, int ms) {
 
 static void mgr_task(void *arg) {
     aic_realtime_handle_t h = (aic_realtime_handle_t)arg;
+    ESP_LOGI(TAG, "manager task stack free=%u", (unsigned)uxTaskGetStackHighWaterMark(NULL));
     int backoff_ms = 2000;
 
     for (;;) {
@@ -718,11 +741,13 @@ static void mgr_task(void *arg) {
     set_state(h, AIC_RT_STATE_STOPPED, NULL);
     h->started = false;
     h->mgr_exited = true;
-    vTaskDelete(NULL);
+    // PSRAM 栈不能走自删路径：挂起等待 aic_realtime_destroy 在父任务中删除。
+    for (;;) vTaskSuspend(NULL);
 }
 
 static void cb_task(void *arg) {
     aic_realtime_handle_t h = (aic_realtime_handle_t)arg;
+    ESP_LOGI(TAG, "callback task stack free=%u", (unsigned)uxTaskGetStackHighWaterMark(NULL));
     while (!(xEventGroupGetBits(h->events) & EV_STOP)) {
         cb_msg_t m;
         if (xQueueReceive(h->q_cb, &m, pdMS_TO_TICKS(300)) == pdTRUE) {
@@ -742,7 +767,7 @@ static void cb_task(void *arg) {
     }
     h->cb_alive = 0;
     xEventGroupSetBits(h->events, EV_CB_DONE);
-    vTaskDelete(NULL);
+    for (;;) vTaskSuspend(NULL);
 }
 
 /* ---- Public lifecycle ---- */
@@ -750,17 +775,29 @@ static void cb_task(void *arg) {
 esp_err_t aic_realtime_init(const aic_realtime_config_t *cfg, aic_realtime_handle_t *out) {
     if (!cfg || !out || !cfg->server_url || !cfg->credential || !cfg->model || !cfg->model[0]) return ESP_ERR_INVALID_ARG;
     struct aic_realtime *h = calloc(1, sizeof(*h));
-    if (!h) return ESP_ERR_NO_MEM;
+    if (!h) {
+        RT_MEM_ERROR("realtime object allocation failed");
+        return ESP_ERR_NO_MEM;
+    }
 
     aic_creds_t dc;
     char *cbuf = malloc(4096);
-    if (!cbuf) { free(h); return ESP_ERR_NO_MEM; }
+    if (!cbuf) {
+        RT_MEM_ERROR("credential buffer allocation failed");
+        free(h);
+        return ESP_ERR_NO_MEM;
+    }
     if (!aic_creds_parse(cfg->credential, &dc, cbuf, 4096)) { free(cbuf); free(h); return ESP_ERR_INVALID_ARG; }
 
     size_t bsz = dc.auth_token_len + 16;
     h->bearer = malloc(bsz);
     h->ws_auth_hdr = malloc(dc.auth_token_len + 32);
-    if (!h->bearer || !h->ws_auth_hdr) { free(cbuf); aic_realtime_destroy(h); return ESP_ERR_NO_MEM; }
+    if (!h->bearer || !h->ws_auth_hdr) {
+        RT_MEM_ERROR("authorization allocation failed");
+        free(cbuf);
+        aic_realtime_destroy(h);
+        return ESP_ERR_NO_MEM;
+    }
     snprintf(h->bearer, bsz, "Bearer %s", dc.auth_token);
     snprintf(h->ws_auth_hdr, dc.auth_token_len + 32, "Authorization: %s\r\n", h->bearer);
     free(cbuf);
@@ -776,12 +813,17 @@ esp_err_t aic_realtime_init(const aic_realtime_config_t *cfg, aic_realtime_handl
 
     if (!h->server_url || !h->credential || !h->model ||
         !derive_origins(cfg->server_url, &h->http_origin, &h->ws_origin)) {
+        RT_MEM_ERROR("origin allocation failed");
         aic_realtime_destroy(h);
         return ESP_ERR_NO_MEM;
     }
     size_t cl = strlen(h->http_origin) + 32;
     h->create_url = malloc(cl);
-    if (!h->create_url) { aic_realtime_destroy(h); return ESP_ERR_NO_MEM; }
+    if (!h->create_url) {
+        RT_MEM_ERROR("create URL allocation failed");
+        aic_realtime_destroy(h);
+        return ESP_ERR_NO_MEM;
+    }
     snprintf(h->create_url, cl, "%s/api/ai/realtime", h->http_origin);
 
     h->echo_guard_ms = cfg->echo_guard_ms >= 0 ? cfg->echo_guard_ms : 400;
@@ -793,23 +835,39 @@ esp_err_t aic_realtime_init(const aic_realtime_config_t *cfg, aic_realtime_handl
     h->in_rate = 16000;
     h->out_rate = 24000;
 
-    h->events = xEventGroupCreate();
-    h->tx_mutex = xSemaphoreCreateMutex();
-    h->up_sem = xSemaphoreCreateCounting(UP_BLOCKS, 0);
-    h->q_up_free = xQueueCreate(UP_BLOCKS, sizeof(uint8_t));
-    h->q_up_ready = xQueueCreate(UP_BLOCKS, sizeof(uint8_t));
-    h->q_dn_free = xQueueCreate(DN_BLOCKS, sizeof(uint8_t));
-    h->q_dn_ready = xQueueCreate(DN_BLOCKS, sizeof(uint8_t));
-    h->q_cb = xQueueCreate(32, sizeof(cb_msg_t));
+    /* All remaining RTOS control blocks and queue storage live in PSRAM too.
+     * Dynamic RTOS objects otherwise exhaust internal RAM after NATS + BLE start. */
+    h->rtos_mem = xmem(sizeof(*h->rtos_mem));
+    if (h->rtos_mem) {
+        h->events = xEventGroupCreateStatic(&h->rtos_mem->events);
+        h->tx_mutex = xSemaphoreCreateMutexStatic(&h->rtos_mem->tx_mutex);
+        h->up_sem = xSemaphoreCreateCountingStatic(UP_BLOCKS, 0, &h->rtos_mem->up_sem);
+        h->q_up_free = xQueueCreateStatic(UP_BLOCKS, sizeof(uint8_t), h->rtos_mem->up_free_storage, &h->rtos_mem->up_free);
+        h->q_up_ready = xQueueCreateStatic(UP_BLOCKS, sizeof(uint8_t), h->rtos_mem->up_ready_storage, &h->rtos_mem->up_ready);
+        h->q_dn_free = xQueueCreateStatic(DN_BLOCKS, sizeof(uint8_t), h->rtos_mem->dn_free_storage, &h->rtos_mem->dn_free);
+        h->q_dn_ready = xQueueCreateStatic(DN_BLOCKS, sizeof(uint8_t), h->rtos_mem->dn_ready_storage, &h->rtos_mem->dn_ready);
+    }
+    // 32 条 cb_msg 约 15KB，动态 xQueueCreate 在 BLE 开启后无法从内部 RAM
+    // 找到连续块。静态队列的存储和控制块放 PSRAM，不缩小事件容量。
+    h->q_cb_storage = xmem(32 * sizeof(cb_msg_t));
+    h->q_cb_struct = xmem(sizeof(StaticQueue_t));
+    if (h->q_cb_storage && h->q_cb_struct) {
+        h->q_cb = xQueueCreateStatic(32, sizeof(cb_msg_t), h->q_cb_storage, h->q_cb_struct);
+    }
 
     h->rx_asm = xmem(RX_ASM_CAP + 1);
     h->pcm_scratch = xmem(PCM_SCRATCH_CAP);
     h->ws_arena_mem = xmem(WS_ARENA_CAP);
     h->tx_json = xmem(TX_JSON_CAP);
 
-    if (!h->events || !h->tx_mutex || !h->up_sem || !h->q_up_free || !h->q_up_ready ||
-        !h->q_dn_free || !h->q_dn_ready || !h->q_cb || !h->rx_asm || !h->pcm_scratch ||
+    if (!h->rtos_mem || !h->events || !h->tx_mutex || !h->up_sem || !h->q_up_free || !h->q_up_ready ||
+        !h->q_dn_free || !h->q_dn_ready || !h->q_cb || !h->q_cb_storage || !h->q_cb_struct ||
+        !h->rx_asm || !h->pcm_scratch ||
         !h->ws_arena_mem || !h->tx_json) {
+        RT_MEM_ERROR("event queue or audio buffer allocation failed");
+        ESP_LOGE(TAG, "events=%p tx_mutex=%p up_sem=%p up_free=%p up_ready=%p dn_free=%p dn_ready=%p cb=%p rx=%p scratch=%p arena=%p tx_json=%p",
+                 h->events, h->tx_mutex, h->up_sem, h->q_up_free, h->q_up_ready, h->q_dn_free,
+                 h->q_dn_ready, h->q_cb, h->rx_asm, h->pcm_scratch, h->ws_arena_mem, h->tx_json);
         aic_realtime_destroy(h);
         return ESP_ERR_NO_MEM;
     }
@@ -834,13 +892,16 @@ esp_err_t aic_realtime_start(aic_realtime_handle_t h) {
     h->mgr_exited = false;
     h->cb_alive = 1;
     xEventGroupClearBits(h->events, EV_STOP | EV_CB_DONE);
-    if (xTaskCreate(mgr_task, "aic_rt_mgr", CONFIG_AIC_REALTIME_TASK_STACK, h, 5, &h->mgr_task) != pdPASS) {
+    if (xTaskCreateWithCaps(mgr_task, "aic_rt_mgr", CONFIG_AIC_REALTIME_TASK_STACK, h, 5, &h->mgr_task,
+                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        RT_MEM_ERROR("manager task creation failed");
         h->started = false;
         h->cb_alive = 0;
         return ESP_ERR_NO_MEM;
     }
-    if (xTaskCreate(cb_task, "aic_rt_cb", CONFIG_AIC_REALTIME_CB_STACK, h, 4, &h->cb_task) != pdPASS) {
-        ESP_LOGE(TAG, "cb task create failed");
+    if (xTaskCreateWithCaps(cb_task, "aic_rt_cb", CONFIG_AIC_REALTIME_CB_STACK, h, 4, &h->cb_task,
+                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        RT_MEM_ERROR("callback task creation failed");
         h->cb_alive = 0;
         xEventGroupSetBits(h->events, EV_CB_DONE);
     }
@@ -862,6 +923,10 @@ esp_err_t aic_realtime_destroy(aic_realtime_handle_t h) {
     }
     if ((h->started && !h->mgr_exited) || h->cb_alive != 0) return ESP_ERR_TIMEOUT;
 
+    // 两个任务都在退出后挂起，由这里跨任务删除，PSRAM 栈不走自删。
+    if (h->mgr_task) vTaskDelete(h->mgr_task);
+    if (h->cb_task) vTaskDelete(h->cb_task);
+
     free(h->server_url); free(h->credential); free(h->model);
     free(h->voice); free(h->prompt); free(h->cert_pem);
     free(h->http_origin); free(h->ws_origin); free(h->create_url);
@@ -876,6 +941,9 @@ esp_err_t aic_realtime_destroy(aic_realtime_handle_t h) {
     if (h->q_dn_free) vQueueDelete(h->q_dn_free);
     if (h->q_dn_ready) vQueueDelete(h->q_dn_ready);
     if (h->q_cb) vQueueDelete(h->q_cb);
+    free(h->q_cb_storage);
+    free(h->q_cb_struct);
+    free(h->rtos_mem);
     free(h);
     return ESP_OK;
 }

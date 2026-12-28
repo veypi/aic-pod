@@ -86,7 +86,9 @@ idf.py set-target esp32s3 build
 idf.py -p /dev/cu.usbmodem1101 flash monitor
 ```
 
-启动后同时开启 `hosts_nearby/1` NimBLE 配置服务。iOS `aicHost.nearby.scan/configure` 在同一 BLE 通道完成发现和 Wi-Fi/服务器/设备静态 Key 写回；平台签钥与 Desktop 进程内 Host 一样只走 `/api/nc/ensure`（默认派生，设备页正 TTL 可主动设置独立 Key）。设备 UUID 首次启动生成并存 `aic_nearby` NVS 命名空间。GATT UUID、8 字节分片头与安全边界见 `../docs/reference/nearby.md`。当前 ESP 配置为直接 NATS Host，附属 `relay` 明确返回 unsupported。
+启动后同时开启 `hosts_nearby/1` NimBLE 配置服务。iOS/Desktop `aicHost.nearby.scan/configure` 在同一 BLE 通道完成发现和 Wi-Fi/服务器/设备静态 Key 写回；顶级直连设备由配置方调 `/api/nc/ensure` + `/api/nc/issue`（`ttl_seconds=0` 客户端默认 10 年）续期同一 Host 的独立 Key 后 apply 给 ESP，ESP 自己持 Key 直连 NATS。设备 UUID 由 EFUSE MAC 与固定命名空间经 SHA-256 派生为 UUIDv8，并持久化校验；同一芯片清空 NVS 后仍恢复相同身份，不同芯片刷入同一 factory 镜像也不会共享 Host。主广播只放 flags + Service UUID，完整设备名放 Scan Response，避免 32 字节超载导致不广播。GATT UUID、8 字节分片头与安全边界见 `../docs/reference/nearby.md`。当前 ESP 配置为直接 NATS Host，附属 `relay` 明确返回 unsupported。制作通用 factory 镜像有两条已验证路径：①在擦除整个 NVS 后保持 ROM bootloader、不启动应用，立即 `read_flash` 导出；②用 `esptool merge_bin --fill-flash-size 16MB` 组合当前 bootloader、分区表、全 `0xFF` NVS、初始 OTA data 和应用，其余区域填充 `0xFF`，避免为导出镜像再次破坏当前配对。两种方式都必须逐段比对并确认 NVS 全为 `0xFF`，不得携带连接配置、BLE 配对、射频校准或 `local_irk`。
+
+空配置启动时屏幕立即显示“请打开 ivec.ai / 设备页添加并连接”，不等待 Wi-Fi/IP 事件；未配置时点击不会进入语音状态，未在线时也不会被自动时钟页覆盖。Nearby 在每次 BLE 连接成功后主动发起 Security Request，确保已配对中心重连时先恢复加密，再进行加密写入；对重复配对事件只接受不降低密钥长度、认证和 Secure Connections 等级的新绑定，删除冲突旧 bond 后重试，避免中心端已忘记而设备仍保留旧配对时永久卡在 Write/Notify。若设备重置或刷入空 factory 后，中心端报 `Peer removed pairing information` / GATT discovery 前断连，必须先在系统蓝牙设置中忽略/忘记旧的 AIC ESP32 配对再重试；该操作只清理电脑上的旧配对，不删除平台 Host。
 
 也可通过 USB-Serial-JTAG 串口 REPL（提示符 `aic> `）下发配置并持久化到 NVS（namespace `aic_cfg`，写后自动重启干净生效）：
 
@@ -116,6 +118,7 @@ show_cfg
 - `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=2048`：>2KB 的普通 malloc 优先走 PSRAM。
 - `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y`（关闭 `MBEDTLS_INTERNAL_MEM_ALLOC`）+ `CONFIG_MBEDTLS_DYNAMIC_BUFFER=y`：IDF 默认强制把每条 TLS 约 20KB+ 缓冲分配在内部 SRAM，几条并发 TLS 就会吃光内部 RAM，必须挪到 PSRAM。
 - 内部栈只留给会碰 flash/NVS 擦写或 `vTaskDelete(NULL)` 自删路径的任务；纯网络/外设循环任务（`housekeeping`、`mic_task`、`speaker_task`、`avatar_fetch`）用 `xTaskCreateWithCaps(..., MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)` 分配 PSRAM 栈。
+- Nearby/NimBLE 用 `CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y` 把 host 分配放 PSRAM，任务 TCB 仍留内部 RAM。NATS supervisor 与 Realtime manager/callback 使用 PSRAM 栈，执行 flash/NVS 命令的 NATS worker 保持内部栈；任务退出后挂起并由父生命周期删除/复收，禁止 PSRAM 栈自删；`aic_client_start` 错误必须显式处理。Realtime 的 EventGroup、信号量、上下行队列与 32 条 `cb_msg` 队列全部使用静态 PSRAM 控制块/存储，避免 BLE + NATS 同时上线后内部 RAM 只剩几百字节。Nearby 配置后的 2 秒延时重启复用内部栈 `housekeeping_task`，不再临时创建重启任务。
 
 ### 真机验证补充（2026-12-27 M2）
 
@@ -133,15 +136,16 @@ show_cfg
 
 - 视觉：纯黑 `#05080F`（清除 LVGL 默认主题渐变），**最外层 336px 整屏外框光环**（`lv_arc` 动画，40ms LVGL 定时器驱动：待机呼吸、聆听随麦克风电平跳动、思考旋转弧、说话随输出电平紫青律动、静音暗灰、异常琥珀橙）+ 中央 156px 圆形头像（libwebp `WebPDecoderConfig.use_scaling` 直接缩放解码 + 预乘 alpha 与圆形抗锯齿遮罩合成到屏幕底色）。头像有 **PSRAM 缓存池（16 槽）**：agents 列表拉取后按列表自带 `ico` URL（版本 URL 变化自动失效）后台预拉全部头像进缓存；横滑命中缓存时同毫秒秒切头像（不重复发 JSON 或图片请求），未命中插队优先拉当前选中项；名字 + 底部单焦点 2 行字幕（用户青色 / 助手白色，超时回落到状态词，不再常驻 `0009 BAT` 工程串）；顶部仅显示充电闪电 / 低电 / 静音微图标。
 - 字体：中文统一用 `lv_font_cjk_16`（GB2312 全量），`lv_font_cjk_14` 仅用于时钟页小名字；时钟大数字用内置 `montserrat_48`（`sdkconfig` 已开启）。
+- 空配置引导：启动后立即显示“请打开 ivec.ai / 设备页添加并连接”；不依赖永远不会到来的 IP 事件，未配置点对话按钮也不进入语音，只有 NATS 在线时才允许 3 分钟无操作后切到时钟页。
 - 手势（`ui.c` 在 `PRESSED`/`RELEASED` 按起点位置与位移阈值判定，不依赖未开启的 `LV_USE_GESTURE_RECOGNITION`）：
-  - **单击 = 对话模式开关**：开机或切换 Agent 后进入待机（不自动建会话/不连语音 WS，不消耗模型资源，屏幕提示“点击开始对话”），点击才进入对话模式开始实时对话；对话中再单击退出对话（关 WS 并调用 `DELETE /api/ai/sessions/{id}` 释放云端上游会话，回待机）。**连续 5 分钟没有真实用户语音输入**（以 `user.speech.started`/`user.transcript.final` 计时，环境底噪和助手说话不续期）自动退出对话回待机。静音控制保留在 `voice mute` 工具/命令；
+  - **仅底部「开始对话」按钮 = 对话模式开关（2026-12-29 用户改定，废弃全屏轻点开关）**：头像/名字下方固定一个 `152×40` 胶囊按钮（y 中心 298），待机显示「开始对话」，对话中显示「结束对话」。开机或切换 Agent 后进入待机（不自动建会话/不连语音 WS，不消耗模型资源，字幕提示“点下方按钮开始对话”），点该按钮才进入对话；对话中再点它退出对话（关 WS 并调用 `DELETE /api/ai/sessions/{id}` 释放云端上游会话，回待机）。**全屏背景轻点不再触发任何对话动作**，避免横滑切头像、竖滑调音量时手势未满阈值被误判为轻点而误开对话。按钮 label 状态由 `enter_conversation`/`exit_conversation` 经 `ui_set_conversation_active` 同步。**连续 5 分钟没有真实用户语音输入**（以 `user.speech.started`/`user.transcript.final` 计时，环境底噪和助手说话不续期）自动退出对话回待机。静音控制保留在 `voice mute` 工具/命令；
   - **左半区上下滑**：音量 ±10（弹数字+进度条，1s 防抖后写 NVS）；**右半区上下滑**：亮度 ±15（下限 10%，同样防抖持久化 `bright`）；
   - **左右横滑**：循环切换 agents 列表中的下一个/上一个 Agent（只换当前头像与名字，不显示列表；`agent_ctrl` 后台拉取 `/api/ai/agents` 列表并调 `aic_realtime_set_agent` 重建会话、通知头像任务拉新头像，选中 `rt_agent` 持久化）；
   - **长按 2 秒**（外圈进度环）：请求安全软关机。插着 USB 充电时不执行假断电而是提示“请先拔掉 USB”；电池供电下拉高 GPIO47 保持 **5.5s**（本地 BSP 将 `BOARD_PW_OFF_HOLD_MS` 从 3500 调到 5500，3.5s 在部分电源键芯片批次上偏临界不触发断电）模拟长按电源键；若仍返回（断电未生效）自动恢复主界面并提示“关机未生效，请重试”，绝不把 housekeeping 永久挂起卡死屏幕。
   - 无操作 30s 自动降背光到 20%（触摸或语音活动恢复），无操作 3 分钟且空闲在线自动切到**时钟表盘页**（UTC+8 由 `/api/time` 偏移计算，秒进度外环；触摸即回主界面）。
 - NVS 单写者纪律：`housekeeping_task` 保持**内部 RAM 栈**并独占所有用户偏好 NVS 落盘；UI 回调在 LVGL worker（PSRAM 栈）上运行，禁止在 LVGL 回调或 PSRAM 栈任务里做 NVS 写入。
 - 内部 RAM 栈预算：WS 任务栈必须开 `CONFIG_ESP_WS_CLIENT_TASK_STACK_IN_EXT_RAM=y`（两个 WS 任务省 16KB 内部栈，否则云端 HTTPS/WSS 并发时出现 `Error create websocket task`）；LVGL worker 栈放 PSRAM 且大小为 16KB（`adapter_cfg.task_stack_size`）；头像解码任务钉在 CPU1 避免抢 Wi-Fi/LVGL 所在 CPU0。
-- 串口调试手势模拟：`swipe <l|r|tap|vu_l|vd_l|vu_r|vd_r>`（直接调用与触摸相同的 `ui_action_handler`）。配网二维码暂未实现，后续纳入 `aic-pod` 统一设备发现流程设计。
+- 串口调试手势模拟：`swipe <l|r|tap|vu_l|vd_l|vu_r|vd_r>`（直接调用与触摸相同的 `ui_action_handler`；其中 `tap` 模拟底部对话按钮点击）。配网二维码暂未实现，后续纳入 `aic-pod` 统一设备发现流程设计。
 
 ## 真机验证记录（2026-12-27）
 
@@ -160,7 +164,7 @@ show_cfg
 
 ## 当前边界与下一步
 
-- 当前固件通过**串口 REPL 明文下发凭证**做开发联调（长期凭证已持久化到 NVS）；生产凭证下发将切换到 `aic_prov_ble`（BLE 加密下发 Wi-Fi + server_url + credential）。
+- 串口 REPL 明文下发凭证仅用于开发联调；`aic_nearby` 已提供 BLE 加密配置通道，可写回 Wi-Fi + server_origin + credential。长期凭证持久化到 NVS，重复 Nearby 配置复用 Host 并续期，不执行 Reset。
 - 语音对话走独立的 `aic_realtime` 组件直连 AIC Realtime WS（`driver` 由云端按 `model` kind 派生为 `native`，流式 PCM16），不在 `aic_client` 内耦合音频或 UI。
 - 协议与版本字段：CONNECT `name` 固定上报 `aic/1/<host_id>`（协议版本 `1`），caps 上报 `client_version`（默认 `CONFIG_AIC_CLIENT_DEFAULT_VERSION`，纯展示原样上报），以 `device_type="esp32"` 标识设备形态。
 - 原始 16MB 小智固件完整备份保留在 `/Users/veypi/workspace/esp/backup/smartring-plus-full-16MB.bin`，可随时刷回。

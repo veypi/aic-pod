@@ -27,6 +27,15 @@ typedef struct {
 
 int aic_nearby_config_start(const aic_nearby_config_t *config);
 
+typedef struct {
+    int advertising;
+    int connected;
+    int notifying;
+} aic_nearby_status_t;
+
+const char *aic_nearby_config_device_uuid(void);
+void aic_nearby_config_status(aic_nearby_status_t *status);
+
 #ifdef __cplusplus
 }
 #endif

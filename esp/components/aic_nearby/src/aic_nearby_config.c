@@ -5,8 +5,8 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "esp_nimble_hci.h"
-#include "esp_random.h"
+#include "esp_mac.h"
+#include "aic_sha256.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 
@@ -15,6 +15,7 @@
 #include "host/ble_att.h"
 #include "host/ble_gap.h"
 #include "host/ble_gatt.h"
+#include "host/ble_store.h"
 #include "host/ble_hs.h"
 #include "host/ble_uuid.h"
 #include "services/gap/ble_svc_gap.h"
@@ -59,6 +60,8 @@ static bool response_notify;
 
 static int command_access(uint16_t conn_handle, uint16_t attr_handle,
                           struct ble_gatt_access_ctxt *ctxt, void *arg);
+static int response_access(uint16_t conn_handle, uint16_t attr_handle,
+                           struct ble_gatt_access_ctxt *ctxt, void *arg);
 
 static const struct ble_gatt_svc_def services[] = {
     {
@@ -72,9 +75,10 @@ static const struct ble_gatt_svc_def services[] = {
             },
             {
                 .uuid = &response_uuid.u,
-                .access_cb = NULL,
+                // NimBLE 即使纯 Notify 也要求 access_cb 非 NULL；实际读写明确拒绝。
+                .access_cb = response_access,
                 .val_handle = &response_handle,
-                .flags = BLE_GATT_CHR_F_NOTIFY | BLE_GATT_CHR_F_READ_ENC,
+                .flags = BLE_GATT_CHR_F_NOTIFY,
             },
             {0},
         },
@@ -83,26 +87,40 @@ static const struct ble_gatt_svc_def services[] = {
 };
 
 static int load_identity(void) {
+    /* Hardware identity: UUIDv8 = first 16 bytes of SHA-256(namespace || EFUSE MAC),
+     * with RFC 4122 version/variant bits. Full NVS reset therefore restores the
+     * same Host identity on this chip, while cloned factory images cannot collide
+     * on another chip. No random UUID fallback: an EFUSE failure stays visible. */
+    static const char namespace[] = "aic/esp32/device_uuid/v1";
+    uint8_t mac[6];
+    esp_err_t err = esp_efuse_mac_get_default(mac);
+    if (err != ESP_OK) return err;
+    aic_sha256_ctx_t hash;
+    uint8_t raw[32];
+    aic_sha256_init(&hash);
+    aic_sha256_update(&hash, (const uint8_t *)namespace, sizeof(namespace) - 1);
+    aic_sha256_update(&hash, mac, sizeof(mac));
+    aic_sha256_final(&hash, raw);
+    raw[6] = (raw[6] & 0x0f) | 0x80;
+    raw[8] = (raw[8] & 0x3f) | 0x80;
+    char expected[37];
+    snprintf(expected, sizeof(expected),
+             "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+             raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
+             raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15]);
+
     nvs_handle_t nvs;
-    esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &nvs);
+    err = nvs_open(NVS_NS, NVS_READWRITE, &nvs);
     if (err != ESP_OK) return err;
     size_t len = sizeof(device_uuid);
-    if (nvs_get_str(nvs, "uuid", device_uuid, &len) != ESP_OK || len < 33) {
-        uint8_t raw[16];
-        esp_fill_random(raw, sizeof(raw));
-        raw[6] = (raw[6] & 0x0f) | 0x40;
-        raw[8] = (raw[8] & 0x3f) | 0x80;
-        snprintf(device_uuid, sizeof(device_uuid),
-                 "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-                 raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
-                 raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15]);
+    esp_err_t read_err = nvs_get_str(nvs, "uuid", device_uuid, &len);
+    if (read_err != ESP_OK || len != sizeof(device_uuid) || strcmp(device_uuid, expected) != 0) {
+        snprintf(device_uuid, sizeof(device_uuid), "%s", expected);
         err = nvs_set_str(nvs, "uuid", device_uuid);
-        if (err != ESP_OK) { nvs_close(nvs); return err; }
+        if (err == ESP_OK) err = nvs_commit(nvs);
     }
-    err = nvs_commit(nvs);
     nvs_close(nvs);
-    if (err != ESP_OK) return err;
-    return ESP_OK;
+    return err;
 }
 
 static cJSON *json_string(cJSON *object, const char *key) {
@@ -220,17 +238,63 @@ static int command_access(uint16_t conn_handle, uint16_t attr_handle,
     return 0;
 }
 
+static int response_access(uint16_t conn_handle, uint16_t attr_handle,
+                           struct ble_gatt_access_ctxt *ctxt, void *arg) {
+    (void)conn_handle; (void)attr_handle; (void)ctxt; (void)arg;
+    return BLE_ATT_ERR_REQ_NOT_SUPPORTED;
+}
+
 static int gap_event(struct ble_gap_event *event, void *arg) {
     (void)arg;
     switch (event->type) {
     case BLE_GAP_EVENT_CONNECT:
-        if (event->connect.status != 0) {
+        ESP_LOGI(TAG, "BLE connect status=%d conn_handle=%d", event->connect.status, event->connect.conn_handle);
+        if (event->connect.status == 0) {
+            /* As peripheral, explicitly send a Security Request on every connection.
+             * The first encrypted write can trigger initial pairing, but a bonded
+             * reconnect may otherwise leave CoreBluetooth waiting in Write(). */
+            int rc = ble_gap_security_initiate(event->connect.conn_handle);
+            ESP_LOGI(TAG, "BLE security request rc=%d", rc);
+            if (rc != 0 && rc != BLE_HS_EALREADY) {
+                ESP_LOGW(TAG, "BLE security initiation failed: %d", rc);
+            }
+        } else {
             ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL, BLE_HS_FOREVER,
                               &(struct ble_gap_adv_params){.conn_mode = BLE_GAP_CONN_MODE_UND,
                                                            .disc_mode = BLE_GAP_DISC_MODE_GEN}, gap_event, NULL);
         }
         break;
+    case BLE_GAP_EVENT_ENC_CHANGE: {
+        struct ble_gap_conn_desc desc;
+        int encrypted = 0;
+        if (ble_gap_conn_find(event->enc_change.conn_handle, &desc) == 0) {
+            encrypted = desc.sec_state.encrypted;
+        }
+        ESP_LOGI(TAG, "BLE encryption change status=%d encrypted=%d", event->enc_change.status, encrypted);
+        break;
+    }
+    case BLE_GAP_EVENT_REPEAT_PAIRING: {
+        /* A central may have forgotten its bond while this peripheral still has
+         * the old one. Retry only when the new link keeps bonding and does not
+         * downgrade key size, authentication, or Secure Connections. */
+        struct ble_gap_repeat_pairing *rp = &event->repeat_pairing;
+        if (!rp->new_bonding || rp->new_key_size < rp->cur_key_size ||
+            (rp->cur_authenticated && !rp->new_authenticated) ||
+            (rp->cur_sc && !rp->new_sc)) {
+            ESP_LOGW(TAG, "BLE repeat pairing rejected: security downgrade");
+            return BLE_GAP_REPEAT_PAIRING_IGNORE;
+        }
+        struct ble_gap_conn_desc desc;
+        if (ble_gap_conn_find(rp->conn_handle, &desc) != 0 ||
+            ble_store_util_delete_peer(&desc.peer_id_addr) != 0) {
+            ESP_LOGW(TAG, "BLE repeat pairing old bond removal failed");
+            return BLE_GAP_REPEAT_PAIRING_IGNORE;
+        }
+        ESP_LOGW(TAG, "BLE repeat pairing replacing stale bond");
+        return BLE_GAP_REPEAT_PAIRING_RETRY;
+    }
     case BLE_GAP_EVENT_DISCONNECT:
+        ESP_LOGI(TAG, "BLE disconnect reason=%d", event->disconnect.reason);
         response_conn = BLE_HS_CONN_HANDLE_NONE;
         response_notify = false;
         aic_nearby_assembler_reset(&assembler);
@@ -251,20 +315,26 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
 }
 
 static void advertise(void) {
+    /* Legacy AD 主广播最多 31 字节：flags(3) + UUID128(18) + 完整名称会超限。
+     * 名称放 Scan Response，主广播保留服务过滤所需 UUID；否则 "AIC ESP32"
+     * 总计 32 字节，set_fields 失败后设备完全不会进入可发现状态。 */
     struct ble_hs_adv_fields fields = {0};
     fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
-    fields.name = (uint8_t *)device_name;
-    fields.name_len = strlen(device_name);
-    fields.name_is_complete = 1;
     fields.uuids128 = (ble_uuid128_t *)&service_uuid;
     fields.num_uuids128 = 1;
     fields.uuids128_is_complete = 1;
-    if (ble_gap_adv_set_fields(&fields) != 0) return;
+    struct ble_hs_adv_fields response_fields = {0};
+    response_fields.name = (uint8_t *)device_name;
+    response_fields.name_len = strlen(device_name);
+    response_fields.name_is_complete = 1;
+    int rc = ble_gap_adv_set_fields(&fields);
+    if (rc == 0) rc = ble_gap_adv_rsp_set_fields(&response_fields);
     struct ble_gap_adv_params params = {
         .conn_mode = BLE_GAP_CONN_MODE_UND,
         .disc_mode = BLE_GAP_DISC_MODE_GEN,
     };
-    ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL, BLE_HS_FOREVER, &params, gap_event, NULL);
+    if (rc == 0) rc = ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL, BLE_HS_FOREVER, &params, gap_event, NULL);
+    if (rc != 0) ESP_LOGE(TAG, "nearby BLE advertising failed: %d", rc);
 }
 
 static void on_sync(void) {
@@ -281,6 +351,17 @@ static void host_task(void *param) {
     nimble_port_freertos_deinit();
 }
 
+const char *aic_nearby_config_device_uuid(void) {
+    return device_uuid;
+}
+
+void aic_nearby_config_status(aic_nearby_status_t *status) {
+    if (!status) return;
+    status->advertising = ble_gap_adv_active();
+    status->connected = response_conn != BLE_HS_CONN_HANDLE_NONE;
+    status->notifying = response_notify;
+}
+
 int aic_nearby_config_start(const aic_nearby_config_t *config) {
     if (!config || work_queue) return ESP_ERR_INVALID_STATE;
     snprintf(device_name, sizeof(device_name), "%s", config->device_name ? config->device_name : "AIC Device");
@@ -288,7 +369,11 @@ int aic_nearby_config_start(const aic_nearby_config_t *config) {
     snprintf(client_os, sizeof(client_os), "%s", config->client_os ? config->client_os : "esp32");
     apply_callback = config->on_apply;
     apply_ctx = config->ctx;
-    if (load_identity() != ESP_OK) return ESP_FAIL;
+    esp_err_t err = load_identity();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "nearby identity load failed: %s", esp_err_to_name(err));
+        return err;
+    }
     rx_buffer = heap_caps_malloc(RX_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!rx_buffer) rx_buffer = malloc(RX_CAP);
     if (!rx_buffer) return ESP_ERR_NO_MEM;
@@ -297,9 +382,13 @@ int aic_nearby_config_start(const aic_nearby_config_t *config) {
     if (!work_queue) return ESP_ERR_NO_MEM;
     if (xTaskCreate(nearby_worker, "nearby_cfg", 6144, NULL, 5, NULL) != pdPASS) return ESP_ERR_NO_MEM;
 
-    esp_err_t err = esp_nimble_hci_init();
-    if (err != ESP_OK) return err;
-    nimble_port_init();
+    // 当前 IDF 的 nimble_port_init 已串联 controller init/enable、HCI 与 host
+    // 初始化；外层再调 esp_bt_controller_* 或 esp_nimble_hci_init 都是重复初始化。
+    err = nimble_port_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "NimBLE port init failed: %s", esp_err_to_name(err));
+        return err;
+    }
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.sm_bonding = 1;
@@ -308,12 +397,24 @@ int aic_nearby_config_start(const aic_nearby_config_t *config) {
     ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
     ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    /* 必须注册 store_status_cb：默认 NULL 时 NimBLE ble_store_status 在满表/容量检查
+     * 返回 BLE_HS_ENOTSUP，新中心配对在第一包就被拒（Pairing Failed Unspecified），
+     * 而已有 bond 中心走 repeat pairing 先删旧 bond 不受影响。ble_store_util_status_rr
+     * 让 NimBLE 在 overflow 时按 round-robin 清理最旧 bond，与官方示例一致。 */
+    ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
     ble_svc_gap_init();
     ble_svc_gatt_init();
     ble_svc_gap_device_name_set(device_name);
     int rc = ble_gatts_count_cfg(services);
-    if (rc == 0) rc = ble_gatts_add_svcs(services);
-    if (rc != 0) return ESP_FAIL;
+    if (rc != 0) {
+        ESP_LOGE(TAG, "nearby GATT count config failed: %d", rc);
+        return ESP_FAIL;
+    }
+    rc = ble_gatts_add_svcs(services);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "nearby GATT add services failed: %d", rc);
+        return ESP_FAIL;
+    }
     nimble_port_freertos_init(host_task);
     return ESP_OK;
 }

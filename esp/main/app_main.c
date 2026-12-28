@@ -59,7 +59,7 @@ static char g_voice_id[48] = "";
 static volatile int g_user_bright = 80;
 static int s_applied_bright = 80;
 static volatile int64_t s_last_active_ms = 0;
-static volatile bool g_conv_mode = false;           /* standby until user taps */
+static volatile bool g_conv_mode = false;           /* standby until user presses the talk button */
 static volatile int64_t s_last_user_input_ms = 0;   /* last real user speech input time */
 
 #define CONV_IDLE_TIMEOUT_MS (5LL * 60LL * 1000LL) /* 5 min without user speech input -> exit */
@@ -68,6 +68,7 @@ static volatile bool s_nv_bright_dirty = false;
 static volatile bool s_nv_agent_dirty = false;
 static volatile int64_t s_nv_dirty_ms = 0;
 static volatile bool s_shutdown_req = false;
+static volatile int64_t s_nearby_reboot_at_ms = 0;
 static QueueHandle_t s_agent_q = NULL;
 static aic_agent_item_t s_agents[16];
 static int s_agent_count = 0;
@@ -81,41 +82,57 @@ static void schedule_reboot(void) {
     esp_restart();
 }
 
-static void nearby_reboot_task(void *arg) {
-    (void)arg;
-    /* Let the final BLE apply response drain before rebooting into direct NATS mode. */
-    vTaskDelay(pdMS_TO_TICKS(2000));
-    schedule_reboot();
-}
-
 static int nearby_apply(void *ctx, const aic_nearby_apply_t *configuration) {
     (void)ctx;
     if (!configuration || strlen(configuration->server_origin) >= sizeof(g_server_url) ||
         strlen(configuration->credential) >= sizeof(g_credential) ||
         strlen(configuration->wifi_ssid) >= 32 || strlen(configuration->wifi_password) > 63 ||
-        strlen(configuration->parent_host_id) > 36) return -1;
+        strlen(configuration->parent_host_id) > 36) {
+        ESP_LOGW(TAG, "nearby apply rejected: invalid field length");
+        return -1;
+    }
     if (configuration->credential[0]) {
         char credential_storage[2048];
         aic_creds_t parsed;
-        if (!aic_creds_parse(configuration->credential, &parsed, credential_storage, sizeof(credential_storage))) return -1;
+        if (!aic_creds_parse(configuration->credential, &parsed, credential_storage, sizeof(credential_storage))) {
+            ESP_LOGW(TAG, "nearby apply rejected: credential parse failed");
+            return -1;
+        }
         snprintf(g_server_url, sizeof(g_server_url), "%s", configuration->server_origin);
         snprintf(g_credential, sizeof(g_credential), "%s", configuration->credential);
-        nvs_set_str(g_nvs, "server_url", g_server_url);
-        nvs_set_str(g_nvs, "cred", g_credential);
+        esp_err_t err = nvs_set_str(g_nvs, "server_url", g_server_url);
+        if (err == ESP_OK) err = nvs_set_str(g_nvs, "cred", g_credential);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "nearby apply NVS write failed: %s", esp_err_to_name(err));
+            return -1;
+        }
         nvs_erase_key(g_nvs, "parent_id");
     } else if (configuration->parent_host_id[0]) {
         /* ESP attached execution is not implemented: fail before erasing a working direct credential. */
+        ESP_LOGW(TAG, "nearby apply rejected: attached mode is unsupported");
         return -1;
     } else {
+        ESP_LOGW(TAG, "nearby apply rejected: direct credential is empty");
         return -1;
     }
     if (configuration->wifi_ssid[0]) {
         snprintf(g_wifi_ssid, sizeof(g_wifi_ssid), "%s", configuration->wifi_ssid);
-        nvs_set_str(g_nvs, "wifi_ssid", configuration->wifi_ssid);
-        nvs_set_str(g_nvs, "wifi_pass", configuration->wifi_password);
+        esp_err_t err = nvs_set_str(g_nvs, "wifi_ssid", configuration->wifi_ssid);
+        if (err == ESP_OK) err = nvs_set_str(g_nvs, "wifi_pass", configuration->wifi_password);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "nearby apply Wi-Fi NVS write failed: %s", esp_err_to_name(err));
+            return -1;
+        }
     }
-    if (nvs_commit(g_nvs) != ESP_OK) return -1;
-    return xTaskCreate(nearby_reboot_task, "nearby_reboot", 2048, NULL, 3, NULL) == pdPASS ? 0 : -1;
+    esp_err_t err = nvs_commit(g_nvs);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "nearby apply NVS commit failed: %s", esp_err_to_name(err));
+        return -1;
+    }
+    /* Let the existing housekeeping task reboot after the final BLE response drains.
+     * A separate 2 KiB reboot task can fail when BLE + realtime occupy internal RAM. */
+    s_nearby_reboot_at_ms = esp_timer_get_time() / 1000LL + 2000;
+    return 0;
 }
 
 /* ---- serial REPL provisioning commands ---- */
@@ -186,6 +203,11 @@ static int cmd_show_cfg(int argc, char **argv) {
     printf("rt_agent   : %s\n", g_rt_agent);
     printf("voice      : %s\n", g_voice_id[0] ? g_voice_id : "(default)");
     printf("nats_state : %d, rt_state : %d\n", (int)aic_client_state(g_client), (int)aic_realtime_state(g_rt));
+    aic_nearby_status_t nearby_status;
+    aic_nearby_config_status(&nearby_status);
+    printf("device_uuid: %s\n", aic_nearby_config_device_uuid());
+    printf("nearby     : advertising=%d connected=%d notifying=%d\n",
+           nearby_status.advertising, nearby_status.connected, nearby_status.notifying);
     return 0;
 }
 
@@ -298,6 +320,15 @@ static void wifi_init_sta(void) {
 
 /* ---- UI helpers ---- */
 
+static bool device_is_configured(void) {
+    return g_server_url[0] && g_credential[0];
+}
+
+static void show_setup_guide(void) {
+    ui_set_phase(UI_PHASE_IDLE);
+    ui_set_status("请打开 ivec.ai\n设备页添加并连接");
+}
+
 static void mark_user_active(void) {
     s_last_active_ms = esp_timer_get_time() / 1000LL;
     if (s_applied_bright != g_user_bright) {
@@ -318,6 +349,7 @@ static void enter_conversation(void) {
     s_last_active_ms = now;
     s_last_user_input_ms = now;
     g_conv_mode = true;
+    ui_set_conversation_active(true);
     if (ui_current_view() != UI_VIEW_MAIN) ui_show_view(UI_VIEW_MAIN);
     ui_set_phase(UI_PHASE_BOOT);
     ui_set_status("正在准备语音…");
@@ -328,7 +360,7 @@ static void exit_conversation(const char *toast_text) {
     g_conv_mode = false;
     if (g_rt) aic_realtime_set_conversation_enabled(g_rt, false);
     ui_set_phase(UI_PHASE_IDLE);
-    ui_set_status("点击开始对话");
+    ui_set_status("点下方按钮开始对话");
     if (toast_text) ui_show_toast(toast_text, 0x94A3B8);
 }
 
@@ -340,7 +372,12 @@ static void ui_action_handler(ui_action_t act, int arg, void *user) {
             mark_user_active();
             break;
         case UI_ACT_TAP:
-            /* Tap is the conversation mode switch: standby -> enter, active -> exit. */
+            /* 现在仅由底部「开始/结束对话」按钮发出；全屏背景轻点不会走到这里。 */
+            mark_user_active();
+            if (!device_is_configured()) {
+                show_setup_guide();
+                break;
+            }
             if (!g_conv_mode) enter_conversation();
             else exit_conversation("已退出对话");
             break;
@@ -618,7 +655,7 @@ static void agent_ctrl_task(void *arg) {
         /* Switching agent never auto-starts a conversation: go back to standby first. */
         exit_conversation(NULL);
         ui_set_agent_name(new_name[0] ? new_name : new_id);
-        ui_set_status("点击开始对话");
+        ui_set_status("点下方按钮开始对话");
 
         if (g_rt) aic_realtime_set_agent(g_rt, new_id);
         apply_cached_avatar(new_id, new_name);
@@ -631,8 +668,9 @@ static void agent_ctrl_task(void *arg) {
 static void on_rt_state(aic_rt_state_t st, const char *detail, void *user) {
     (void)user; (void)detail;
     if (!g_conv_mode || st == AIC_RT_STATE_STOPPED) {
+        ui_set_conversation_active(false);
         ui_set_phase(UI_PHASE_IDLE);
-        ui_set_status("点击开始对话");
+        ui_set_status("点下方按钮开始对话");
         return;
     }
     switch (st) {
@@ -845,10 +883,14 @@ static int tool_voice(aic_cmd_ctx_t *ctx) {
 
 static void start_stacks_if_ready(void) {
     bool ip_ok = (xEventGroupGetBits(g_evt) & EVT_GOT_IP) != 0;
-    if (!ip_ok || !g_server_url[0] || !g_credential[0]) {
+    if (!ip_ok || !device_is_configured()) {
         ESP_LOGI(TAG, "stacks idle (ip=%d server=%d cred=%d)", (int)ip_ok, g_server_url[0] != 0, g_credential[0] != 0);
-        ui_set_phase(UI_PHASE_IDLE);
-        ui_set_status(g_credential[0] ? "正在连接网络…" : "请配置设备后使用");
+        if (!device_is_configured()) {
+            show_setup_guide();
+        } else {
+            ui_set_phase(UI_PHASE_IDLE);
+            ui_set_status("正在连接网络…");
+        }
         return;
     }
     if (!g_client) {
@@ -857,14 +899,21 @@ static void start_stacks_if_ready(void) {
             .credential = g_credential,
             .device_type = "esp32",
         };
-        if (aic_client_init(&ccfg, &g_client) == ESP_OK) {
+        esp_err_t client_err = aic_client_init(&ccfg, &g_client);
+        if (client_err == ESP_OK) {
             aic_client_register_cmd(g_client, &(aic_cmd_entry_t){
                 .name = "sysinfo", .help = "Show device system & network status", .run = tool_sysinfo});
             aic_client_register_cmd(g_client, &(aic_cmd_entry_t){
                 .name = "board", .help = "Board controls: info|battery|volume|screen brightness|screen message", .run = tool_board});
             aic_client_register_cmd(g_client, &(aic_cmd_entry_t){
                 .name = "voice", .help = "Voice controls: status|mute|interrupt|ask --text ...", .run = tool_voice});
-            aic_client_start(g_client);
+            esp_err_t start_err = aic_client_start(g_client);
+            if (start_err != ESP_OK) {
+                ESP_LOGE(TAG, "NATS client start failed: %s", esp_err_to_name(start_err));
+                if (aic_client_destroy(g_client) == ESP_OK) g_client = NULL;
+            }
+        } else {
+            ESP_LOGE(TAG, "NATS client init failed: %s", esp_err_to_name(client_err));
         }
     }
 
@@ -880,14 +929,17 @@ static void start_stacks_if_ready(void) {
             .on_state = on_rt_state,
             .on_event = on_rt_event,
         };
-        if (aic_realtime_init(&rcfg, &g_rt) == ESP_OK) {
+        esp_err_t realtime_err = aic_realtime_init(&rcfg, &g_rt);
+        if (realtime_err == ESP_OK) {
             aic_realtime_set_conversation_enabled(g_rt, g_conv_mode); /* default OFF: no auto session */
             aic_realtime_start(g_rt);
             audio_io_start(g_rt);
             if (!g_conv_mode) {
                 ui_set_phase(UI_PHASE_IDLE);
-                ui_set_status("点击开始对话");
+                ui_set_status("点下方按钮开始对话");
             }
+        } else {
+            ESP_LOGE(TAG, "realtime init failed: %s", esp_err_to_name(realtime_err));
         }
     }
 
@@ -930,6 +982,10 @@ static void housekeeping_task(void *arg) {
         if (bits & EVT_NET_READY_START) start_stacks_if_ready();
 
         int64_t now = esp_timer_get_time() / 1000LL;
+        if (s_nearby_reboot_at_ms && now >= s_nearby_reboot_at_ms) {
+            s_nearby_reboot_at_ms = 0;
+            schedule_reboot();
+        }
         maybe_start_avatar_impl((xEventGroupGetBits(g_evt) & EVT_GOT_IP) != 0);
 
         /* Auto-exit conversation after 5 minutes without real user speech input */
@@ -985,7 +1041,8 @@ static void housekeeping_task(void *arg) {
             s_applied_bright = target_b;
             bsp_display_backlight_set((uint8_t)target_b);
         }
-        if (!active && (now - s_last_active_ms > 180000) &&
+        if (g_client && aic_client_state(g_client) == AIC_CLIENT_ONLINE &&
+            !active && (now - s_last_active_ms > 180000) &&
             ui_current_view() == UI_VIEW_MAIN) {
             ui_show_view(UI_VIEW_CLOCK);
         }
@@ -1056,6 +1113,9 @@ void app_main(void) {
     esp_err_t nearby_err = aic_nearby_config_start(&nearby_config);
     if (nearby_err != ESP_OK) ESP_LOGE(TAG, "nearby BLE configuration failed: %s", esp_err_to_name(nearby_err));
     wifi_init_sta();
+    /* Empty NVS never produces an IP event: publish the setup guide explicitly
+     * instead of leaving ui.c's initial "正在启动…" on screen forever. */
+    start_stacks_if_ready();
     printf("\nAIC ESP firmware ready (voice=native). Serial: show_cfg, set_server, set_key, set_wifi, set_rt_model, set_rt_agent, reboot\n");
 
     /* agent_ctrl does no flash/NVS writes (housekeeping persists NVS): PSRAM stack saves 8KB internal */

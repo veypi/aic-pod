@@ -26,7 +26,7 @@ typedef enum {
 
 typedef enum {
     UI_ACT_USER_ACTIVE = 0,   /* any touch-down: wake backlight / exit clock view */
-    UI_ACT_TAP,               /* tap on main view (app decides interrupt vs mic mute) */
+    UI_ACT_TAP,               /* 下方「开始/结束对话」按钮点击（全屏背景轻点不再触发对话） */
     UI_ACT_VOLUME_STEP,       /* arg: +10 / -10 (left-half vertical swipe) */
     UI_ACT_BRIGHT_STEP,       /* arg: +15 / -15 (right-half vertical swipe) */
     UI_ACT_AGENT_PREV,        /* swipe right: previous agent */
@@ -42,6 +42,7 @@ void ui_set_agent(const char *name, const uint16_t *pixels565);
 void ui_set_agent_name(const char *name);
 void ui_set_phase(ui_phase_t phase);
 void ui_set_status(const char *text);
+void ui_set_conversation_active(bool active);
 
 void ui_set_user_text(const char *text);
 void ui_clear_assist(void);
