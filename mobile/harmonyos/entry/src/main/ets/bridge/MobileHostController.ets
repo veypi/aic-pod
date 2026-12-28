@@ -11,8 +11,11 @@ import { normalizeServer } from '../shared/Models';
 import { MobileFsBridge } from './MobileFsBridge';
 import { MobileNativeMethods } from './MobileNativeMethods';
 import {
+  DEFAULT_HOST_ISSUE_TTL_SECONDS,
   MobileHostError,
   buildErrorEnvelope,
+  buildHostEnsureBody,
+  buildHostIssueBody,
   buildReceiveScript,
   buildReplyEnvelope,
   buildStartScript,
@@ -20,7 +23,8 @@ import {
   buildTickScript,
   normalizeAgentVersion,
   parseCompositeCredential,
-  parseMobileHostMessage
+  parseMobileHostMessage,
+  shouldReuseLocalComposite
 } from './MobileHostProtocol';
 
 const DOMAIN: number = 0xA1C0;
@@ -42,11 +46,20 @@ export class MobileHostForegroundBus {
   }
 }
 
-interface EnsurePayload {
+interface EnsureHostPayload {
   hostId: string;
-  credential: string;
-  reused: boolean;
+  hostRef: string;
   uid: string;
+}
+
+interface IssueHostPayload {
+  hostId: string;
+  hostRef: string;
+  uid: string;
+  keyId: string;
+  version: number;
+  expiresAt: string;
+  credential: string;
 }
 
 /** ArkWeb javaScriptProxy 桥对象：对象名 aicMobileHostBridge，方法固定 ["post"]。 */
@@ -89,6 +102,7 @@ export class MobileHostController {
   private tickTimer: number = -1;
   private retryTimer: number = -1;
   private retryDelayMs: number = 3000;
+  private pendingForceIssue: boolean = false;
 
   onStatusChange: (statusJSON: string) => void = (_statusJSON: string): void => {};
 
@@ -135,6 +149,8 @@ export class MobileHostController {
     this.desiredKey = key;
     this.desiredServer = server.replace(/\/+$/, '');
     this.desiredUid = uid;
+    this.pendingForceIssue = false;
+    this.retryDelayMs = 3000;
     this.beginEnsure();
   }
 
@@ -160,6 +176,7 @@ export class MobileHostController {
     this.configJSON = '';
     this.generation += 1;
     this.retryDelayMs = 3000;
+    this.pendingForceIssue = false;
     this.stopTickTimer();
     this.clearRetryTimer();
     if (this.pageLoaded) {
@@ -170,7 +187,8 @@ export class MobileHostController {
     hilog.info(DOMAIN, TAG, 'mobile js host stopped');
   }
 
-  private beginEnsure(): void {
+  private beginEnsure(forceIssue: boolean = false): void {
+    this.pendingForceIssue = this.pendingForceIssue || forceIssue;
     this.generation += 1;
     this.running = false;
     this.configJSON = '';
@@ -180,10 +198,32 @@ export class MobileHostController {
     if (this.pageLoaded) {
       this.controller.runJavaScript(buildStopScript()).catch((): void => {});
     }
-    this.runEnsure(this.generation);
+    this.runEnsure(this.generation, this.pendingForceIssue);
   }
 
-  private async runEnsure(gen: number): Promise<void> {
+  private scheduleCredentialRecovery(): void {
+    if (this.pendingForceIssue || this.desiredKey.length === 0) {
+      return;
+    }
+    this.pendingForceIssue = true;
+    this.generation += 1;
+    this.running = false;
+    this.configJSON = '';
+    this.stopTickTimer();
+    this.clearRetryTimer();
+    if (this.pageLoaded) {
+      this.controller.runJavaScript(buildStopScript()).catch((): void => {});
+    }
+    const gen = this.generation;
+    const delay = this.retryDelayMs;
+    this.retryDelayMs = Math.min(this.retryDelayMs * 2, MAX_RETRY_MS);
+    this.retryTimer = setTimeout((): void => {
+      this.retryTimer = -1;
+      this.runEnsure(gen, true);
+    }, delay);
+  }
+
+  private async runEnsure(gen: number, forceIssue: boolean = false): Promise<void> {
     if (gen !== this.generation || this.desiredKey.length === 0) {
       return;
     }
@@ -194,38 +234,31 @@ export class MobileHostController {
       const deviceUUID = await this.deviceUUID();
       const aliasName = this.credentialAlias(server, uid);
       const localComposite = await this.loadCredential(aliasName);
-      const localParsed = localComposite !== null ? parseCompositeCredential(localComposite) : null;
-      const localMatchesUid = localParsed !== null && localParsed.uid === uid;
 
-      let payload = await this.postEnsure(server, accessToken, deviceUUID,
-        localMatchesUid && localParsed !== null ? localParsed.authToken : '');
-
-      if (payload.reused) {
-        const localOk = localMatchesUid && localParsed !== null &&
-          (payload.hostId.length === 0 || localParsed.hostId === payload.hostId);
-        if (!localOk) {
-          // 本地 composite 缺失/与响应不符：不猜，空 credential 再 ensure 一次强制换发。
-          payload = await this.postEnsure(server, accessToken, deviceUUID, '');
-        }
+      const ensured = await this.postEnsure(server, accessToken, deviceUUID);
+      if (ensured.hostId.length === 0 || ensured.uid.length === 0 || ensured.uid !== uid) {
+        throw new Error('ensure returned an invalid host identity');
       }
 
       let chosenComposite = '';
-      if (payload.reused && localMatchesUid && localParsed !== null &&
-        (payload.hostId.length === 0 || localParsed.hostId === payload.hostId)) {
-        chosenComposite = localComposite as string;
+      if (!forceIssue && shouldReuseLocalComposite(localComposite, uid, ensured.hostId)) {
+        chosenComposite = localComposite as string; // 日常本地已有 Credential 不重复 Issue
       } else {
-        const freshParsed = parseCompositeCredential(payload.credential);
+        const issued = await this.postIssue(server, accessToken, ensured.hostId,
+          DEFAULT_HOST_ISSUE_TTL_SECONDS);
+        const freshParsed = parseCompositeCredential(issued.credential);
         if (freshParsed === null) {
-          throw new Error('ensure response missing valid composite credential');
+          throw new Error('issue response missing valid composite credential');
         }
-        if (payload.hostId.length > 0 && freshParsed.hostId !== payload.hostId) {
-          throw new Error('ensure credential host_id mismatch');
+        if (freshParsed.hostId !== ensured.hostId || (issued.hostId.length > 0 && issued.hostId !== ensured.hostId)) {
+          throw new Error('issue credential host_id mismatch');
         }
-        if (freshParsed.uid !== uid) {
-          throw new Error('ensure credential owner uid mismatch');
+        if (freshParsed.uid !== uid || (issued.uid.length > 0 && issued.uid !== uid)) {
+          throw new Error('issue credential owner uid mismatch');
         }
-        await this.saveCredential(aliasName, freshParsed.hostId + '.' + freshParsed.credential);
-        chosenComposite = freshParsed.hostId + '.' + freshParsed.credential;
+        const composite = freshParsed.hostId + '.' + freshParsed.credential;
+        await this.saveCredential(aliasName, composite);
+        chosenComposite = composite;
       }
 
       if (gen !== this.generation || this.desiredKey !== server + '|' + uid) {
@@ -234,6 +267,7 @@ export class MobileHostController {
       this.configJSON = JSON.stringify(this.buildConfig(server, chosenComposite));
       this.running = true;
       this.retryDelayMs = 3000;
+      this.pendingForceIssue = false;
       hilog.info(DOMAIN, TAG, 'mobile host credential ready, pageLoaded=%{public}s', String(this.pageLoaded));
       if (this.pageLoaded) {
         this.dispatchStartToWeb();
@@ -248,10 +282,11 @@ export class MobileHostController {
       }
       this.clearRetryTimer();
       const delay = this.retryDelayMs;
+      const retryForceIssue = forceIssue || this.pendingForceIssue;
       this.retryDelayMs = Math.min(this.retryDelayMs * 2, MAX_RETRY_MS);
       this.retryTimer = setTimeout((): void => {
         this.retryTimer = -1;
-        this.runEnsure(gen);
+        this.runEnsure(gen, retryForceIssue);
       }, delay);
     }
   }
@@ -279,16 +314,10 @@ export class MobileHostController {
     }
   }
 
-  private async postEnsure(server: string, accessToken: string, deviceUUID: string,
-    authToken: string): Promise<EnsurePayload> {
-    const body: Record<string, string> = {
-      'device_uuid': deviceUUID,
-      'client_id': deviceUUID,
-      'client_name': deviceInfo.marketName || '华为手机',
-      'client_type': 'app',
-      'client_os': 'harmonyos',
-      'credential': authToken
-    };
+  private async postEnsure(server: string, accessToken: string,
+    deviceUUID: string): Promise<EnsureHostPayload> {
+    const body = buildHostEnsureBody(deviceUUID, deviceInfo.marketName || '华为手机',
+      'app', 'harmonyos', '');
     const response: ApiResponse = await this.api.post(server, '/api/nc/ensure', body, {
       'Authorization': 'Bearer ' + accessToken,
       'Origin': server
@@ -296,9 +325,27 @@ export class MobileHostController {
     const root = JSON.parse(response.body) as Record<string, Object>;
     return {
       hostId: String(root['host_id'] ?? ''),
-      credential: String(root['credential'] ?? ''),
-      reused: root['reused'] === true,
+      hostRef: String(root['host_ref'] ?? ''),
       uid: String(root['uid'] ?? '')
+    };
+  }
+
+  private async postIssue(server: string, accessToken: string, hostId: string,
+    ttlSeconds: number): Promise<IssueHostPayload> {
+    const body = buildHostIssueBody(hostId, ttlSeconds);
+    const response: ApiResponse = await this.api.post(server, '/api/nc/issue', body, {
+      'Authorization': 'Bearer ' + accessToken,
+      'Origin': server
+    });
+    const root = JSON.parse(response.body) as Record<string, Object>;
+    return {
+      hostId: String(root['host_id'] ?? ''),
+      hostRef: String(root['host_ref'] ?? ''),
+      uid: String(root['uid'] ?? ''),
+      keyId: String(root['key_id'] ?? ''),
+      version: Number(root['version'] ?? 0),
+      expiresAt: String(root['expires_at'] ?? ''),
+      credential: String(root['credential'] ?? '')
     };
   }
 
@@ -369,6 +416,12 @@ export class MobileHostController {
         this.lastStatusJSON = JSON.stringify(message.status === null ? {} : message.status);
         hilog.info(DOMAIN, TAG, 'js host status: %{public}s', this.lastStatusJSON);
         this.onStatusChange(this.lastStatusJSON);
+        const status = (message.status ?? {}) as Record<string, Object>;
+        const state = String(status['state'] ?? '');
+        const credentialFailure = status['credential_invalid'] === true;
+        if (state === 'error' && credentialFailure && this.desiredKey.length > 0) {
+          this.scheduleCredentialRecovery();
+        }
       } else if (message.kind === 'stop') {
         this.stop();
       }

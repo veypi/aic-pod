@@ -43,6 +43,9 @@ final class AppCoordinator: ObservableObject {
             guard let self else { throw NearbyError.unavailable("nearby service was released") }
             return try await self.currentNearbyService().relay(envelope)
         })
+        mobileHost.runtime.setNearbyAttached { [weak self] in
+            self?.nearbyService?.attachedPresence() ?? []
+        }
         bridge.trustedServer = config.server
         bridge.handler = { [weak self] method, params in
             guard let self else { return [:] }
@@ -137,7 +140,8 @@ final class AppCoordinator: ObservableObject {
             return [
                 "version": Bundle.main.shortVersion,
                 "platform": "ios",
-                "build": Bundle.main.buildNumber
+                "build": Bundle.main.buildNumber,
+                "nearby_server_origin": ServerOrigin.canonical(for: auth.server) ?? auth.server.absoluteString
             ]
         case "auth_state":
             return auth.state.dictionary
@@ -184,6 +188,7 @@ final class AppCoordinator: ObservableObject {
                 mode: params["mode"] as? String ?? "direct",
                 parentHostID: params["parent_host_id"] as? String ?? "",
                 lifetimeSeconds: (params["lifetime_seconds"] as? NSNumber)?.int64Value ?? 0,
+                serverOrigin: params["server_origin"] as? String ?? "",
                 network: network
             )
         case "nearby_detach":

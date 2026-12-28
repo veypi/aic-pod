@@ -11,7 +11,7 @@ export interface ApiResponse {
 
 export class ApiClient {
   async request(server: string, path: string, method: http.RequestMethod,
-    body?: Record<string, string>, headers?: Record<string, string>): Promise<ApiResponse> {
+    body?: Record<string, Object>, headers?: Record<string, string>): Promise<ApiResponse> {
     const client = http.createHttp();
     try {
       const requestHeaders: Record<string, string> = {
@@ -82,7 +82,7 @@ export class ApiClient {
     return this.request(server, path, http.RequestMethod.GET);
   }
 
-  async post(server: string, path: string, body: Record<string, string>,
+  async post(server: string, path: string, body: Record<string, Object>,
     headers?: Record<string, string>): Promise<ApiResponse> {
     return this.request(server, path, http.RequestMethod.POST, body, headers);
   }

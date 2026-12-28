@@ -24,13 +24,13 @@
 
 ## 二、原生壳职责（Swift / ArkTS）
 
-1. 持久化每安装实例唯一的 `deviceUUID`（UUID 字符串），按 `serverOrigin + uid` 在 Keychain / Asset Store 存自动派生设备凭证 composite（`<36位host_id>.<4段credential>`）。
-2. 原生侧调 `POST <serverOrigin>/api/nc/ensure`：
-   - Header：`Authorization: Bearer <auth.accessToken()>`（用户登录 access token **只在原生网络层使用，绝不传进 WebView**）、`Origin: <serverOrigin>`（vbase 同源写校验）、`Content-Type: application/json`。
-   - Body：`{device_uuid, client_id: deviceUUID, client_name, client_type: "app", client_os: "ios"|"harmonyos", credential: 本地已有 composite 的前三段 JWT（无则空串）}`。
-   - 响应为裸 JSON `DeviceConnection`（非外层包装）。`reused === true` 且本地 composite 归属一致时沿用本地 composite；否则取响应 `credential` 落安全存储。本地凭证失效导致 `reused` 与本地不匹配时不带 `credential` 重试一次强制签发。
-   - 重新登录**不自动续期或轮换**派生设备凭证；注销登录行会级联吊销。ensure 只在现有凭证无效时重新签发。所有直接设备（包括 BLE 配置设备）都走这个接口；设备页正 TTL 可主动设置独立 Key，规则见 aic `docs/reference/devices.md`。
-   - ensure 401/网络错误只进入退避重试与状态日志，**不清用户登录态、不触发登出**。
+1. 持久化每安装实例唯一的 `deviceUUID`（UUID 字符串），按 `serverOrigin + uid` 在 Keychain / Asset Store 存独立设备凭证 composite（`<36位host_id>.<4段credential>`）。iOS / HarmonyOS 内嵌 JS Host 是**顶级 Host**，各自有自己的 Key 与 NATS 连接。
+2. 原生侧先调 `POST <serverOrigin>/api/nc/ensure`，按需再调 `POST <serverOrigin>/api/nc/issue`：
+   - Header：`Authorization: Bearer <auth.accessToken()>`（用户登录 access token **只在原生网络层使用，绝不传进 WebView**）、`Origin: <serverOrigin>`、`Content-Type: application/json`。
+   - Ensure Body：`{device_uuid, name, type: "app", os: "ios"|"harmonyos", parent_host_id: ""}`（只创建/复用 Host，不含 `credential`/`client_id`/`lifetime_seconds`）；响应 `{host_id, host_ref, uid}`。
+   - 若本地已有 `host_id`、`uid` 均匹配且 JWT `exp` 未到期（含 60s 余量）的 composite，**直接复用本地凭证，不重复 Issue**。否则调 Issue，Body `{host_id, ttl_seconds: 315360000}`（`ttl_seconds=0` 在客户端同样归一为 10 年 315360000，不是派生模式）；Issue 响应 `{host_id, host_ref, uid, key_id, version, expires_at, credential}`，`credential` 是 `<36位host_id>.<VBase四段>`，校验归属后落安全存储。重复 Issue 不换 key_id/version/secret，只续期。
+   - 本地 `exp` 过期、平台 Reset 或 NATS 鉴权明确失败时，生命周期层必须执行一次 `forceIssue` 并持久化新 composite 后重启，不能无限重连旧 token。
+   - 设备 Key 不随登出级联吊销，也不会在每次登录/启动时自动重签；Ensure/Issue 401 或网络错误只进入退避重试与状态日志，**不清用户登录态、不触发登出**。
 3. 创建并持有隐藏 WebView，加载本地 `mobile-host.html`，页面就绪后调 `window.aicMobileHost.start(<configJSON 的 JSON 字符串字面量>)`。
 4. 原生定时器（前台每 15s）调 `window.aicMobileHost.tick()`，防隐藏 WebView 定时器节流；回前台立即 `tick()` 一次。JS 内部也有 15s interval 兜底，`tick` 幂等（距上次 presence <15s 不重复发）。
 
@@ -71,6 +71,11 @@ JS → 原生：
 - `tick(): string`（检查 presence/对时/断线重连）
 - `statusJSON(): string`
 
+运行期连接失败统一由 JS Host 进入指数退避并发出 `error/retrying`；`error` 中的
+`credential_invalid=true` 表示鉴权失败，iOS/鸿蒙原生据此接管一次强制 Issue。forceIssue 在同一次
+恢复中保持到成功，网络失败不会把它清掉；鸿蒙不会立即重启形成热循环。普通网络错误仍由 JS
+自己重连，原生不叠加第二套重试循环。
+
 ## 三、原生方法清单（`invoke.method`）
 
 全部参数/结果均为纯 JSON。错误给稳定 `code`：`invalid_argument` / `not_found` / `permission_denied` / `unsupported` / `unavailable` / `internal`（附可读 `message`）。原生绝对路径绝不回传给 JS。
@@ -80,7 +85,7 @@ JS → 原生：
 - `device_info` `{}` → `{os: "ios"|"harmonyos", os_version, model, name, app_version, locale}`
 - `battery` `{}` → `{level: number, charging: boolean, state: "unplugged"|"charging"|"full"|"unknown"}`（`level` 0..1，拿不到填 `-1`）
 - `server_time` `{}` → `{server_ms: number}`（原生无 Cookie 请求 `GET <serverOrigin>/api/time` 取 `now`；失败不阻断连接，JS 回退系统时间/旧偏移）
-- `nearby_relay` `{envelope}` → 附属设备 `Response`（仅 iOS 已接原生近场通道；信封先由 JS 用 `natsRelayVerify` 验签，原生按真实 `host_id` 转发，契约见 `nearby.md`）
+- `nearby_relay` / `nearby_attached`：attached 当前未开放；原生字段仅保留内部桥形状，平台不据此刷新附属在线，也不接受 `nearby_configure(mode:"attached")`。direct Nearby 契约见 `nearby.md`。
 
 ### 2. 日程（参数 camelCase，时间戳 Unix 毫秒）
 

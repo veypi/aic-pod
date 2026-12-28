@@ -33,6 +33,12 @@ function cleanOrigin(s) {
   return String(s || "").trim().replace(/\/+$/, "");
 }
 
+function isCredentialFailure(value) {
+  const detail = String(value || "").toLowerCase();
+  return detail.includes("authorization") || detail.includes("authentication") ||
+    detail.includes("invalid credential") || detail.includes("expired") || detail.includes("unauthorized");
+}
+
 export class MobileHostClient {
   constructor(options) {
     // options: { bridge, connectFn, onStatus, log, fsEnabled }
@@ -104,7 +110,19 @@ export class MobileHostClient {
     if (this.connecting) return this.connecting;
     const task = this.#connectOnce();
     this.connecting = task;
-    try { await task; } finally { if (this.connecting === task) this.connecting = null; }
+    try {
+      await task;
+    } catch (err) {
+      // 所有运行期连接失败只在这里进入恢复状态机。调用方的定时器/tick 可以
+      // 安全忽略返回，但不会丢掉最后一次失败或下一次退避。
+      if (!this.stopped) {
+        const message = String(err?.message || err);
+        this.#emitStatus("error", message);
+        this.#scheduleRetry(message);
+      }
+    } finally {
+      if (this.connecting === task) this.connecting = null;
+    }
   }
 
   #scheduleRetry(reason) {
@@ -126,7 +144,7 @@ export class MobileHostClient {
     const id = this.identity;
     const now = Date.now();
     if (now < this.nextConnectAt && this.retryMs > 2000) {
-      throw new FaultError("unavailable", "reconnect backoff active");
+      return;
     }
     const natsUrl = resolveNatsUrl(cfg.serverOrigin);
     this.#emitStatus("connecting");
@@ -153,8 +171,9 @@ export class MobileHostClient {
     this.connected = true;
     this.retryMs = 2000;
     this.nextConnectAt = 0;
+    if (this.connectTimer) { clearTimeout(this.connectTimer); this.connectTimer = null; }
     this.#publishCaps(nc);
-    this.#publishPresence(nc);
+    await this.#publishPresence(nc);
     void nc.closed().then(() => {
       if (this.nc !== nc) return;
       this.nc = null;
@@ -176,7 +195,7 @@ export class MobileHostClient {
       return "ok";
     }
     if (now - this.lastPresenceAt >= PRESENCE_INTERVAL_MS) {
-      this.#publishPresence(this.nc);
+      void this.#publishPresence(this.nc);
       this.#pruneNonces(now);
     }
     if (now - this.lastClockSync >= CLOCK_SYNC_INTERVAL_MS) {
@@ -219,7 +238,8 @@ export class MobileHostClient {
     nc.publish(capsSubject(id.uid, id.hostID, id.credVer), JSON.stringify(caps));
   }
 
-  #publishPresence(nc) {
+  async #publishPresence(nc) {
+    this.lastPresenceAt = Date.now();
     const id = this.identity;
     const payload = {
       host_id: id.hostID,
@@ -227,8 +247,24 @@ export class MobileHostClient {
       running: 1,
       sent_at: new Date(Date.now() + this.clockOffsetMs).toISOString(),
     };
+    // 附属状态只取原生 Relay 表真实通道；查询失败或无附属时不阻塞自身心跳。
+    try {
+      const attached = await this.bridge.invoke("nearby_attached", {}, { timeoutMs: 3000 });
+      if (Array.isArray(attached)) {
+        const items = attached
+          .filter((item) => item && typeof item.host_id === "string" && item.host_id && item.host_id !== id.hostID)
+          .map((item) => ({
+            host_id: item.host_id,
+            state: typeof item.state === "string" && item.state ? item.state : "ready",
+            caps: item.caps && typeof item.caps === "object" ? item.caps : {},
+          }));
+        if (items.length > 0) payload.attached = items;
+      }
+    } catch {
+      // 不支持 Nearby/Relay 的壳（如 Harmony）照常发送自身 presence。
+    }
+    if (this.stopped || this.nc !== nc || nc.isClosed()) return;
     nc.publish(presenceSubject(id.uid, id.hostID, id.credVer), JSON.stringify(payload));
-    this.lastPresenceAt = Date.now();
   }
 
   #pruneNonces(localNow) {
@@ -403,7 +439,10 @@ export class MobileHostClient {
   #emitStatus(state, lastError) {
     const s = this.status();
     s.state = state;
-    if (lastError) s.last_error = String(lastError);
+    if (lastError) {
+      s.last_error = String(lastError);
+      s.credential_invalid = isCredentialFailure(lastError);
+    }
     this.onStatus(s);
   }
 }

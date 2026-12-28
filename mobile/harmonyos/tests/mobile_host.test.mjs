@@ -96,13 +96,14 @@ test('回包与 start/tick/stop 脚本严格符合契约字符串形式', () => 
 
 test('composite 解析出前 3 段 JWT authToken，并校验 host_id 与 4 段 credential', () => {
   const hostId = 'a'.repeat(32) + '1234';
-  const composite = `${hostId}.aaa.bbb.ccc.secret44`;
+  const payload = Buffer.from(JSON.stringify({ uid: hostId.slice(0, 32), exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url');
+  const composite = `${hostId}.aaa.${payload}.ccc.secret44`;
   const parsed = Proto.parseCompositeCredential(composite);
   assert.ok(parsed !== null);
   assert.equal(parsed.hostId, hostId);
   assert.equal(parsed.uid, 'a'.repeat(32));
-  assert.equal(parsed.authToken, 'aaa.bbb.ccc');
-  assert.equal(parsed.credential, 'aaa.bbb.ccc.secret44');
+  assert.equal(parsed.authToken, `aaa.${payload}.ccc`);
+  assert.equal(parsed.credential, `aaa.${payload}.ccc.secret44`);
 
   assert.equal(Proto.parseCompositeCredential(`${hostId}.aaa.bbb.ccc`), null); // 只有 3 段
   assert.equal(Proto.parseCompositeCredential(`${'a'.repeat(32)}0000.aaa.bbb.ccc.dddd`), null);
@@ -134,4 +135,39 @@ test('原生侧接线与 ArkTS 源码约束（无 eval/new Function、独立隐�
   const moduleJson = readFileSync(resolve(ETS, '../module.json5'), 'utf8');
   assert.ok(moduleJson.includes('ohos.permission.READ_CALENDAR'));
   assert.ok(moduleJson.includes('ohos.permission.WRITE_CALENDAR'));
+});
+
+test('新 Host 接入：Ensure/Issue 请求体、10 年默认 TTL 与本地凭证复用判定', () => {
+  const uid = '0123456789abcdef0123456789abcdef';
+  const hostId = uid + '0007';
+  const b64 = Buffer.from(JSON.stringify({ uid, ver: 1, type: 'static', exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url');
+  const composite = `${hostId}.h1.${b64}.sig.secret`;
+
+  const ensureBody = Proto.buildHostEnsureBody('uuid-1', '华为手机', 'app', 'harmonyos', '');
+  assert.deepEqual(ensureBody, {
+    device_uuid: 'uuid-1', name: '华为手机', type: 'app', os: 'harmonyos', parent_host_id: ''
+  });
+  const attachedEnsure = Proto.buildHostEnsureBody('uuid-2', '手环', 'band', 'rtos', hostId);
+  assert.equal(attachedEnsure.parent_host_id, hostId);
+  assert.equal('lifetime_seconds' in attachedEnsure, false);
+  assert.equal('credential' in attachedEnsure, false);
+
+  assert.deepEqual(Proto.buildHostIssueBody(hostId, 0), { host_id: hostId, ttl_seconds: 315360000 });
+  assert.deepEqual(Proto.buildHostIssueBody(hostId, 3600), { host_id: hostId, ttl_seconds: 3600 });
+  assert.equal(Proto.DEFAULT_HOST_ISSUE_TTL_SECONDS, 315360000);
+
+  assert.equal(Proto.shouldReuseLocalComposite(composite, uid, hostId), true);
+  assert.equal(Proto.shouldReuseLocalComposite(null, uid, hostId), false);
+  assert.equal(Proto.shouldReuseLocalComposite(composite, uid, uid + '0008'), false);
+  assert.equal(Proto.shouldReuseLocalComposite(composite, 'ffffffffffffffffffffffffffffffff', hostId), false);
+  const expired64 = Buffer.from(JSON.stringify({ uid, ver: 1, type: 'static', exp: 1 })).toString('base64url');
+  assert.equal(Proto.shouldReuseLocalComposite(`${hostId}.h1.${expired64}.sig.secret`, uid, hostId), false);
+});
+
+test('MobileHostController 使用 /api/nc/issue 且不再携带旧派生字段', () => {
+  const src = readFileSync(join(ETS, 'bridge/MobileHostController.ets'), 'utf8');
+  assert.ok(src.includes("'/api/nc/ensure'"));
+  assert.ok(src.includes("'/api/nc/issue'"));
+  assert.ok(!src.includes('lifetime_seconds'));
+  assert.ok(!src.includes('reused'));
 });

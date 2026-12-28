@@ -26,6 +26,32 @@ export interface CompositeCredential {
   credential: string;
   authToken: string;
   uid: string;
+  expiresAt?: number; // JWT exp（毫秒）
+}
+
+function decodeBase64URLJSON(segment: string): Record<string, Object> | null {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
+  let value = 0;
+  let bits = 0;
+  let text = '';
+  for (let i = 0; i < normalized.length; i++) {
+    const index = alphabet.indexOf(normalized[i]);
+    if (index < 0) {
+      return null;
+    }
+    value = (value << 6) | index;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      text += String.fromCharCode((value >> bits) & 0xff);
+    }
+  }
+  try {
+    return JSON.parse(text) as Record<string, Object>;
+  } catch (_) {
+    return null;
+  }
 }
 
 function isPlainObject(value: Object | undefined | null): boolean {
@@ -158,11 +184,17 @@ export function parseCompositeCredential(composite: string): CompositeCredential
       return null;
     }
   }
+  const payload = decodeBase64URLJSON(parts[1]);
+  if (payload === null) {
+    return null;
+  }
+  const exp = Number(payload['exp']);
   return {
     hostId: hostId,
     credential: credential,
     authToken: parts.slice(0, 3).join('.'),
-    uid: hostId.substring(0, 32)
+    uid: hostId.substring(0, 32),
+    expiresAt: Number.isFinite(exp) ? exp * 1000 : undefined
   };
 }
 
@@ -170,4 +202,38 @@ export function parseCompositeCredential(composite: string): CompositeCredential
 export function normalizeAgentVersion(versionName: string): string {
   const cleaned = (versionName || '').trim().replace(/^v+/, '');
   return /^[0-9]+\.[0-9]+\.[0-9]+$/.test(cleaned) ? `v${cleaned}` : 'v0.1.0';
+}
+
+/** ttl_seconds=0 时客户端默认 10 年期限；不是派生模式。 */
+export const DEFAULT_HOST_ISSUE_TTL_SECONDS: number = 315360000;
+
+/** /api/nc/ensure 请求体：只创建/复用 Host，绝不携带 Credential 或 lifetime。 */
+export function buildHostEnsureBody(deviceUUID: string, name: string, type: string,
+  os: string, parentHostID: string): Record<string, string> {
+  return {
+    'device_uuid': deviceUUID,
+    'name': name,
+    'type': type,
+    'os': os,
+    'parent_host_id': parentHostID
+  };
+}
+
+/** /api/nc/issue 请求体：仅顶级 Host 调用，ttlSeconds=0 归一为 10 年。 */
+export function buildHostIssueBody(hostID: string, ttlSeconds: number): Record<string, Object> {
+  return {
+    'host_id': hostID,
+    'ttl_seconds': ttlSeconds === 0 ? DEFAULT_HOST_ISSUE_TTL_SECONDS : ttlSeconds
+  };
+}
+
+/** 本地已有同一顶级 Host、同一账号的有效 composite 时，日常启动不重复 Issue。 */
+export function shouldReuseLocalComposite(localComposite: string | null, uid: string,
+  hostId: string): boolean {
+  if (localComposite === null || uid.length === 0 || hostId.length === 0) {
+    return false;
+  }
+  const parsed = parseCompositeCredential(localComposite);
+  return parsed !== null && parsed.uid === uid && parsed.hostId === hostId &&
+    parsed.expiresAt !== undefined && parsed.expiresAt > Date.now() + 60000;
 }

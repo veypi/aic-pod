@@ -26,6 +26,7 @@ final class MobileHostLifecycleController {
     private var startedUID: String?
     private var nextRetryAt: Date = .distantPast
     private var failureCount = 0
+    private var pendingForceIssue = false
 
     init(auth: AuthManager, runtime: MobileHostRuntime? = nil,
          ensureClient: MobileHostEnsureClient? = nil) {
@@ -53,6 +54,14 @@ final class MobileHostLifecycleController {
             }
             .store(in: &cancellables)
 
+        runtime.$lastStatus
+            .sink { [weak self] status in
+                Task { @MainActor [weak self] in
+                    self?.handleRuntimeStatus(status)
+                }
+            }
+            .store(in: &cancellables)
+
         // 启动时主动对齐一次当前状态（冷启动已恢复成功的场景）。
         reconcile()
     }
@@ -65,6 +74,7 @@ final class MobileHostLifecycleController {
         retryTask = nil
         startedOrigin = nil
         startedUID = nil
+        pendingForceIssue = false
         runtime.stop()
     }
 
@@ -78,17 +88,18 @@ final class MobileHostLifecycleController {
         auth.isReady && auth.state.signedIn && auth.state.user?.id != nil && originString != nil
     }
 
-    private func reconcile() {
+    private func reconcile(forceIssue: Bool = false) {
         guard readyToRun(), let uid = auth.state.user?.id, let origin = originString else {
             stop()
-            return
-        }
-        if runtime.isRunning, startedOrigin == origin, startedUID == uid {
             return
         }
         // origin 或 uid 已变化但 runtime 还在跑旧实例：先停掉。
         if runtime.isRunning, startedOrigin != origin || startedUID != uid {
             stop()
+        }
+        pendingForceIssue = pendingForceIssue || forceIssue
+        if !pendingForceIssue, runtime.isRunning, startedOrigin == origin, startedUID == uid {
+            return
         }
         // 同一身份已有在途 ensure 则不重复发起。
         if ensureTask != nil { return }
@@ -99,7 +110,7 @@ final class MobileHostLifecycleController {
             defer { self.ensureTask = nil }
             do {
                 let info = try await self.ensureClient.ensure(
-                    server: expectedServer, uid: uid,
+                    server: expectedServer, uid: uid, forceIssue: self.pendingForceIssue,
                     accessTokenProvider: { [weak auth = self.auth] in
                         guard let auth else { throw AuthError.notSignedIn }
                         return try await auth.accessToken()
@@ -112,6 +123,7 @@ final class MobileHostLifecycleController {
                 self.runtime.start(config: self.makeStartConfig(origin: origin, credential: info.composite))
                 self.startedOrigin = origin
                 self.startedUID = uid
+                self.pendingForceIssue = false
                 self.failureCount = 0
                 self.nextRetryAt = .distantPast
             } catch is CancellationError {
@@ -131,6 +143,16 @@ final class MobileHostLifecycleController {
                 }
             }
         }
+    }
+
+    private func handleRuntimeStatus(_ status: [String: Any]) {
+        guard let state = status["state"] as? String, state == "error" else { return }
+        guard status["credential_invalid"] as? Bool == true else { return }
+        guard !pendingForceIssue, Date() >= nextRetryAt else { return }
+        // Reset/到期后不能继续复用本地死 Credential；强制 Issue 同一 Host 获取新 JWT/secret。
+        // pendingForceIssue 会贯穿后续 ensure 网络失败与退避，直到新运行时成功启动。
+        nextRetryAt = Date().addingTimeInterval(5)
+        reconcile(forceIssue: true)
     }
 
     private func handleForeground() {

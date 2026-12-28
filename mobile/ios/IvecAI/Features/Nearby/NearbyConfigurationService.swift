@@ -8,6 +8,7 @@
 import Foundation
 
 let nearbyProtocolVersion = "hosts_nearby/1"
+let nearbyToolProtocol = "hosts_nats/3"
 
 enum NearbyError: LocalizedError {
     case unavailable(String)
@@ -66,8 +67,16 @@ final class NearbyPlatformClient {
         return value.hasSuffix("/") ? String(value.dropLast()) : value
     }
 
+    func using(server: URL) -> NearbyPlatformClient {
+        NearbyPlatformClient(server: server, session: session, accessToken: accessToken)
+    }
+
     func ensure(_ body: [String: Any]) async throws -> [String: Any] {
         try await post(path: "/api/nc/ensure", body: body)
+    }
+
+    func issue(_ body: [String: Any]) async throws -> [String: Any] {
+        try await post(path: "/api/nc/issue", body: body)
     }
 
     private func post(path: String, body: [String: Any]) async throws -> [String: Any] {
@@ -104,6 +113,8 @@ final class NearbyConfigurationService {
     private let transport: NearbyConfiguringTransport
     private let platform: NearbyPlatformClient
     private var attachedChannels: [String: NearbyConfiguringChannel] = [:]
+    private var attachedCaps: [String: [String: Any]] = [:]
+    private var attachedStates: [String: String] = [:]
 
     init(transport: NearbyConfiguringTransport, platform: NearbyPlatformClient) {
         self.transport = transport
@@ -118,19 +129,37 @@ final class NearbyConfigurationService {
                    mode: String,
                    parentHostID: String = "",
                    lifetimeSeconds: Int64 = 0,
+                   serverOrigin: String = "",
                    network: [String: String]? = nil) async throws -> [String: Any] {
-        guard mode == "direct" || mode == "attached" else {
+        if mode == "attached" {
+            throw NearbyError.unavailable("attached devices are not available")
+        }
+        guard mode == "direct" else {
             throw NearbyError.unavailable("invalid nearby configuration mode")
         }
-        if lifetimeSeconds < 0 || (mode == "direct" && !parentHostID.isEmpty) {
+        guard lifetimeSeconds >= 0, parentHostID.isEmpty else {
             throw NearbyError.unavailable("invalid direct device lifetime or relay parent")
         }
-        if mode == "attached", lifetimeSeconds != 0 || parentHostID.isEmpty {
-            throw NearbyError.unavailable("attached device requires a relay parent and no key lifetime")
+        let requestedOrigin = serverOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
+        let originURL: URL
+        if requestedOrigin.isEmpty {
+            originURL = platform.server
+        } else {
+            guard let parsed = URL(string: requestedOrigin) else {
+                throw NearbyError.unavailable("invalid nearby server origin")
+            }
+            originURL = parsed
         }
+        guard let components = URLComponents(url: originURL, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme, ["http", "https"].contains(scheme),
+              components.host != nil, components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil else {
+            throw NearbyError.unavailable("nearby server origin must be an http(s) URL without credentials, query or fragment")
+        }
+        let targetPlatform = platform.using(server: originURL)
+        let origin = ServerOrigin.canonical(for: originURL) ?? originURL.absoluteString
         let channel = try await transport.open(device)
-        var keepOpen = false
-        defer { if !keepOpen { channel.close() } }
+        defer { channel.close() }
 
         let hello = try await channel.exchange(["protocol": nearbyProtocolVersion, "op": "hello"])
         guard hello["protocol"] as? String == nearbyProtocolVersion,
@@ -140,29 +169,30 @@ final class NearbyConfigurationService {
         if !device.deviceUUID.isEmpty, device.deviceUUID != deviceUUID {
             throw NearbyError.invalidResponse("nearby device identity changed after discovery")
         }
-        var configured = try await platform.ensure([
+        var configured = try await targetPlatform.ensure([
             "device_uuid": deviceUUID,
-            "client_id": deviceUUID,
-            "client_name": hello["client_name"] as? String ?? device.name,
-            "client_type": hello["client_type"] as? String ?? "device",
-            "client_os": hello["client_os"] as? String ?? "",
-            "credential": "",
-            "lifetime_seconds": lifetimeSeconds,
-            "parent_host_id": parentHostID,
+            "name": hello["client_name"] as? String ?? device.name,
+            "type": hello["client_type"] as? String ?? "device",
+            "os": hello["client_os"] as? String ?? "",
+            "parent_host_id": mode == "attached" ? parentHostID : "",
         ])
         guard let hostID = configured["host_id"] as? String, !hostID.isEmpty,
-              let uid = configured["uid"] as? String, !uid.isEmpty,
-              configured["reused"] as? Bool != true else {
-            throw NearbyError.invalidResponse("platform ensure returned an invalid device connection")
+              let uid = configured["uid"] as? String, !uid.isEmpty else {
+            throw NearbyError.invalidResponse("platform ensure returned an invalid host")
         }
-        let credential = configured["credential"] as? String ?? ""
-        if mode == "direct", credential.isEmpty {
-            throw NearbyError.invalidResponse("direct device ensure is missing its device credential")
+        var credential = ""
+        if mode == "direct" {
+            // ttl_seconds=0 表示客户端默认 10 年期限，不是派生模式。
+            let ttlSeconds = lifetimeSeconds == 0 ? 315_360_000 : lifetimeSeconds
+            let issued = try await targetPlatform.issue(["host_id": hostID, "ttl_seconds": ttlSeconds])
+            guard let issuedHostID = issued["host_id"] as? String,
+                  issuedHostID.isEmpty || issuedHostID == hostID,
+                  let issuedCredential = issued["credential"] as? String, !issuedCredential.isEmpty,
+                  issuedCredential.hasPrefix(hostID + ".") else {
+                throw NearbyError.invalidResponse("platform issue returned an invalid device credential")
+            }
+            credential = issuedCredential
         }
-        if mode == "attached", !credential.isEmpty {
-            throw NearbyError.invalidResponse("attached device must not receive a platform credential")
-        }
-        let origin = ServerOrigin.canonical(for: platform.server) ?? platform.server.absoluteString
         let applied = try await channel.exchange([
             "protocol": nearbyProtocolVersion,
             "op": "apply",
@@ -174,16 +204,37 @@ final class NearbyConfigurationService {
         guard applied["ok"] as? Bool == true else {
             throw NearbyError.rejected("device rejected nearby configuration")
         }
-        if mode == "attached" {
-            if let previous = attachedChannels[hostID], previous !== channel {
-                previous.close()
-            }
-            attachedChannels[hostID] = channel
-            keepOpen = true
-        }
         configured["mode"] = mode
         configured["parent_host_id"] = parentHostID
         return configured
+    }
+
+    /// 只返回当前真实 attached Relay 表中的通道状态，供父客户端 presence 上报。
+    func attachedPresence() -> [[String: Any]] {
+        attachedChannels.keys.sorted().map { hostID in
+            [
+                "host_id": hostID,
+                "state": attachedStates[hostID] ?? "ready",
+                "caps": attachedCaps[hostID] ?? Self.makeAttachedCaps(hostID: hostID, hello: [:]),
+            ]
+        }
+    }
+
+    private static func makeAttachedCaps(hostID: String, hello: [String: Any]) -> [String: Any] {
+        var caps: [String: Any] = [
+            "host_id": hostID,
+            "tool_protocols": [nearbyToolProtocol],
+            "client_version": (hello["client_version"] as? String) ?? (hello["version"] as? String) ?? "",
+            "device_type": hello["client_type"] as? String ?? "device",
+            "hostname": (hello["hostname"] as? String) ?? (hello["client_name"] as? String) ?? "",
+            "fs": ["actions": [String]()],
+        ]
+        if let deviceInfo = hello["device_info"] as? [String: Any] {
+            caps["device_info"] = deviceInfo
+        } else if let os = hello["client_os"] as? String, !os.isEmpty {
+            caps["device_info"] = ["os": os]
+        }
+        return caps
     }
 
     /// JS Host 已验签的 relay 请求经这里发给实际子设备。
@@ -201,11 +252,15 @@ final class NearbyConfigurationService {
 
     func detach(hostID: String) {
         attachedChannels.removeValue(forKey: hostID)?.close()
+        attachedCaps.removeValue(forKey: hostID)
+        attachedStates.removeValue(forKey: hostID)
     }
 
     func closeAll() {
         let channels = attachedChannels
         attachedChannels.removeAll()
+        attachedCaps.removeAll()
+        attachedStates.removeAll()
         for channel in channels.values { channel.close() }
     }
 }

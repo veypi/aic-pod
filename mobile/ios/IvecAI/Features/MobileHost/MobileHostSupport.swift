@@ -75,6 +75,12 @@ struct MobileHostCredentialInfo {
     /// 4 段 vbase credential 的前三段 JWT（AuthToken）。
     let authToken: String
     let composite: String
+    let expiresAt: TimeInterval?
+
+    func isValid(now: Date = Date(), skew: TimeInterval = 60) -> Bool {
+        guard let expiresAt else { return false }
+        return expiresAt > now.addingTimeInterval(skew).timeIntervalSince1970
+    }
 
     /// 解析 `<36位host_id>.<4段credential>`；host_id = 32位小写hex uid + 4位非零十进制序号。
     static func parse(_ composite: String) -> MobileHostCredentialInfo? {
@@ -99,7 +105,8 @@ struct MobileHostCredentialInfo {
             hostID: hostID,
             uid: uid,
             authToken: credParts[0..<3].joined(separator: "."),
-            composite: trimmed
+            composite: trimmed,
+            expiresAt: (payload["exp"] as? NSNumber)?.doubleValue
         )
     }
 

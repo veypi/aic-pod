@@ -64,7 +64,7 @@ enum MobileHostTests {
 
         let uid = "0123456789abcdef0123456789abcdef"
         let hostID = uid + "0001"
-        let payloadData = try JSONSerialization.data(withJSONObject: ["uid": uid, "ver": 3, "type": "static"])
+        let payloadData = try JSONSerialization.data(withJSONObject: ["uid": uid, "ver": 3, "type": "static", "exp": Date().addingTimeInterval(3600).timeIntervalSince1970])
         let payloadB64 = base64URL(payloadData)
         let cred4 = "h1.\(payloadB64).sig2.secret3"
         let composite = "\(hostID).\(cred4)"
