@@ -1,10 +1,12 @@
 // Package nearby 提供传输无关的近场发现、配置交付与附属设备中继。
-// 发现方式不进入平台模型：所有直接设备与附属 Host 都统一走 /api/nc/ensure。
+// 顶级直连设备 Ensure 后 Issue 独立 Key；只有无联网/无客户端能力的附属设备只 Ensure。
 package nearby
 
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strings"
 	"sync"
 
 	"github.com/veypi/aic-pod/core/protocol"
@@ -37,36 +39,53 @@ type NetworkConfig struct {
 }
 
 type Hello struct {
-	Protocol   string `json:"protocol"`
-	DeviceUUID string `json:"device_uuid"`
-	ClientName string `json:"client_name"`
-	ClientType string `json:"client_type"`
-	ClientOS   string `json:"client_os"`
+	Protocol      string               `json:"protocol"`
+	DeviceUUID    string               `json:"device_uuid"`
+	ClientName    string               `json:"client_name"`
+	ClientType    string               `json:"client_type"`
+	ClientOS      string               `json:"client_os"`
+	ClientVersion string               `json:"client_version,omitempty"`
+	Version       string               `json:"version,omitempty"`
+	Hostname      string               `json:"hostname,omitempty"`
+	DeviceInfo    *protocol.DeviceInfo `json:"device_info,omitempty"`
 }
 
-// EnsureRequest 与平台 /api/nc/ensure 的请求一一对应。
+// EnsureRequest 与平台 /api/nc/ensure 的请求一一对应，只创建或复用 Host。
 type EnsureRequest struct {
-	DeviceUUID      string `json:"device_uuid"`
-	ClientID        string `json:"client_id,omitempty"`
-	ClientName      string `json:"client_name"`
-	ClientType      string `json:"client_type"`
-	ClientOS        string `json:"client_os"`
-	Credential      string `json:"credential"`
-	LifetimeSeconds int64  `json:"lifetime_seconds"`
-	ParentHostID    string `json:"parent_host_id,omitempty"`
+	DeviceUUID   string `json:"device_uuid"`
+	Name         string `json:"name"`
+	Type         string `json:"type"`
+	OS           string `json:"os"`
+	ParentHostID string `json:"parent_host_id"`
 }
 
+// DeviceConnection 是 /api/nc/ensure 的响应（不含设备 Key）。
 type DeviceConnection struct {
+	HostID  string `json:"host_id"`
+	HostRef string `json:"host_ref"`
+	UID     string `json:"uid"`
+}
+
+type IssueRequest struct {
+	HostID     string `json:"host_id"`
+	TTLSeconds int64  `json:"ttl_seconds"`
+}
+
+// IssuedCredential 是 /api/nc/issue 的响应；Credential 为 <36位host_id>.<VBase四段>。
+type IssuedCredential struct {
 	HostID     string `json:"host_id"`
 	HostRef    string `json:"host_ref"`
 	UID        string `json:"uid"`
+	KeyID      string `json:"key_id"`
+	Version    uint64 `json:"version"`
+	ExpiresAt  any    `json:"expires_at"`
 	Credential string `json:"credential"`
-	Reused     bool   `json:"reused,omitempty"`
 }
 
-// Platform 是登录客户端提供的统一设备注册接口，不包含发现或传输概念。
+// Platform 是登录客户端提供的注册与签发接口，不包含发现或传输概念。
 type Platform interface {
 	EnsureDevice(context.Context, EnsureRequest) (*DeviceConnection, error)
+	IssueDeviceCredential(context.Context, IssueRequest) (*IssuedCredential, error)
 }
 
 type ConfigureRequest struct {
@@ -82,7 +101,6 @@ type Configured struct {
 	HostRef      string `json:"host_ref"`
 	UID          string `json:"uid"`
 	Mode         string `json:"mode"`
-	Credential   string `json:"credential,omitempty"`
 	ParentHostID string `json:"parent_host_id,omitempty"`
 }
 
@@ -100,35 +118,30 @@ func (s *Service) Scan(ctx context.Context) (<-chan Device, error) {
 	return s.Transport.Scan(ctx)
 }
 
-// Configure 在发现后的同一通道内执行 hello → 统一 ensure → apply。配置/刷新
-// 故意不出示旧 credential，确保显式 TTL 会生成新 Key；日常有效凭证复用由各 Host
-// 客户端自己的登录恢复逻辑处理。
+// Configure 在发现后的同一通道内执行 hello → ensure → (顶级 Issue) → apply。
+// direct 目标拿到独立稳定 Credential 后自行建立 NATS 连接；attached 目标只 Ensure，
+// 不签发 Key、不建平台连接，通道保留在父客户端 Relay 表中按真实 host_id 转发。
 func (s *Service) Configure(ctx context.Context, device Device, req ConfigureRequest) (*Configured, error) {
 	if s == nil || s.Transport == nil || s.Platform == nil {
 		return nil, fmt.Errorf("nearby service is not fully configured")
 	}
-	if req.Mode != protocol.NearbyOperationDirect && req.Mode != protocol.NearbyOperationAttached {
+	if req.Mode == protocol.NearbyOperationAttached {
+		return nil, fmt.Errorf("attached devices are not available")
+	}
+	if req.Mode != protocol.NearbyOperationDirect {
 		return nil, fmt.Errorf("invalid nearby configuration mode")
 	}
 	if req.LifetimeSeconds < 0 {
 		return nil, fmt.Errorf("device credential lifetime cannot be negative")
 	}
-	if req.Mode == protocol.NearbyOperationDirect && req.ParentHostID != "" {
+	if req.ParentHostID != "" {
 		return nil, fmt.Errorf("direct device cannot have a relay parent")
-	}
-	if req.Mode == protocol.NearbyOperationAttached && (req.LifetimeSeconds != 0 || req.ParentHostID == "") {
-		return nil, fmt.Errorf("attached device requires a relay parent and no platform credential lifetime")
 	}
 	channel, err := s.Transport.Open(ctx, device)
 	if err != nil {
 		return nil, err
 	}
-	keepOpen := false
-	defer func() {
-		if !keepOpen {
-			_ = channel.Close()
-		}
-	}()
+	defer func() { _ = channel.Close() }()
 
 	var hello Hello
 	if err = channel.Exchange(ctx, map[string]any{"protocol": protocol.NearbyProtocol, "op": "hello"}, &hello); err != nil {
@@ -141,81 +154,191 @@ func (s *Service) Configure(ctx context.Context, device Device, req ConfigureReq
 		return nil, fmt.Errorf("nearby device identity changed after discovery")
 	}
 	connection, err := s.Platform.EnsureDevice(ctx, EnsureRequest{
-		DeviceUUID: hello.DeviceUUID, ClientID: hello.DeviceUUID,
-		ClientName: hello.ClientName, ClientType: hello.ClientType, ClientOS: hello.ClientOS,
-		Credential: "", LifetimeSeconds: req.LifetimeSeconds, ParentHostID: req.ParentHostID,
+		DeviceUUID:   hello.DeviceUUID,
+		Name:         firstNonEmpty(hello.ClientName, device.Name),
+		Type:         firstNonEmpty(hello.ClientType, "device"),
+		OS:           hello.ClientOS,
+		ParentHostID: req.ParentHostID,
 	})
 	if err != nil {
 		return nil, err
 	}
-	if connection.HostID == "" || connection.UID == "" || connection.Reused {
-		return nil, fmt.Errorf("platform ensure returned an invalid device connection")
+	if connection == nil || connection.HostID == "" || connection.UID == "" {
+		return nil, fmt.Errorf("platform ensure returned an invalid host")
 	}
-	if req.Mode == protocol.NearbyOperationDirect && connection.Credential == "" {
-		return nil, fmt.Errorf("direct device ensure is missing its device credential")
-	}
-	if req.Mode == protocol.NearbyOperationAttached && connection.Credential != "" {
-		return nil, fmt.Errorf("attached device must not receive a platform credential")
+
+	credential := ""
+	if req.Mode == protocol.NearbyOperationDirect {
+		ttl := req.LifetimeSeconds
+		if ttl == 0 {
+			ttl = protocol.DefaultIssueTTLSeconds
+		}
+		issued, issueErr := s.Platform.IssueDeviceCredential(ctx, IssueRequest{HostID: connection.HostID, TTLSeconds: ttl})
+		if issueErr != nil {
+			return nil, issueErr
+		}
+		if issued == nil || (issued.HostID != "" && issued.HostID != connection.HostID) ||
+			(issued.UID != "" && issued.UID != connection.UID) {
+			return nil, fmt.Errorf("platform issue returned a mismatched host identity")
+		}
+		parsed, parseErr := protocol.ParseDeviceCredential(issued.Credential)
+		if parseErr != nil || parsed.HostID != connection.HostID || parsed.UID != connection.UID {
+			return nil, fmt.Errorf("direct device issue returned an invalid composite credential")
+		}
+		credential = connection.HostID + "." + parsed.Credential
 	}
 	var applied struct {
 		OK bool `json:"ok"`
 	}
 	if err = channel.Exchange(ctx, map[string]any{
 		"protocol": protocol.NearbyProtocol, "op": "apply", "server_origin": req.ServerOrigin,
-		"credential": connection.Credential, "parent_host_id": req.ParentHostID, "network": req.Network,
+		"credential": credential, "parent_host_id": req.ParentHostID, "network": req.Network,
 	}, &applied); err != nil {
 		return nil, err
 	}
 	if !applied.OK {
 		return nil, fmt.Errorf("device rejected nearby configuration")
 	}
-	if req.Mode == protocol.NearbyOperationAttached {
-		if s.Relay == nil {
-			return nil, fmt.Errorf("nearby relay is not configured on the parent device")
-		}
-		if err = s.Relay.Attach(connection.HostID, channel); err != nil {
-			return nil, err
-		}
-		keepOpen = true
-	}
 	return &Configured{
 		HostID: connection.HostID, HostRef: connection.HostRef, UID: connection.UID,
-		Mode: req.Mode, Credential: connection.Credential, ParentHostID: req.ParentHostID,
+		Mode: req.Mode, ParentHostID: req.ParentHostID,
 	}, nil
 }
 
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func capsFromHello(hostID string, hello Hello) *protocol.Caps {
+	actions := []string{} // 未显式声明前不替附属设备宣称 fs 全集
+	caps := &protocol.Caps{
+		HostID:        hostID,
+		ToolProtocols: []string{protocol.NatsProtocol},
+		ClientVersion: firstNonEmpty(hello.ClientVersion, hello.Version),
+		DeviceType:    hello.ClientType,
+		Hostname:      firstNonEmpty(hello.Hostname, hello.ClientName),
+		DeviceInfo:    hello.DeviceInfo,
+		FS:            protocol.FSCaps{Actions: &actions},
+	}
+	if caps.DeviceInfo == nil && hello.ClientOS != "" {
+		caps.DeviceInfo = &protocol.DeviceInfo{OS: hello.ClientOS}
+	}
+	return caps
+}
+
+func defaultAttachedCaps(hostID string) *protocol.Caps {
+	actions := []string{}
+	return &protocol.Caps{
+		HostID:        hostID,
+		ToolProtocols: []string{protocol.NatsProtocol},
+		FS:            protocol.FSCaps{Actions: &actions},
+	}
+}
+
 // Relay 是父设备上的附属设备路由表。平台签名信封已在 exec/host 验签，
-// 这里只按已配置 HostID 找通道，不信任额外的路由参数。
+// 这里只按已配置 HostID 找通道，不信任额外的路由参数，也绝不在父设备本机执行。
 type Relay struct {
 	mu       sync.Mutex
 	channels map[string]Channel
+	caps     map[string]protocol.Caps
+	states   map[string]string
 }
 
 func (r *Relay) Attach(hostID string, channel Channel) error {
+	return r.AttachWithCaps(hostID, channel, nil)
+}
+
+func (r *Relay) AttachWithCaps(hostID string, channel Channel, caps *protocol.Caps) error {
 	if hostID == "" || channel == nil {
 		return fmt.Errorf("nearby relay target and channel are required")
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.channels == nil {
 		r.channels = map[string]Channel{}
+		r.caps = map[string]protocol.Caps{}
+		r.states = map[string]string{}
 	}
 	old := r.channels[hostID]
 	r.channels[hostID] = channel
+	copied := *defaultAttachedCaps(hostID)
+	if caps != nil {
+		copied = *caps
+	}
+	copied.HostID = hostID
+	r.caps[hostID] = copied
+	r.states[hostID] = "ready"
+	r.mu.Unlock()
 	if old != nil && old != channel {
 		_ = old.Close()
 	}
 	return nil
 }
 
+// SetState 更新已挂载通道的状态；未挂载的 host_id 不会进入路由表或 presence。
+func (r *Relay) SetState(hostID, state string) {
+	if strings.TrimSpace(state) == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.channels[hostID]; ok {
+		r.states[hostID] = state
+	}
+}
+
 func (r *Relay) Detach(hostID string) {
 	r.mu.Lock()
 	channel := r.channels[hostID]
 	delete(r.channels, hostID)
+	delete(r.caps, hostID)
+	delete(r.states, hostID)
 	r.mu.Unlock()
 	if channel != nil {
 		_ = channel.Close()
 	}
+}
+
+// Close 关闭全部附属通道并清空 presence；用于退出、切服和客户端停止。
+func (r *Relay) Close() {
+	r.mu.Lock()
+	channels := r.channels
+	r.channels = nil
+	r.caps = nil
+	r.states = nil
+	r.mu.Unlock()
+	for _, channel := range channels {
+		_ = channel.Close()
+	}
+}
+
+// AttachedPresence 只遍历当前真实 Relay 表中的通道，供父客户端 presence 上报。
+func (r *Relay) AttachedPresence() []protocol.AttachedPresence {
+	out := make([]protocol.AttachedPresence, 0)
+	if r == nil {
+		return out
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ids := make([]string, 0, len(r.channels))
+	for hostID := range r.channels {
+		ids = append(ids, hostID)
+	}
+	sort.Strings(ids)
+	for _, hostID := range ids {
+		copied := r.caps[hostID]
+		copied.HostID = hostID
+		state := r.states[hostID]
+		if state == "" {
+			state = "ready"
+		}
+		out = append(out, protocol.AttachedPresence{HostID: hostID, State: state, Caps: &copied})
+	}
+	return out
 }
 
 func (r *Relay) HandleNearbyNATS(ctx context.Context, request protocol.NatsRequest) protocol.Response {
@@ -230,6 +353,7 @@ func (r *Relay) HandleNearbyNATS(ctx context.Context, request protocol.NatsReque
 	if err := channel.Exchange(ctx, map[string]any{
 		"protocol": protocol.NearbyProtocol, "op": "relay", "nats_request": request,
 	}, &response); err != nil {
+		r.Detach(request.HostID)
 		return protocol.Reply(protocol.NatsProtocol, request.Request.ID, nil, err)
 	}
 	if response.Protocol != protocol.NatsProtocol || response.ID != request.Request.ID {

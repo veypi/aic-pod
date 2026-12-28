@@ -15,7 +15,8 @@
       "keychainProfile": "aic-notary"
     },
     "infoPlist": {
-      "NSMicrophoneUsageDescription": "ivec 需要麦克风用于语音交互（桌宠/聊天语音输入）"
+      "NSMicrophoneUsageDescription": "ivec 需要麦克风用于语音交互（桌宠/聊天语音输入）",
+      "NSBluetoothAlwaysUsageDescription": "ivec 需要蓝牙来发现并配置你明确选择的附近设备"
     }
   }
 }

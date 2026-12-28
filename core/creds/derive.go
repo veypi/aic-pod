@@ -19,22 +19,31 @@ import (
 	"github.com/veypi/aic-pod/core/protocol"
 )
 
-// Result 是派生结果；凭证本体不回显（已写入 config.yaml）。
+// Result 是 Ensure 结果；凭证本体不回显（已写入 config.yaml）。
 type Result struct {
 	HostID string `json:"host_id"`
 	Reused bool   `json:"reused"`
 }
 
-// clientType 是本端自报的客户端类型（只用于展示与统计，服务端不做枚举校验）。
-const clientType = "app"
+const (
+	clientType = "app"
+	// DefaultIssueTTLSeconds 是 ttl_seconds=0 时客户端使用的 10 年默认期限。
+	DefaultIssueTTLSeconds int64 = protocol.DefaultIssueTTLSeconds
+)
 
-// Derive 用登录会话的 access token 统一 ensure 自动派生设备凭证并落盘。access token 只走请求头，
-// 不落盘、不进日志。
-//
-// 幂等：只出示本地现有凭证的前三段 JWT，服务端确认仍有效则 reused（不换代、
-// 不换 secret，否则运行中的设备会因 K_tool 双端失配而验签失败）；档案不存在/
-// 已撤销/已换代时服务端照常签发新凭证。reused 时本地凭证必须仍在且归属一致。
-func Derive(ctx context.Context, platformHost, accessToken string) (*Result, error) {
+// Ensure 先通过 /api/nc/ensure 注册/复用顶级 Host，再按需通过 /api/nc/issue 获取稳定 Key。
+// 日常本地已有归属同一 Host 的 Credential 时不重复 Issue；缺失或归属变化时才 Issue。
+// access token 只走请求头，不落盘、不进日志，也不进入 issue body。
+func Ensure(ctx context.Context, platformHost, accessToken string) (*Result, error) {
+	return ensure(ctx, platformHost, accessToken, false)
+}
+
+// Refresh 供平台已明确拒绝本地凭证（过期或 Reset）的恢复路径使用：Ensure 后强制 Issue 一次。
+func Refresh(ctx context.Context, platformHost, accessToken string) (*Result, error) {
+	return ensure(ctx, platformHost, accessToken, true)
+}
+
+func ensure(ctx context.Context, platformHost, accessToken string, forceIssue bool) (*Result, error) {
 	if strings.TrimSpace(accessToken) == "" {
 		return nil, errors.New("缺少会话凭据（access token）")
 	}
@@ -42,74 +51,92 @@ func Derive(ctx context.Context, platformHost, accessToken string) (*Result, err
 	if err != nil {
 		return nil, err
 	}
-	authToken := ""
-	if current, err := protocol.ParseDeviceCredential(Current()); err == nil {
-		authToken = current.AuthToken
-	}
-	body, err := json.Marshal(map[string]string{
-		"device_uuid": uuid,
-		"client_id":   uuid + ":" + clientType,
-		"client_name": clientName(),
-		"client_type": clientType,
-		"client_os":   runtime.GOOS,
-		"credential":  authToken,
-	})
-	if err != nil {
-		return nil, err
-	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	url := strings.TrimRight(platformHost, "/") + "/api/nc/ensure"
-	r, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+
+	var ensured struct {
+		HostID  string `json:"host_id"`
+		HostRef string `json:"host_ref"`
+		UID     string `json:"uid"`
+	}
+	if err := postSessionAPI(ctx, platformHost, accessToken, "/api/nc/ensure", map[string]any{
+		"device_uuid": uuid, "name": clientName(), "type": clientType,
+		"os": runtime.GOOS, "parent_host_id": "",
+	}, &ensured); err != nil {
+		return nil, err
+	}
+	if ensured.HostID == "" || ensured.UID == "" {
+		return nil, errors.New("ensure: response missing host_id or uid")
+	}
+	current, currentErr := protocol.ParseDeviceCredential(Current())
+	if !forceIssue && currentErr == nil && current.HostID == ensured.HostID && current.UID == ensured.UID &&
+		!current.ExpiresAt.IsZero() && time.Now().Before(current.ExpiresAt) {
+		return &Result{HostID: current.HostID, Reused: true}, nil
+	}
+	ttlSeconds := DefaultIssueTTLSeconds
+	if currentErr == nil && current.TTLSeconds > 0 {
+		ttlSeconds = current.TTLSeconds
+	}
+
+	var issued struct {
+		HostID     string `json:"host_id"`
+		Credential string `json:"credential"`
+	}
+	if err := postSessionAPI(ctx, platformHost, accessToken, "/api/nc/issue", map[string]any{
+		"host_id": ensured.HostID, "ttl_seconds": ttlSeconds,
+	}, &issued); err != nil {
+		return nil, err
+	}
+	if issued.HostID != "" && issued.HostID != ensured.HostID {
+		return nil, fmt.Errorf("issue: host_id 归属不符（%s != %s）", issued.HostID, ensured.HostID)
+	}
+	cur, err := protocol.ParseDeviceCredential(issued.Credential)
 	if err != nil {
 		return nil, err
+	}
+	if cur.HostID != ensured.HostID || cur.UID != ensured.UID {
+		return nil, fmt.Errorf("issue 返回的凭证归属不符（host_id=%s）", cur.HostID)
+	}
+	if cur.ExpiresAt.IsZero() || !time.Now().Before(cur.ExpiresAt) {
+		return nil, fmt.Errorf("issue 返回的凭证缺少有效 exp")
+	}
+	if err := save(ensured.HostID + "." + cur.Credential); err != nil {
+		return nil, err
+	}
+	return &Result{HostID: ensured.HostID}, nil
+}
+
+func postSessionAPI(ctx context.Context, platformHost, accessToken, path string, body any, out any) error {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	url := strings.TrimRight(platformHost, "/") + path
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
+	if err != nil {
+		return err
 	}
 	r.Header.Set("Authorization", "Bearer "+accessToken)
 	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json")
 	resp, err := http.DefaultClient.Do(r)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("ensure: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+		return fmt.Errorf("%s: HTTP %d: %s", strings.TrimPrefix(path, "/api/nc/"), resp.StatusCode, strings.TrimSpace(string(b)))
 	}
-	var payload struct {
-		HostID     string `json:"host_id"`
-		UID        string `json:"uid"`
-		Credential string `json:"credential"`
-		Reused     bool   `json:"reused"`
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return err
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return nil, err
-	}
-	if payload.Reused {
-		cur, err := protocol.ParseDeviceCredential(Current())
-		if err != nil || cur.HostID != payload.HostID {
-			return nil, fmt.Errorf("服务端复用的设备凭证与本地配置不一致（host_id=%s）", payload.HostID)
-		}
-		return &Result{HostID: payload.HostID, Reused: true}, nil
-	}
-	cur, err := protocol.ParseDeviceCredential(payload.Credential)
-	if err != nil {
-		return nil, err
-	}
-	if cur.HostID != payload.HostID {
-		return nil, fmt.Errorf("ensure 返回的凭证归属不符（host_id=%s）", payload.HostID)
-	}
-	if err := save(payload.Credential); err != nil {
-		return nil, err
-	}
-	return &Result{HostID: payload.HostID}, nil
+	return nil
 }
 
-// DeviceUUID 是首次派生的创建参考（不是身份也不是凭证）：落盘一次，
-// 之后同一接入点复用同一行设备。原生登录也用它声明登录来源。
+// DeviceUUID 是本安装实例幂等参考（不是身份也不是凭证）：落盘一次。
 func DeviceUUID() (string, error) { return deviceUUID() }
 
-// deviceUUID 是首次派生的创建参考（不是身份也不是凭证）：落盘一次，
-// 之后同一接入点复用同一行设备。
 func deviceUUID() (string, error) {
 	dir, err := cfg.StateDir()
 	if err != nil {

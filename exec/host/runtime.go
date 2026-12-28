@@ -12,8 +12,9 @@ import (
 // host 会话生命周期（进程单例，cli/desktop 同一套）。
 // 日志统一走 vigo/logv（不建自有日志系统），get_log 读 logv 落盘的日志文件。
 var (
-	rtMu     sync.Mutex
-	rtClient *Client
+	rtMu               sync.Mutex
+	rtClient           *Client
+	runtimeNearbyRelay NearbyRelayHandler
 )
 
 type connectClientFunc func(Options) (*Client, error)
@@ -33,6 +34,25 @@ func Running() bool {
 	return rtClient != nil
 }
 
+// SetNearbyRelay 注册进程级附属设备路由；已运行 Client 与后续 cfg 启动共用同一实例。
+// nil 只移除路由能力，不替上层关闭其通道（GUI 退出/切服会显式 Close Relay）。
+func SetNearbyRelay(relay NearbyRelayHandler) {
+	rtMu.Lock()
+	defer rtMu.Unlock()
+	runtimeNearbyRelay = relay
+	if rtClient != nil {
+		rtClient.optsMu.Lock()
+		rtClient.opts.NearbyRelay = relay
+		rtClient.optsMu.Unlock()
+	}
+}
+
+func currentNearbyRelay() NearbyRelayHandler {
+	rtMu.Lock()
+	defer rtMu.Unlock()
+	return runtimeNearbyRelay
+}
+
 // StartWithKey 用给定设备凭证启动 Host（凭证由 core/creds 提供），沿用本机工作区、
 // 权限与传输设置。
 func StartWithKey(o cfg.Options, key string) error {
@@ -46,6 +66,7 @@ func StartWithKey(o cfg.Options, key string) error {
 		return err
 	}
 	opts.Key = key
+	opts.NearbyRelay = currentNearbyRelay()
 	return StartOptions(opts)
 }
 

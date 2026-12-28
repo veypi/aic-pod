@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/veypi/aic-pod/core/cfg"
 	"github.com/veypi/aic-pod/core/creds"
+	"github.com/veypi/aic-pod/core/nearby"
 	"github.com/veypi/aic-pod/core/protocol"
 	"github.com/veypi/vigo/logv"
 )
@@ -52,6 +54,7 @@ func hostCapabilities() map[string]bool {
 		"theme":         true,
 		"locale":        true,
 		"accountDelete": false,
+		"nearby":        nearby.BLESupported(),
 	}
 }
 
@@ -76,10 +79,11 @@ type Host struct {
 	win    *mygo.Window
 	logged bool
 	emit   func(kind, value string) // 偏好变更广播（测试可注入）
+	nearby *nearbyController
 }
 
 func newHost(pages *pageStorage, prefs preferences) *Host {
-	return &Host{pages: pages, prefs: prefs, emit: broadcastPreference}
+	return &Host{pages: pages, prefs: prefs, emit: broadcastPreference, nearby: newNearbyController()}
 }
 
 func broadcastPreference(kind, value string) {
@@ -111,12 +115,21 @@ func (h *Host) session() *mygo.Session {
 }
 
 // Call 分发 aicHost.call 的方法名（页面侧已按 capabilities 过滤）。
-func (h *Host) Call(method string, params json.RawMessage) (any, error) {
+func (h *Host) Call(method string, params json.RawMessage) (result any, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			logv.Error().Msgf("aicHost %s panic: %v\n%s", method, recovered, debug.Stack())
+			result = nil
+			err = fmt.Errorf("aicHost %s failed: %v", method, recovered)
+		}
+	}()
 	h.note(method)
 	ok := map[string]any{"ok": true}
 	switch method {
 	case "app_info":
-		return map[string]any{"version": cfg.Version, "platform": "desktop", "build": cfg.Version}, nil
+		origin, _ := platform()
+		nearbyOrigin, _ := nearbyServerOrigin(origin) // 仅作页面可编辑的初始建议，不作强制入口。
+		return map[string]any{"version": cfg.Version, "platform": "desktop", "build": cfg.Version, "nearby_server_origin": nearbyOrigin}, nil
 	case "page_error":
 		logv.Warn().Msgf("page error: %s", string(params))
 		return ok, nil
@@ -179,6 +192,7 @@ func (h *Host) Call(method string, params json.RawMessage) (any, error) {
 		// 昵称、权限），页面拿它覆盖 /me 的完整资料就会把资料抹掉。资料以 /me 为准。
 		return map[string]any{"signedIn": true}, nil
 	case "auth_sign_out":
+		h.nearby.close()
 		signOutAll()
 		closeSettings() // 设置窗里的账户状态随之作废
 		return ok, nil
@@ -188,6 +202,12 @@ func (h *Host) Call(method string, params json.RawMessage) (any, error) {
 	case "settings_open":
 		openSettings()
 		return ok, nil
+	case "nearby_scan":
+		return h.nearby.scan(params)
+	case "nearby_configure":
+		return h.nearby.configure(params)
+	case "nearby_detach":
+		return h.nearby.detach(params)
 	}
 	return nil, fmt.Errorf("unsupported aicHost method: %s", method)
 }

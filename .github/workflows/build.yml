@@ -57,7 +57,7 @@ jobs:
       - name: Test core and desktop UI
         run: |
           go test ./core/protocol ./exec/fsx ./exec/hostfs ./core/cfg
-          go test ./core/creds ./gui ./cmd/aic
+          go test ./core/creds ./core/nearby ./gui ./cmd/aic
       - name: Test exec engine (unix runners)
         if: runner.os != 'Windows'
         run: go test ./exec/execution
@@ -135,7 +135,7 @@ jobs:
       - name: Build MyGo desktop
         run: make ${{ matrix.target }}
       - name: Test embedded desktop resources
-        run: go test -tags=aic_desktop ./core/cuares ./gui
+        run: go test -tags=aic_desktop ./core/cuares ./core/nearby ./gui
       - name: Test embedded preinstall (unix runners)
         if: runner.os != 'Windows'
         run: go test -tags=aic_desktop ./exec/host

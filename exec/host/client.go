@@ -482,15 +482,27 @@ func (c *Client) heartbeatLoop(ctx context.Context, nc *nats.Conn) {
 		if err != nil {
 			continue
 		}
-		presence := map[string]any{
-			"host_id":        c.hostID,
-			"credential_ver": c.credVer,
-			"running":        1,
-			"sent_at":        clockNow().UTC().Format(time.RFC3339),
-		}
-		data, _ := json.Marshal(presence)
+		data, _ := json.Marshal(c.buildPresence())
 		nc.Publish(subj, data)
 	}
+}
+
+// buildPresence 只在 Relay 表中存在真实附属通道时附带 attached 状态；绝不含父 Credential。
+func (c *Client) buildPresence() map[string]any {
+	presence := map[string]any{
+		"host_id":        c.hostID,
+		"credential_ver": c.credVer,
+		"running":        1,
+		"sent_at":        clockNow().UTC().Format(time.RFC3339),
+	}
+	if relay := c.options().NearbyRelay; relay != nil {
+		if src, ok := relay.(NearbyPresenceProvider); ok {
+			if attached := src.AttachedPresence(); len(attached) > 0 {
+				presence["attached"] = attached
+			}
+		}
+	}
+	return presence
 }
 
 // authRejectLimit 是「连续拿着有效 token 仍被服务端拒绝」多少次后判定凭证真失效。

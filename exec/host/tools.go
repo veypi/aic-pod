@@ -132,6 +132,11 @@ type NearbyRelayHandler interface {
 	HandleNearbyNATS(context.Context, protocol.NatsRequest) protocol.Response
 }
 
+// NearbyPresenceProvider 由可选的 Relay 提供附属状态；父客户端只上报其真实通道表。
+type NearbyPresenceProvider interface {
+	AttachedPresence() []protocol.AttachedPresence
+}
+
 func (c *Client) HandleNATS(ctx context.Context, subject string, data []byte) protocol.Response {
 	var r protocol.NatsRequest
 	if err := protocol.Decode(data, &r); err != nil {

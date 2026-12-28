@@ -78,6 +78,11 @@
     capabilities: __CAPABILITIES__,
     preferences: __PREFERENCES__,
     call: (method, params) => mygo.call("Host.Call", method, params === undefined ? null : params),
+    nearby: {
+      scan: timeout => mygo.call("Host.Call", "nearby_scan", { timeout: timeout || 5 }),
+      configure: params => mygo.call("Host.Call", "nearby_configure", params || {}),
+      detach: hostID => mygo.call("Host.Call", "nearby_detach", { host_id: hostID }),
+    },
     fs: {
       stat: path => fsCall("stat", [path]),
       list: path => fsCall("list", [path]),

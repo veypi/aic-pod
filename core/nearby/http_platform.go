@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-// HTTPPlatform 用当前登录 access token 调统一 ensure。它不知道设备来自进程内、
-// BLE 还是其他发现方式；Transport 和 Channel 永远接触不到登录 token。
+// HTTPPlatform 用当前登录 access token 调 ensure / issue。
+// 它不知道设备来自进程内、BLE 还是其他发现方式；Transport 和 Channel 永远接触不到登录 token。
 type HTTPPlatform struct {
 	Origin      string
 	AccessToken func(context.Context) (string, error)
@@ -22,13 +22,21 @@ type HTTPPlatform struct {
 
 func (p *HTTPPlatform) EnsureDevice(ctx context.Context, request EnsureRequest) (*DeviceConnection, error) {
 	var response DeviceConnection
-	if err := p.do(ctx, request, &response); err != nil {
+	if err := p.do(ctx, "/api/nc/ensure", "device ensure", request, &response); err != nil {
 		return nil, err
 	}
 	return &response, nil
 }
 
-func (p *HTTPPlatform) do(ctx context.Context, body, response any) error {
+func (p *HTTPPlatform) IssueDeviceCredential(ctx context.Context, request IssueRequest) (*IssuedCredential, error) {
+	var response IssuedCredential
+	if err := p.do(ctx, "/api/nc/issue", "device issue", request, &response); err != nil {
+		return nil, err
+	}
+	return &response, nil
+}
+
+func (p *HTTPPlatform) do(ctx context.Context, path, op string, body, response any) error {
 	origin := strings.TrimSuffix(strings.TrimSpace(p.Origin), "/")
 	parsed, err := url.Parse(origin)
 	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
@@ -48,7 +56,7 @@ func (p *HTTPPlatform) do(ctx context.Context, body, response any) error {
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+"/api/nc/ensure", bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+path, bytes.NewReader(raw))
 	if err != nil {
 		return err
 	}
@@ -77,10 +85,10 @@ func (p *HTTPPlatform) do(ctx context.Context, body, response any) error {
 		if payload.Message == "" {
 			payload.Message = resp.Status
 		}
-		return fmt.Errorf("device ensure failed (%d): %s", resp.StatusCode, payload.Message)
+		return fmt.Errorf("%s failed (%d): %s", op, resp.StatusCode, payload.Message)
 	}
 	if err = json.Unmarshal(data, response); err != nil {
-		return fmt.Errorf("decode device ensure response: %w", err)
+		return fmt.Errorf("decode %s response: %w", op, err)
 	}
 	return nil
 }

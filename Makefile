@@ -22,8 +22,9 @@ VERSION    ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "
 WIN_VERSION := $(shell echo $(VERSION) | sed 's/^v//; s/-.*//')
 LDFLAGS    := -s -w -X github.com/veypi/aic-pod/core/cfg.Version=$(VERSION)
 
-# CLI 产物统一纯静态，不绑定构建机 glibc；桌面版 Linux 经 MyGo/purego
-# （fakecgo，运行时 dlopen WebKitGTK/GL）动态链接 libc，静态检查只针对 CLI。
+# CLI 与 Windows/Linux Desktop 保持 CGO_ENABLED=0；只有 Darwin Desktop 在
+# mygo-darwin-arm64 覆盖为 CGO_ENABLED=1，以 CoreBluetooth 提供 Nearby。
+# 桌面版 Linux 经 MyGo/purego 动态链接 libc，静态检查只针对 CLI。
 export CGO_ENABLED := 0
 
 # 本地桌面构建默认 ad-hoc 且不公证；CI 注入 Developer ID 与 MYGO_NOTARIZE=1。
@@ -118,7 +119,7 @@ mygo-resources-%: skill-bin-%
 	@echo "→ core/cuares/embed/$*"
 
 mygo-darwin-arm64: mygo-resources-darwin-arm64
-	GOFLAGS=-tags=aic_desktop go tool mygo build -platform darwin/arm64 -version "$(VERSION)" -sign "$(MYGO_SIGN)" $(MYGO_NOTARIZE_FLAG)
+	CGO_ENABLED=1 GOFLAGS=-tags=aic_desktop go tool mygo build -platform darwin/arm64 -version "$(VERSION)" -sign "$(MYGO_SIGN)" $(MYGO_NOTARIZE_FLAG)
 	@echo "→ $(BIN_DIR)/darwin-arm64/ivec ai.app + DMG"
 
 mygo-windows-amd64: mygo-resources-windows-amd64

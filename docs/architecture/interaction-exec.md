@@ -33,7 +33,7 @@ cmd/aic                 唯一 Go main
 服务器 key 包含 scheme、非默认端口和路径部署哈希，防止不同平台或同主机不同产品路径串用
 凭证与权限。读取链为 defaults → global → server → env → flags。
 
-CLI/Docker 可继续用 `aic bind` 写静态设备凭证；桌面登录通过 `/api/nc/ensure` 派生凭证，
+CLI/Docker 可继续用 `aic bind` 写静态设备凭证；桌面登录通过 `/api/nc/ensure` + 按需 `/api/nc/issue` 获取独立设备凭证，
 access token 只走请求头，不写设备配置。
 
 ## 生命周期
