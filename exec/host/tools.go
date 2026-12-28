@@ -126,6 +126,12 @@ func (c *Client) dispatch(ctx context.Context, caller protocol.Caller, r protoco
 // HandleNATS 是 NATS 工具请求入口（hosts_nats/3 可信转发）：验签 → 身份 →
 // nonce 去重 → 分发。granted_level 纵深检查已删除；grant_approved 随签名
 // 信封进入可信调用上下文。
+// NearbyRelayHandler 在父设备上把已验签的中继请求交给目标附属设备。
+// 实现必须按 HostID 找到自己已配对的子设备，不能信任请求方另行声明路由。
+type NearbyRelayHandler interface {
+	HandleNearbyNATS(context.Context, protocol.NatsRequest) protocol.Response
+}
+
 func (c *Client) HandleNATS(ctx context.Context, subject string, data []byte) protocol.Response {
 	var r protocol.NatsRequest
 	if err := protocol.Decode(data, &r); err != nil {
@@ -136,7 +142,13 @@ func (c *Client) HandleNATS(ctx context.Context, subject string, data []byte) pr
 		return protocol.Reply(protocol.NatsProtocol, r.Request.ID, nil, protocol.Fail("unauthorized", "Wrong tool route"))
 	}
 	platformNow, localNow := clockNow(), time.Now()
-	if err = protocol.NatsVerify(c.kTool, c.hostID, subject, r, platformNow); err != nil {
+	isRelay := r.RelayHostID != ""
+	if isRelay {
+		err = protocol.NatsRelayVerify(c.kTool, c.hostID, subject, r, platformNow)
+	} else {
+		err = protocol.NatsVerify(c.kTool, c.hostID, subject, r, platformNow)
+	}
+	if err != nil {
 		return protocol.Reply(protocol.NatsProtocol, r.Request.ID, nil, err)
 	}
 	if r.Caller != c.uid {
@@ -150,6 +162,14 @@ func (c *Client) HandleNATS(ctx context.Context, subject string, data []byte) pr
 	caller := protocol.Caller{Subject: r.Caller, ConnectionID: "nats:" + r.Caller, Origin: r.Origin, Scope: r.Scope, GrantApproved: r.GrantApproved, ExpiresAt: localNow.Add(time.UnixMilli(r.AuthorizationUntil).Sub(platformNow))}
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	if isRelay {
+		relay := c.options().NearbyRelay
+		if relay == nil {
+			return protocol.Reply(protocol.NatsProtocol, r.Request.ID, nil,
+				protocol.Fail("unsupported", "Nearby relay is not configured on the parent device"))
+		}
+		return relay.HandleNearbyNATS(ctx, r)
+	}
 	return c.dispatch(ctx, caller, r.Request)
 }
 

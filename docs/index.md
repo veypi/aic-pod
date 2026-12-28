@@ -27,6 +27,7 @@
 | [reference/host-sandbox.md](reference/host-sandbox.md) | host 执行权限与原生沙箱：规则域、grant、fail-closed 边界 | 改权限/沙箱前必读 |
 | [reference/host-vtools.md](reference/host-vtools.md) | host-vtools：通用工具服务注册机制（统一 commands、流通道） | 新增设备侧服务或改注册层前 |
 | [reference/mobile-host.md](reference/mobile-host.md) | 移动端 JS Host 执行端与原生桥契约（iOS/鸿蒙隐藏 WebView + QuickJS 沙箱） | 改移动端执行端、`exec_lang` 或原生桥前必读 |
+| [reference/nearby.md](reference/nearby.md) | 客户端近场发现+统一 Ensure 交付、BLE 分片与附属 Relay | 改近场通道、iOS/ESP 配网或设备中继前必读 |
 
 ## guides
 

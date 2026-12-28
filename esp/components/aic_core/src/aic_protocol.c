@@ -266,7 +266,7 @@ static int emit_request_obj(const aic_json_node_t *req, aic_jw_t *w) {
 int aic_nats_preimage_from_root(const aic_json_node_t *root, aic_jw_t *out,
                                 char *err, size_t err_cap) {
     static const char *const allowed[] = {
-        "host_id", "subject", "caller", "origin", "scope", "authorization_until_ms",
+        "host_id", "relay_host_id", "subject", "caller", "origin", "scope", "authorization_until_ms",
         "grant_approved", "nonce", "deadline_ms", "request", "signature",
     };
     if (!root || root->type != AIC_JSON_OBJ) { set_err(err, err_cap, "envelope must be JSON object"); return 0; }
@@ -275,6 +275,7 @@ int aic_nats_preimage_from_root(const aic_json_node_t *root, aic_jw_t *out,
     aic_jw_ch(out, '{');
     int first = 1;
     int ok = emit_str_field(root, "host_id", out, &first, 0) &&
+             emit_str_omitempty(root, "relay_host_id", out, &first) &&
              emit_str_field(root, "subject", out, &first, 0) &&
              emit_str_field(root, "caller", out, &first, 0) &&
              emit_str_omitempty(root, "origin", out, &first) &&
@@ -448,7 +449,14 @@ int aic_nats_verify_inbound(const char *msg_subject,
     const aic_json_node_t *or_n = aic_json_obj_get(root, "origin");
     if (or_n && (!aic_json_get_str(or_n, &origin_s, &origin_n))) { *fault_code = "unauthorized"; set_err(err_msg, err_cap, "origin type"); return 0; }
 
+    const char *relay_s = NULL; size_t relay_n = 0;
+    const aic_json_node_t *relay_node = aic_json_obj_get(root, "relay_host_id");
+    if (relay_node && !aic_json_get_str(relay_node, &relay_s, &relay_n)) {
+        *fault_code = "unauthorized"; set_err(err_msg, err_cap, "relay_host_id type"); return 0;
+    }
+
     *fault_code = "unauthorized";
+    if (relay_n > 0) { set_err(err_msg, err_cap, "ESP direct host cannot execute relay requests"); return 0; }
     if (scope_n > 0 && !str_eq(scope_s, scope_n, "fs")) { set_err(err_msg, err_cap, "invalid scope"); return 0; }
     if (origin_n > 0 && !aic_valid_req_id(origin_s, origin_n)) { set_err(err_msg, err_cap, "invalid origin"); return 0; }
     if (auth_until < deadline || auth_until > now_ms + AIC_AUTH_WINDOW_MS ||

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  parseDeviceCredential, natsVerify, decodeEnvelopeBytes, connectClientName, parseConnectProtocolVersion,
+  parseDeviceCredential, natsVerify, natsRelayVerify, natsSign, decodeEnvelopeBytes, connectClientName, parseConnectProtocolVersion,
 } from "../src/protocol.js";
 import { deriveKTool } from "../src/crypto.js";
 
@@ -55,6 +55,22 @@ test("NatsVerify matches Go HTML-escaped canonical JSON (script with < > & U+202
   };
   const env = decodeEnvelopeBytes(JSON.stringify(obj));
   await natsVerify("test-escape-k-tool", HOST_ID, env.subject, env, 1767200000000);
+});
+
+test("NatsRelayVerify binds child target and parent route", async () => {
+  const child = HOST_ID.slice(0, -4) + "0002";
+  const unsigned = {
+    host_id: child, relay_host_id: HOST_ID,
+    subject: `u.${UID}.h.host_${HOST_ID}.tools.req`, caller: UID,
+    authorization_until_ms: 1767201800000, nonce: "n_relay", deadline_ms: 1767200300000,
+    request: { protocol: "hosts_nats/3", request_id: "r_relay", action: "exec", exec: { script: "return 1" } },
+  };
+  const signed = await natsSign(KTOOL, unsigned);
+  const env = decodeEnvelopeBytes(JSON.stringify(signed));
+  await natsRelayVerify(KTOOL, HOST_ID, env.subject, env, 1767200000000);
+  await assert.rejects(natsVerify(KTOOL, HOST_ID, env.subject, env, 1767200000000), /destination/i);
+  const tampered = { ...env, host_id: HOST_ID.slice(0, -4) + "0003" };
+  await assert.rejects(natsRelayVerify(KTOOL, HOST_ID, env.subject, tampered, 1767200000000), /signature/i);
 });
 
 test("decodeEnvelopeBytes rejects unknown fields and null/non-object args", () => {

@@ -8,7 +8,7 @@
 - **终端交互层**：`interact/` + `aic agent` 调平台 AI API（Bubble Tea v2 inline TUI：多行输入、历史、Markdown、
   `/agents` `/sessions` 选择器；非 TTY 自动降级纯文本），不做本地执行、不转发本地命令。
 - **桌面交互层**：`gui/` 提供 MyGo 原生登录/设置/托盘与平台 WebView；登录后由
-  `core/creds` 派生设备凭证，再启停同进程执行层。
+  `core/creds` 统一 ensure 自动派生设备凭证，再启停同进程执行层。
 - **共享内核**：`core/cfg` 管分层配置，`core/creds` 独占设备凭证，`core/protocol` 管线上契约。
 
 ```text

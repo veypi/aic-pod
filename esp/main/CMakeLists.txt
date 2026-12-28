@@ -3,5 +3,5 @@ idf_component_register(
     INCLUDE_DIRS "."
     REQUIRES nvs_flash esp_wifi esp_event esp_netif console esp_timer esp_app_format spi_flash esp_http_client
              esp_lvgl_adapter smartring_plus espressif__esp_codec_dev
-             aic_client aic_realtime aic_core webp_dec
+             aic_client aic_realtime aic_core aic_nearby webp_dec
 )

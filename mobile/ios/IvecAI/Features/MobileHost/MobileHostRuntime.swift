@@ -41,6 +41,10 @@ final class MobileHostRuntime: NSObject, ObservableObject {
         super.init()
     }
 
+    func setNearbyRelay(_ handler: @escaping ([String: Any]) async throws -> [String: Any]) {
+        capabilities.nearbyRelay = handler
+    }
+
     deinit {
         timer?.invalidate()
     }

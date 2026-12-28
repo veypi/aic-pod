@@ -28,7 +28,7 @@ type Result struct {
 // clientType 是本端自报的客户端类型（只用于展示与统计，服务端不做枚举校验）。
 const clientType = "app"
 
-// Derive 用登录会话的 access token 派生设备凭证并落盘。access token 只走请求头，
+// Derive 用登录会话的 access token 统一 ensure 自动派生设备凭证并落盘。access token 只走请求头，
 // 不落盘、不进日志。
 //
 // 幂等：只出示本地现有凭证的前三段 JWT，服务端确认仍有效则 reused（不换代、

@@ -8,5 +8,6 @@ idf_component_register(
         "src/aic_dispatch.c"
         "src/aic_nats_wire.c"
         "src/aic_realtime_proto.c"
+        "src/aic_nearby.c"
     INCLUDE_DIRS "include"
 )

@@ -50,6 +50,8 @@ type Options struct {
 	ExecTimeout time.Duration // 程序后台自有超时，默认 30m（§5.9）
 	NoSandbox   bool          // 全局免沙箱（§5.10）：cfg.Options.NoSandbox 透传
 	RTC         bool          // RTC 直连应答开关（cfg.Options.RTC）：关闭仍保留文件 proxy
+	// NearbyRelay 是可选的附属设备近场转发器。nil 时明确拒绝中继请求，绝不落到本机执行。
+	NearbyRelay NearbyRelayHandler
 	OnLog       func(format string, args ...any)
 }
 

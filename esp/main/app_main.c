@@ -29,6 +29,7 @@
 #include "aic_client.h"
 #include "aic_realtime.h"
 #include "aic_creds.h"
+#include "aic_nearby_config.h"
 
 #include "ui.h"
 #include "audio_io.h"
@@ -78,6 +79,43 @@ static void schedule_reboot(void) {
     fflush(stdout);
     vTaskDelay(pdMS_TO_TICKS(400));
     esp_restart();
+}
+
+static void nearby_reboot_task(void *arg) {
+    (void)arg;
+    /* Let the final BLE apply response drain before rebooting into direct NATS mode. */
+    vTaskDelay(pdMS_TO_TICKS(2000));
+    schedule_reboot();
+}
+
+static int nearby_apply(void *ctx, const aic_nearby_apply_t *configuration) {
+    (void)ctx;
+    if (!configuration || strlen(configuration->server_origin) >= sizeof(g_server_url) ||
+        strlen(configuration->credential) >= sizeof(g_credential) ||
+        strlen(configuration->wifi_ssid) >= 32 || strlen(configuration->wifi_password) > 63 ||
+        strlen(configuration->parent_host_id) > 36) return -1;
+    if (configuration->credential[0]) {
+        char credential_storage[2048];
+        aic_creds_t parsed;
+        if (!aic_creds_parse(configuration->credential, &parsed, credential_storage, sizeof(credential_storage))) return -1;
+        snprintf(g_server_url, sizeof(g_server_url), "%s", configuration->server_origin);
+        snprintf(g_credential, sizeof(g_credential), "%s", configuration->credential);
+        nvs_set_str(g_nvs, "server_url", g_server_url);
+        nvs_set_str(g_nvs, "cred", g_credential);
+        nvs_erase_key(g_nvs, "parent_id");
+    } else if (configuration->parent_host_id[0]) {
+        /* ESP attached execution is not implemented: fail before erasing a working direct credential. */
+        return -1;
+    } else {
+        return -1;
+    }
+    if (configuration->wifi_ssid[0]) {
+        snprintf(g_wifi_ssid, sizeof(g_wifi_ssid), "%s", configuration->wifi_ssid);
+        nvs_set_str(g_nvs, "wifi_ssid", configuration->wifi_ssid);
+        nvs_set_str(g_nvs, "wifi_pass", configuration->wifi_password);
+    }
+    if (nvs_commit(g_nvs) != ESP_OK) return -1;
+    return xTaskCreate(nearby_reboot_task, "nearby_reboot", 2048, NULL, 3, NULL) == pdPASS ? 0 : -1;
 }
 
 /* ---- serial REPL provisioning commands ---- */
@@ -155,6 +193,12 @@ static int cmd_clear_cfg(int argc, char **argv) {
     (void)argc; (void)argv;
     nvs_erase_all(g_nvs);
     nvs_commit(g_nvs);
+    nvs_handle_t nearby_nvs;
+    if (nvs_open("aic_nearby", NVS_READWRITE, &nearby_nvs) == ESP_OK) {
+        nvs_erase_all(nearby_nvs);
+        nvs_commit(nearby_nvs);
+        nvs_close(nearby_nvs);
+    }
     schedule_reboot();
     return 0;
 }
@@ -1003,6 +1047,14 @@ void app_main(void) {
     if (nvs_get_u8(g_nvs, "vol", &vol_u8) == ESP_OK) audio_io_set_volume(vol_u8);
 
     start_console_repl();
+    aic_nearby_config_t nearby_config = {
+        .device_name = "AIC ESP32",
+        .client_type = "esp32",
+        .client_os = "esp32",
+        .on_apply = nearby_apply,
+    };
+    esp_err_t nearby_err = aic_nearby_config_start(&nearby_config);
+    if (nearby_err != ESP_OK) ESP_LOGE(TAG, "nearby BLE configuration failed: %s", esp_err_to_name(nearby_err));
     wifi_init_sta();
     printf("\nAIC ESP firmware ready (voice=native). Serial: show_cfg, set_server, set_key, set_wifi, set_rt_model, set_rt_agent, reboot\n");
 

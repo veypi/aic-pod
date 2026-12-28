@@ -4,7 +4,7 @@ import { wsconnect as defaultWsConnect } from "@nats-io/nats-core";
 import {
   NATS_PROTOCOL, ActionExec, ActionFS, ActionCancel,
   parseDeviceCredential, capsSubject, presenceSubject, hostInboxSubject, natsSubject,
-  decodeEnvelopeBytes, natsVerify, replyOK, replyError, connectClientName,
+  decodeEnvelopeBytes, natsVerify, natsRelayVerify, replyOK, replyError, connectClientName,
 } from "./protocol.js";
 import { deriveKTool } from "./crypto.js";
 import { FaultError, asFault, fsFault } from "./errors.js";
@@ -259,7 +259,11 @@ export class MobileHostClient {
     const subject = msg.subject;
     const platformNow = Date.now() + this.clockOffsetMs;
     try {
-      await natsVerify(this.kTool, this.identity.hostID, subject, env, platformNow);
+      if (env.relay_host_id) {
+        await natsRelayVerify(this.kTool, this.identity.hostID, subject, env, platformNow);
+      } else {
+        await natsVerify(this.kTool, this.identity.hostID, subject, env, platformNow);
+      }
       if (env.caller !== this.identity.uid) {
         throw new FaultError("permission_denied", "Caller does not own this device");
       }
@@ -277,6 +281,21 @@ export class MobileHostClient {
     }
     const deadlineLocal = localNow + Math.max(0, env.deadline_ms - platformNow);
     this.nonces.set(nonceKey, Math.max(localNow + 30000, deadlineLocal));
+
+    if (env.relay_host_id) {
+      try {
+        const response = await this.bridge.invoke("nearby_relay", { envelope: env }, {
+          timeoutMs: Math.max(500, deadlineLocal - localNow),
+        });
+        if (!response || response.protocol !== NATS_PROTOCOL || response.request_id !== reqID) {
+          throw new FaultError("internal", "Nearby relay returned an invalid response identity");
+        }
+        reply(response);
+      } catch (err) {
+        reply(replyError(reqID, asFault(err, "internal")));
+      }
+      return;
+    }
 
     const r = env.request;
     const scope = env.scope || "";

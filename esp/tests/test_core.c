@@ -9,6 +9,7 @@
 #include "aic_dispatch.h"
 #include "aic_json.h"
 #include "aic_nats_wire.h"
+#include "aic_nearby.h"
 #include "aic_protocol.h"
 #include "aic_realtime_proto.h"
 #include "aic_sha256.h"
@@ -328,8 +329,32 @@ static void test_realtime_proto(void) {
     printf("[ok] realtime native message builders & event parser\n");
 }
 
+static void test_nearby_protocol(void) {
+    const uint8_t message[] = "abcdefghij";
+    uint8_t storage[32], packet[32];
+    aic_nearby_assembler_t assembler;
+    aic_nearby_assembler_init(&assembler, storage, sizeof(storage));
+    int complete = 0;
+    for (size_t offset = 0; offset < 10; offset += 3) {
+        size_t payload_len = 10 - offset < 3 ? 10 - offset : 3;
+        size_t packet_len = 0;
+        CHECK(aic_nearby_frame_encode(77, offset, 10, message + offset, payload_len,
+                                      packet, sizeof(packet), &packet_len));
+        aic_nearby_frame_t frame;
+        CHECK(aic_nearby_frame_decode(packet, packet_len, &frame));
+        complete = aic_nearby_assembler_push(&assembler, &frame);
+        CHECK(complete >= 0);
+    }
+    CHECK(complete == 1 && memcmp(storage, message, 10) == 0);
+
+    aic_nearby_frame_t bad = {.message_id = 78, .offset = 4, .total = 10, .payload = message, .payload_len = 2};
+    CHECK(aic_nearby_assembler_push(&assembler, &bad) == -1);
+    printf("[ok] nearby BLE frame reassembly\n");
+}
+
 int main(void) {
     test_crypto_vectors();
+    test_nearby_protocol();
     test_creds_vectors();
     test_sign_and_verify_vectors();
     test_dispatch();

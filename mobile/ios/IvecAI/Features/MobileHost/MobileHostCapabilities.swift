@@ -13,6 +13,7 @@ import EventKit
 @MainActor
 final class MobileHostCapabilityHandler {
     var serverOrigin: String?
+    var nearbyRelay: (([String: Any]) async throws -> [String: Any])?
     private let files: MobileHostFileStore
     private let store = EKEventStore()
 
@@ -28,6 +29,12 @@ final class MobileHostCapabilityHandler {
             return battery()
         case "server_time":
             return try await serverTime()
+        case "nearby_relay":
+            guard let nearbyRelay else { throw MobileHostFault.unsupported("nearby relay is not configured") }
+            guard let envelope = params["envelope"] as? [String: Any] else {
+                throw MobileHostFault.invalidArgument("nearby_relay requires an envelope")
+            }
+            return try await nearbyRelay(envelope)
         case "calendar_calendars":
             return try await calendarCalendars()
         case "calendar_events":

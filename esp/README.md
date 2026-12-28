@@ -17,6 +17,7 @@ esp/
 │   │   ├── Kconfig
 │   │   └── idf_component.yml  # 声明 espressif/esp_websocket_client（IDF v5.5 已将其移出内核源码树）
 │   ├── aic_realtime/          # AIC native 实时语音组件（HTTP 建会话 + WSS 事件流，PCM16 上下行）
+│   ├── aic_nearby/            # NimBLE 近场发现+配置、设备挑战证明与独立凭证写回
 │   ├── webp_dec/              # libwebp 1.3.2 纯 C 解码组件（decoder-only，用于拉取并解码 Agent 头像）
 │   └── smartring_plus/        # 本地 vendor 的 VIEWE SmartRing Plus BSP v1.1.2（覆盖 managed_components 同名组件）
 ├── main/                      # 参考固件入口：NVS + 串口 REPL + LVGL 圆屏 UI + 头像 + 音频重采样 + 客户端自动拉起
@@ -68,7 +69,7 @@ esp/
 
 `tests/testdata_vectors.h` 由 Go `core/protocol` 真实生成（生成器用于生成精确向量，不进固件编译）。
 
-## 固件构建与串口配网（当前 M1 版本）
+## 固件构建与近场/串口配网
 
 本工程面向 `esp32s3`、16MB Flash、8MB Octal PSRAM 验证通过（参考硬件 VIEWE SmartRing Plus B V2）。
 
@@ -85,7 +86,9 @@ idf.py set-target esp32s3 build
 idf.py -p /dev/cu.usbmodem1101 flash monitor
 ```
 
-启动后通过 USB-Serial-JTAG 串口 REPL（提示符 `aic> `）下发配置并持久化到 NVS（namespace `aic_cfg`，写后自动重启干净生效）：
+启动后同时开启 `hosts_nearby/1` NimBLE 配置服务。iOS `aicHost.nearby.scan/configure` 在同一 BLE 通道完成发现和 Wi-Fi/服务器/设备静态 Key 写回；平台签钥与 Desktop 进程内 Host 一样只走 `/api/nc/ensure`（默认派生，设备页正 TTL 可主动设置独立 Key）。设备 UUID 首次启动生成并存 `aic_nearby` NVS 命名空间。GATT UUID、8 字节分片头与安全边界见 `../docs/reference/nearby.md`。当前 ESP 配置为直接 NATS Host，附属 `relay` 明确返回 unsupported。
+
+也可通过 USB-Serial-JTAG 串口 REPL（提示符 `aic> `）下发配置并持久化到 NVS（namespace `aic_cfg`，写后自动重启干净生效）：
 
 ```text
 set_wifi <ssid> <password>

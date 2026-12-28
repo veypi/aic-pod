@@ -127,7 +127,7 @@ function checkAllowedKeys(obj, allowed, label) {
 }
 
 const ENVELOPE_KEYS = new Set([
-  "host_id", "subject", "caller", "origin", "scope", "authorization_until_ms",
+  "host_id", "relay_host_id", "subject", "caller", "origin", "scope", "authorization_until_ms",
   "grant_approved", "nonce", "deadline_ms", "request", "signature",
 ]);
 const REQUEST_KEYS = new Set([
@@ -193,11 +193,10 @@ export function canonicalToolRequest(r) {
 }
 
 export function canonicalEnvelope(env, signatureText = "") {
-  const out = {
-    host_id: String(env.host_id),
-    subject: String(env.subject),
-    caller: String(env.caller),
-  };
+  const out = { host_id: String(env.host_id) };
+  if (env.relay_host_id) out.relay_host_id = String(env.relay_host_id);
+  out.subject = String(env.subject);
+  out.caller = String(env.caller);
   if (env.origin) out.origin = String(env.origin);
   if (env.scope) out.scope = String(env.scope);
   out.authorization_until_ms = Number(env.authorization_until_ms);
@@ -277,17 +276,28 @@ export async function natsSign(kTool, env) {
   return signed;
 }
 
-// NatsVerify：与 protocol.NatsVerify 完全一致的窗口、目的地、caller 绑定与 HMAC 校验。
+// NatsVerify / NatsRelayVerify：与 Go 完全一致的窗口、双目标、caller 绑定与 HMAC 校验。
 export async function natsVerify(kTool, hostID, subject, env, nowMs) {
+  return verifyNatsEnvelope(kTool, hostID, subject, env, nowMs, false);
+}
+
+export async function natsRelayVerify(kTool, hostID, subject, env, nowMs) {
+  return verifyNatsEnvelope(kTool, hostID, subject, env, nowMs, true);
+}
+
+async function verifyNatsEnvelope(kTool, hostID, subject, env, nowMs, relay) {
   const scope = env.scope || "";
   const origin = env.origin || "";
+  const relayHost = env.relay_host_id || "";
+  const validTarget = relay
+    ? relayHost === hostID && env.host_id && env.host_id !== hostID
+    : relayHost === "" && env.host_id === hostID;
   const slack = 2 * 60 * 1000;
   const authWindow = 30 * 60 * 1000 + slack;
   const deadlineHorizon = 15 * 60 * 1000;
   if ((scope && scope !== "fs") || (origin && !validID(origin)) ||
     env.authorization_until_ms < env.deadline_ms ||
-    env.authorization_until_ms > nowMs + authWindow ||
-    env.host_id !== hostID || env.subject !== subject ||
+    env.authorization_until_ms > nowMs + authWindow || !validTarget || env.subject !== subject ||
     !validID(env.caller) || !validID(env.nonce) ||
     env.deadline_ms <= nowMs - slack || env.deadline_ms > nowMs + deadlineHorizon) {
     throw new FaultError("unauthorized", "Invalid request destination, identity or validity window");
