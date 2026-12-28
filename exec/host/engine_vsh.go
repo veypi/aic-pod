@@ -176,7 +176,7 @@ func endpointKey(u *url.URL) string {
 
 func (c *Client) hostDiscoverable(name string) bool {
 	switch name {
-	case "commands", "bg", "grant", "ssh", "scp", "sftp", "pull", "push", "open", "html-to-markdown":
+	case "commands", "bg", "grant", "ssh", "scp", "sftp", "pull", "push", "open", "html-to-markdown", "vhtml":
 		return true
 	}
 	return c.cmds != nil && c.cmds.has(name)

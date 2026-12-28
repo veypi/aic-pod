@@ -32,6 +32,8 @@ import (
 	"github.com/veypi/vsh/contrib/jq"
 	gbfs "github.com/veypi/vsh/fs"
 	vshnet "github.com/veypi/vsh/network"
+
+	"github.com/veypi/aic-pod/exec/execution/vhtmlcmd"
 )
 
 // limits 定稿（已拍板）。
@@ -303,16 +305,18 @@ func baseSessionKey(key string) string {
 
 // NewRegistry assembles the supported core command set before platform and skill commands.
 //
-// 核心集 = vsh 默认 registry（sed/grep/cut/sort… 等 118 个内建）+ 三个可选命令：
-// jq、awk、html-to-markdown。三者都是纯 Go、无宿主接触面——文件读写走
+// 核心集 = vsh 默认 registry（sed/grep/cut/sort… 等 118 个内建）+ 四个可选命令：
+// jq、awk、html-to-markdown、vhtml。四者都是纯 Go、无宿主接触面——文件读写走
 // Invocation.FS，awk 的 system()/管道走 Invocation.Exec（嵌套执行仍过规则表），
 // 环境只读 Invocation.Env；cloud（aic）与设备（pod）共用本函数，两端命令面一致。
+// vhtml 由 vhtml/toolkit 提供模板检查（内嵌 goja 运行编译核，不依赖 Node）。
 func NewRegistry() (*commands.Registry, error) {
 	reg := vshcore.DefaultRegistry()
 	for _, register := range []func(commands.CommandRegistry) error{
 		jq.Register,
 		awk.Register,
 		htmltomarkdown.Register,
+		vhtmlcmd.Register,
 	} {
 		if err := register(reg); err != nil {
 			return nil, err

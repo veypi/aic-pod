@@ -66,7 +66,8 @@ make docker-build ; make docker-push ; make release ; make clean ; make help
 ```
 
 - Go 1.27 (see `go.mod`). Desktop resource sync needs Node 22+; Windows CLI resources need
-  `go-winres`. MyGo builds desktop targets without cgo or Electron.
+  `go-winres`. CLI and Windows/Linux Desktop build without cgo; only Darwin Desktop enables
+  CGO for CoreBluetooth Nearby (`aic_desktop` + `tinygo.org/x/bluetooth`). No Electron.
 - Sandbox behavior needs real backends: Seatbelt on macOS, bubblewrap + usable user namespaces on
   Linux, a real token/handles on Windows. Cross-compiling is not verification — write "not
   verified" instead of "passes".
