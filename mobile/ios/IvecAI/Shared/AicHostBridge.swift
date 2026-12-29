@@ -3,7 +3,7 @@
 //  aic-pod · mobile/ios
 //
 //  网页与原生壳之间的统一桥：window.aicHost。
-//  协议（能力、方法、事件）见 aic-pod/docs/development/client-bridge.md §七。
+//  协议（能力、方法、事件）见 aic-pod/docs/reference/client-bridge.md。
 //  旧的 ShellBridge 消息（auth.token / auth.signedOut / page.error）不再保留。
 //
 
@@ -171,6 +171,7 @@ final class AicHostBridge: NSObject, WKScriptMessageHandler {
           accountDelete: true,
           settings: true,
           screenshot: true,
+          nearby: true,
           share: false,
           clipboard: false,
           files: false,
@@ -182,6 +183,11 @@ final class AicHostBridge: NSObject, WKScriptMessageHandler {
           locale: true
         },
         call: function (method, params) { return post(method, params); },
+        nearby: {
+          scan: function (timeout) { return post('nearby_scan', {timeout: timeout || 5}); },
+          configure: function (params) { return post('nearby_configure', params || {}); },
+          detach: function (hostID) { return post('nearby_detach', {host_id: hostID}); }
+        },
         fs: {
           stat: function (path) { return post('fs_stat', {path: path}); },
           list: function (path) { return post('fs_list', {path: path}); },

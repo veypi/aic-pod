@@ -194,7 +194,7 @@ func TestRTCToolsWithoutBusinessSession(t *testing.T) {
 		}
 	}
 	call := func(script string) map[string]any {
-		return exchange(protocol.RtcRequest{Tool: &protocol.Request{Protocol: protocol.RtcProtocol, ID: protocol.NewID("r_"), Action: protocol.ActionExec, Exec: &protocol.ExecPayload{Script: script}}})
+		return exchange(protocol.RtcRequest{Tool: &protocol.Request{Protocol: protocol.ToolProtocol, ID: protocol.NewID("r_"), Action: protocol.ActionExec, Exec: &protocol.ExecPayload{Script: script}}})
 	}
 	if r := call("fixture next --json"); r["error"] == nil {
 		t.Fatal("unauthenticated call admitted")
@@ -287,7 +287,7 @@ func TestRTCToolsWithoutBusinessSession(t *testing.T) {
 		t.Fatal("duplicate authentication admitted")
 	}
 	for _, approved := range []bool{true, false} {
-		r := exchange(protocol.RtcRequest{Tool: &protocol.Request{Protocol: protocol.RtcProtocol, ID: "native", Action: protocol.ActionExec, Exec: &protocol.ExecPayload{Script: "pwd"}}, GrantApproved: approved})
+		r := exchange(protocol.RtcRequest{Tool: &protocol.Request{Protocol: protocol.ToolProtocol, ID: "native", Action: protocol.ActionExec, Exec: &protocol.ExecPayload{Script: "pwd"}}, GrantApproved: approved})
 		value, ok := r["result"].(map[string]any)
 		if !ok || value["native"] != "exec" || value["approved"] != approved || r["request_id"] != "native" {
 			t.Fatalf("native route failed: %+v", r)
@@ -296,7 +296,7 @@ func TestRTCToolsWithoutBusinessSession(t *testing.T) {
 	// Concurrent multi-megabyte tool results stay distinct, even while the
 	// browser stream shares this peer and the buffered send queue fills.
 	for _, name := range []string{"large-a", "large-b"} {
-		raw, _ := json.Marshal(protocol.RtcRequest{Tool: &protocol.Request{Protocol: protocol.RtcProtocol, ID: name, Action: protocol.ActionExec, Exec: &protocol.ExecPayload{Script: name}}})
+		raw, _ := json.Marshal(protocol.RtcRequest{Tool: &protocol.Request{Protocol: protocol.ToolProtocol, ID: name, Action: protocol.ActionExec, Exec: &protocol.ExecPayload{Script: name}}})
 		if err := dc.SendText(string(raw)); err != nil {
 			t.Fatal(err)
 		}

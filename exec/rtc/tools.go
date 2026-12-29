@@ -92,7 +92,7 @@ func (p *peer) toolsChannel(dc *webrtc.DataChannel) {
 			}
 		}
 		fail := func(err error) {
-			raw, _ := json.Marshal(protocol.Reply(protocol.RtcProtocol, r.Tool.ID, nil, err))
+			raw, _ := json.Marshal(protocol.Reply(protocol.ToolProtocol, r.Tool.ID, nil, err))
 			send(raw)
 		}
 		caller, err := p.toolCaller()
@@ -122,7 +122,7 @@ func (p *peer) toolsChannel(dc *webrtc.DataChannel) {
 					result = &protocol.Output{Attrs: attrs}
 				}
 				err := protocol.Fail("overloaded", fmt.Sprintf("Device response is %d bytes, exceeding the %d MiB limit; use execution logs for the complete output", len(raw), protocol.RtcToolResponseLimit>>20))
-				raw, _ = json.Marshal(protocol.Reply(protocol.RtcProtocol, r.Tool.ID, result, err))
+				raw, _ = json.Marshal(protocol.Reply(protocol.ToolProtocol, r.Tool.ID, result, err))
 				send(raw)
 				return
 			}

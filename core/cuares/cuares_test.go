@@ -44,7 +44,7 @@ func TestReleaseLayout(t *testing.T) {
 	if !released {
 		t.Fatal("expected resources released")
 	}
-	for _, p := range []string{"aic_cua/cua-driver", "aic_cua/cua-cursor-theme", "bin/cua", "bin/cua_cast"} {
+	for _, p := range []string{"aic_cua/cua-driver", "bin/cua", "bin/cua_cast", "bin/cua_sck"} {
 		info, err := os.Stat(filepath.Join(dir, p))
 		if err != nil {
 			t.Errorf("%s not released at package root: %v", p, err)
@@ -53,6 +53,10 @@ func TestReleaseLayout(t *testing.T) {
 		if info.Mode().Perm()&0o111 == 0 {
 			t.Errorf("%s is not executable: %v", p, info.Mode())
 		}
+	}
+	// cua-driver 0.88.0 起上游不再发布独立光标主题二进制，不随包分发。
+	if _, err := os.Stat(filepath.Join(dir, "aic_cua", "cua-cursor-theme")); !os.IsNotExist(err) {
+		t.Errorf("retired cua-cursor-theme should not be bundled: %v", err)
 	}
 	for _, p := range []string{"aic_cua/LICENSE", "aic_cua/THIRD_PARTY_NOTICES.md"} {
 		info, err := os.Stat(filepath.Join(dir, p))

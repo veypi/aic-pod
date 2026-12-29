@@ -85,6 +85,7 @@ func Run() error {
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
+			appHost.nearby.close()
 			pages.close()
 			pod.Stop()
 		})

@@ -1,6 +1,6 @@
 # Host 执行权限与原生沙箱
 
-状态：2026-10-27 现行权限契约；统一命令、策略核心、Manager 缓存与 darwin 代理已实现；2026-12-17 修订：exec 准入由 Pod 自己判定（vsh 不再做准入）。跨平台实机收尾见 [../development/todo.md](../development/todo.md)。总架构见 [../architecture/overview.md](../architecture/overview.md)，调用契约见 [hosts-tools.md](hosts-tools.md)。
+本文是现行权限与沙箱契约：exec 准入由 Pod 自己判定（vsh 不做准入），进程级隔离由 vbox 落地。跨平台实机收尾见 [../development/todo.md](../development/todo.md)。总架构见 [../architecture/overview.md](../architecture/overview.md)，调用契约见 [hosts-tools.md](hosts-tools.md)。
 
 ## 1. 边界
 
@@ -8,7 +8,7 @@
 
 所有注册命令都先经过 Pod 的 `guardedRegistry` 准入；vbox 支撑的物理命令在执行时由 adapter 判定。两者读同一份 exec 规则，没有第二张准入表。shell 语言内建不参与 exec 准入。
 
-只有修改授权的 grant 和显式 nosandbox 触发审批。一个 Tool.Message 只做一次整单审批，通过即允许本次脚本中的 grant 和请求显式指定的 nosandbox，不分别审批。Browser/CUA 不审批；命令规则、资源规则和各服务的对象归属检查继续生效。允许 GUI 能力不等于文件沙箱能够约束另一个应用的全部行为。
+触发人工审批的是修改授权的 `grant` 和请求显式指定的 `nosandbox`（按服务固定配置免沙箱的第三方服务由 owner 预先授权，不按脚本临时放行）。一个 Tool.Message 只做一次整单审批，通过即允许本次脚本中的 grant 和请求显式指定的 nosandbox，不分别审批。审批通过后命令规则、资源规则和各服务的对象归属检查继续生效；允许 GUI 能力不等于文件沙箱能约束另一个应用的全部行为。
 
 ## 2. 请求与授权修改
 
@@ -24,7 +24,7 @@ grant status/help 不修改规则，不要求该标记。普通请求无需人�
 
 授权单位是完整脚本及执行选项，审批文案须明确整单通过后允许本次脚本中的 grant 和请求显式指定的 nosandbox。改变目标、脚本、cwd 或选项需重新确认；不引入逐操作审批状态或票据。未指定 nosandbox 时，审批通过也仍使用沙箱。
 
-核对旧实现时应注意：required 提升与 `exec/host/engine_vsh.go` 的预检依赖 `exec/execution` 的 Analyze，vsh 侧 grant 修改分支没有等价的上下文检查；不能把旧 granted_level 描述为已完整挡住动态 grant。（本仓 2026-12-10 目录搬迁：旧 `libs/host/execution.go` → 现 `exec/execution/`，旧 `libs/vsh/cmds.go` 在 vsh 仓 `internal/builtins/`。）
+脚本语法/动态调用预检与运行时授权检查共同生效：无论授权命令经何种语法形式出现，执行到 `grant` 修改分支时都必须现场核验 `grant_approved`，不能依赖静态扫描结果代替运行时检查。
 
 ## 3. rules 与 grant
 
@@ -38,7 +38,7 @@ Pod 统一管理 exec/fs/net/ssh 配置及会话快照，但各配置只发给�
 - Pod 内建 hard protection 编译为 level 1；普通凭证 deny 与 `.git/.aws` protected 行仍保持 level 0。
 - 所有者直接编辑配置可以写 `!` / `!!`；AI 来源的规则写入强制 clamp 到 level 0，配置写保护必须堵住 AI 自行提权的路径。
 - `Class` 只组织规则，不推导 level。快照仍按 temp → base → protected → convenience 拼接，level 负责跨层优先级。
-- hard list 的首批具体范围仍需所有者确认；候选是 Pod 配置、设备密钥、`ssh_config` 和 browser 状态。
+- level 1 硬保护（`exec/host/deny_common.go` `hardProtectionPaths`）保护：状态根（`cfg.StateDir()`，默认 `~/.aic`，随 `AIC_STATE_DIR` 绝对路径覆盖）下的 `global_config.yaml`、`servers` 与 `servers/**`、`browser/**`，以及 `~/.aic/config.yaml`（旧文件）、`~/.aic/browser/**`、`~/.aic/ssh_config` 与 `~/.aic/ssh/**`。`AIC_STATE_DIR` 非绝对路径时配置编译直接报错（fail-closed），不静默漏掉硬保护。普通 SSH 私钥、云凭证等内建 deny 仍属 level 0（可被显式 owner 更高 level 规则覆盖）。
 
 显式 grant 因此可以在其 level 和表序允许的范围内改变此前 deny 的结果；普通请求的审批本身不改变任何规则。fs 未命中规则时读默认开放，写按 fs_policy；deny/ro/rw、符号链接、rename/unlink 与条件写入由匹配器和文件服务处理。workdir 只决定路径解析，不授予访问权。云端用户根等领域硬边界不能通过 grant 绕过。
 
@@ -50,7 +50,7 @@ grant net example.com:443 --permanent
 grant ssh dev.example:22
 ```
 
-grant 默认修改当前会话规则，--permanent 经校验、原子保存后才生效。grant cmd 只修改统一的 exec 准入规则，不注册原生二进制。会话授权驻留内存、随进程重启失效——当前没有运行期清理点（会话结束后授权项仍留在表内，长运行进程随会话数缓慢累积，sid 随机不复用、无越权面）；永久配置生命周期维持现状，不在本轮另造存储层。
+grant 默认修改当前会话规则，--permanent 经校验、原子保存后才生效。grant cmd 只修改统一的 exec 准入规则，不注册原生二进制。会话授权驻留内存、随进程重启失效；当前运行期内尚无按会话终结清理条目的钩子（sid 不复用、无跨会话越权，长驻进程的条目累积问题已列入 `todo.md` 待评估）。
 
 无效权限配置拒绝依赖该配置域的执行，不回退为 open，不靠 grant_approved 绕过配置错误，也不把无关命令全部禁用。本机设置仍可修复配置。语法错误与平台能力不支持是不同错误。
 
@@ -94,16 +94,17 @@ nosandbox 是请求级显式选项，由发送端批准后进入可信执行上�
 
 ## 5. 生命周期与日志
 
-普通 exec 不建 bg 任务，前台等待结束仍在运行时才登记原执行。bg 只负责 list/wait/kill；管理命令仍是可组合的普通脚本指令。任务和日志按 user_id + 会话 id 隔离（平台侧会话模型已统一为 conversation，id 值不变），同会话 NATS/RTC 不另分权限域。
+普通 exec 不建 bg 任务，前台等待结束仍在运行时才登记原执行。bg 只负责 list/wait/kill；管理命令仍是可组合的普通脚本指令。任务和日志按 `user_id + 会话 id`（`session_id` / 信封 `origin` 会话归属）隔离，同会话的 NATS 与 RTC 请求不另分权限域。
 
-exec 外层将 stdout/stderr 分别写文件，始终返回已创建文件的路径，只截断响应预览。cancel 与 bg kill 取消实际脚本及受管进程；等待结束、网络断线不等于取消。具体预算、bg wait 和输出契约以主设计第 2 节为准。
+exec 外层将 stdout/stderr 分别写文件，始终返回已创建文件的路径，只截断响应预览。cancel 与 bg kill 取消实际脚本及受管进程；等待结束、网络断线不等于取消。具体预算、`bg` 等待和输出契约以 [hosts-tools.md](hosts-tools.md) 为准。
 
 ## 6. 实施验收
 
-- 无 grant_approved 的动态 grant 返回权限错误且不写规则（含 env 伪造与 ${g}nt 动态拼接用例，libs/vsh 测试覆盖）；grant/nosandbox 同时出现只审批一次，未指定 nosandbox 则仍使用沙箱。
-- 模型参数和脚本环境不能伪造授权；修改签名信封的标记导致验签失败（protocol 包 hosts_nats 测试）；新 exec 不继承旧标记。
+- 无 `grant_approved` 的动态 grant 返回权限错误且不写规则（`exec/host` 测试覆盖含 env 伪造与动态拼接的用例）；grant/nosandbox 同时出现只审批一次，未指定 nosandbox 则仍使用沙箱。
+- 模型参数和脚本环境不能伪造授权；篡改签名信封的标记导致验签失败（`core/protocol` 测试）；新 exec 不继承旧标记。
+- 分层配置文件（`global_config.yaml`、`servers/<key>/config.yaml`）在默认与自定义 `AIC_STATE_DIR` 下均受 level 1 保护，level 0 配置和会话 grant 写不穿（`exec/host` `TestHardProtection*`）。
 - 所有注册命令（含 SSH 族、curl、MCP、grant、bg/commands）经 `guardedRegistry`、vbox 支撑命令经 `resolveFileCommand` adapter 判定，二者读同一份 exec 规则；拒绝时实现未调用、进程未启动。
 - `ssh` 与 `/bin/ssh` 可以使用不同实现和内部策略，但 exec 规则来源相同；绝对路径不触发 SSH 名称门或 gitx 拦截。
 - `net_policy` 分别由 curl 和 vbox 支撑命令完整消费，不存在 `tool:` 过滤；vbox 不支持只影响对应命令，fallback 不绕过拒绝。
 - stdout JSON 与 stderr 诊断分离，截断不丢日志；取消、超时转后台和文件关闭不存在重复执行或句柄丢失。
-- macOS/Linux/Windows 分别在真实目标平台验证沙箱；仅编译通过不代表隔离成立。darwin 已于 2026-10-27 在 mbp 完成真实 Seatbelt、强制代理、工作区读写与 hard protection 验收；Linux/Windows 仍待实测。
+- macOS/Linux/Windows 分别在真实目标平台验证沙箱；仅编译通过不代表隔离成立。darwin 已在真实 Seatbelt、强制代理、工作区读写与硬保护环境验收；Linux/Windows 仍待实测（见 `../development/todo.md`）。

@@ -235,6 +235,6 @@ class MainActivity : android.app.Activity() {
         private const val PREFS = "ivec.app"
         private const val KEY_SERVER = "server"
         private const val DEFAULT_SERVER = "https://ivec-ai.com"
-        private const val WORKSPACE_PATH = "/u"
+        private const val WORKSPACE_PATH = "/"
     }
 }

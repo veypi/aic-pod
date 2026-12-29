@@ -31,7 +31,7 @@ android {
 
 // 文案单一真源：client-bridge/l10n.json（仓内共享），构建时复制进 assets。
 val syncL10n by tasks.registering(Copy::class) {
-    from(rootProject.file("../client-bridge/l10n.json"))
+    from(rootProject.file("../../client-bridge/l10n.json"))
     into(layout.projectDirectory.dir("src/main/assets"))
 }
 

@@ -182,7 +182,11 @@ struct LoginView: View {
                 let url = try await auth.authorizeThirdParty(provider: provider.code)
                 oauthTarget = OAuthTarget(url: url)
             } catch {
-                errorMessage = config.errorText(error)
+                if let appleError = error as? AppleSignInError, appleError == .cancelled {
+                    errorMessage = nil
+                } else {
+                    errorMessage = config.errorText(error)
+                }
             }
         }
     }

@@ -99,9 +99,9 @@ final class WatchAPIClient {
                 guard case let .server(status, _) = error, status == 404 else { throw error }
             }
         }
-        var body: [String: Any] = ["agent_id": agentID, "driver": "chat", "auto_tts": true]
+        var body: [String: Any] = ["agent_id": agentID, "auto_tts": true]
         if !model.isEmpty { body["model"] = model }
-        let created: RealtimeResponse = try await request(path: "/api/ai/sessions/realtime", method: "POST", body: body)
+        let created: RealtimeResponse = try await request(path: "/api/ai/realtime", method: "POST", body: body)
         return try await normalize(created, model: model)
     }
 
@@ -114,7 +114,6 @@ final class WatchAPIClient {
 
     private func normalize(_ input: RealtimeResponse, model: String) async throws -> RealtimeResponse {
         var updates: [String: Any] = [:]
-        if input.driver != "chat" { updates["driver"] = "chat" }
         if !input.autoTTS { updates["auto_tts"] = true }
         if !model.isEmpty && input.model != model { updates["model"] = model }
         if updates.isEmpty { return input }

@@ -1,0 +1,39 @@
+menu "AIC edge client"
+
+    config AIC_CLIENT_DEFAULT_VERSION
+        string "Default client_version reported in caps (display only)"
+        default "v0.13.3"
+        help
+            Reported in caps.client_version as display text (no platform version gate).
+            Reported alongside device_type="esp32" so identity is explicit.
+
+    config AIC_CLIENT_WORKERS
+        int "Concurrent command workers"
+        range 1 4
+        default 2
+
+    config AIC_CLIENT_WORKER_STACK
+        int "Worker task stack size (bytes)"
+        default 10240
+
+    config AIC_CLIENT_SUP_STACK
+        int "Supervisor task stack size (bytes)"
+        default 12288
+
+    config AIC_CLIENT_MAX_REQUEST_BYTES
+        int "Max inbound tool payload bytes accepted"
+        default 32768
+
+    config AIC_CLIENT_MAX_REPLY_BYTES
+        int "Max outbound exec content bytes"
+        default 32768
+
+    config AIC_CLIENT_JOB_QUEUE_CAP
+        int "Inbound job queue capacity"
+        default 8
+
+    config AIC_CLIENT_HEARTBEAT_SEC
+        int "Presence heartbeat interval seconds"
+        default 20
+
+endmenu

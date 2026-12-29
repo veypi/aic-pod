@@ -90,9 +90,8 @@ commands list [--json]
 commands info <alias> [--schema]
 ```
 
-owner 手工服务与技能包都落在统一 `commands` 配置/定义面；`--persist` 写
-`$HOME/.aic/config.yaml` 的 `commands` 段，否则只进入运行期定义表。删除定义即停用服务，
-不再有单独的 `mcp.servers` 或 `disabled` 配置。HTTP 只接受 `http/https`，重定向关闭，
+owner 手工服务与技能包都落在统一 `commands` 配置/定义面；`--persist` 写**本机全局层** `~/.aic/global_config.yaml`（状态根随 `AIC_STATE_DIR` 覆盖；`commands` 属本机层而非服务器层，持久化时 `command_config` 定义级配置同样在本机层）的对应段，否则只进入运行期定义表。删除定义即停用服务，
+没有单独的 `mcp.servers` 或 `disabled` 配置。HTTP 只接受 `http/https`，重定向关闭，
 设备 net 规则生效；stdio 进程的 cwd/env/no_sandbox 由 owner 配置。没有 OAuth/token
 管理器，也没有其他 URL scheme。
 
@@ -105,7 +104,7 @@ owner 手工服务与技能包都落在统一 `commands` 配置/定义面；`--p
 
 ## 4. 技能包统一 commands
 
-技能包根 `manifest.json` 使用 `schema/ui/host`。pod 显式忽略 `ui`，只装配 `host`：
+技能包根 `manifest.json` 为 `schema: 1`，可含 `ui` / `host`。设备侧装配只读 `host` 段：
 
 - `run + protocol=mcp`：包内或 PATH 程序的 stdio MCP；
 - `url + protocol=mcp`：远程 HTTP MCP；
@@ -116,8 +115,8 @@ owner 手工服务与技能包都落在统一 `commands` 配置/定义面；`--p
 `cua-driver mcp`；Blender 直接运行现成 `uvx blender-mcp`。pod 不包含这些包的专属 Provider、
 安装目录或生命周期分支。
 
-browser/cua 由 pod 启动定版预装（发行包附带预编译 `bin/<name>`），其余设备包用
-`commands install <id>` 拉取并注册。需要包内程序时源码位于 `src/`；使用现成 MCP 的包不需要自研桥接或额外协议实现。
+browser/cua 由 pod 启动定版预装（Desktop 发行包附带预编译程序，纯 CLI 不带预编译程序），其余设备包用
+`commands install <id>` 拉取并注册。`cua` 包同时声明 `cua`（MCP）与 `cua_cast`（普通进程 + `view`/`control` 流）两个条目，因此流标签是 `cua_cast:view` / `cua_cast:control`。需要包内自研程序时源码位于 `src/`；使用现成 MCP 的包不需要自研桥接。
 
 ## 5. RTC 流
 

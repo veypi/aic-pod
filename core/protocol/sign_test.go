@@ -79,5 +79,4 @@ func TestParseDeviceCredential(t *testing.T) {
 	}
 }
 
-// （hosts_nats/3：ToolRequest 逐字段签名机制已删除——hosts_nats 信封对完整
-// 请求做 HMAC，覆盖 grant_approved 标记；见 protocol/hosts_nats/types_test.go。）
+// （NATS 签名信封：对完整请求做 HMAC，覆盖 grant_approved 标记；见 hosts_nats_test.go。）

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // 设备凭证（device-key-migration 2026-10-12）：pod 配置串 = 复合形态
@@ -35,6 +36,10 @@ type DeviceCredential struct {
 	// 服务端 SplitCredential 本来就忽略第 4 段，secret 不出设备——保住旧 e1.
 	// 体系「密钥永不传输」的性质（2026-10-12 review 收口）。
 	AuthToken string
+	// IssuedAt/ExpiresAt 用于本地复用与按原期限续期；不验签，平台仍会最终认证。
+	IssuedAt   time.Time
+	ExpiresAt  time.Time
+	TTLSeconds int64
 }
 
 // ParseDeviceCredential 解析复合凭证串；不验签（见上）。各段合法性在此
@@ -54,10 +59,12 @@ func ParseDeviceCredential(composite string) (*DeviceCredential, error) {
 		return nil, fmt.Errorf("proto: device credential payload: %w", err)
 	}
 	var claims struct {
-		UID     string `json:"uid"`
-		Subject string `json:"sub"`
-		Version uint64 `json:"ver"`
-		Type    string `json:"type"`
+		UID       string `json:"uid"`
+		Subject   string `json:"sub"`
+		Version   uint64 `json:"ver"`
+		Type      string `json:"type"`
+		IssuedAt  int64  `json:"iat"`
+		ExpiresAt int64  `json:"exp"`
 	}
 	if err := json.Unmarshal(payload, &claims); err != nil {
 		return nil, fmt.Errorf("proto: device credential payload: %w", err)
@@ -75,9 +82,23 @@ func ParseDeviceCredential(composite string) (*DeviceCredential, error) {
 	if claims.Type != "" && claims.Type != "static" {
 		return nil, fmt.Errorf("proto: device credential is not a static key (type=%q)", claims.Type)
 	}
+	var issuedAt, expiresAt time.Time
+	if claims.IssuedAt > 0 {
+		issuedAt = time.Unix(claims.IssuedAt, 0)
+	}
+	if claims.ExpiresAt > 0 {
+		expiresAt = time.Unix(claims.ExpiresAt, 0)
+	}
+	ttlSeconds := int64(0)
+	if claims.IssuedAt > 0 && claims.ExpiresAt > claims.IssuedAt {
+		ttlSeconds = claims.ExpiresAt - claims.IssuedAt
+	}
 	return &DeviceCredential{
 		HostID: hostID, UID: uid, Ver: claims.Version,
 		Secret: parts[3], Credential: credential,
-		AuthToken: strings.Join(parts[:3], "."),
+		AuthToken:  strings.Join(parts[:3], "."),
+		IssuedAt:   issuedAt,
+		ExpiresAt:  expiresAt,
+		TTLSeconds: ttlSeconds,
 	}, nil
 }

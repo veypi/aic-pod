@@ -26,14 +26,26 @@ final class AppCoordinator: ObservableObject {
     let preferences: PreferenceHub
     private let pageStorage = PageStorage()
     private let watch: WatchConnectivityService
+    private let mobileHost: MobileHostLifecycleController
+    private let nearbyTransport = NearbyBLETransport()
+    private var nearbyService: NearbyConfigurationService?
+    private var nearbyServer: URL?
 
     init(config: ServerConfig) {
         let auth = AuthManager(server: config.server)
         self.auth = auth
         self.config = config
+        self.mobileHost = MobileHostLifecycleController(auth: auth)
         let hub = PreferenceHub(store: config.preferences)
         self.preferences = hub
         watch = WatchConnectivityService(auth: auth)
+        mobileHost.runtime.setNearbyRelay({ [weak self] envelope in
+            guard let self else { throw NearbyError.unavailable("nearby service was released") }
+            return try await self.currentNearbyService().relay(envelope)
+        })
+        mobileHost.runtime.setNearbyAttached { [weak self] in
+            self?.nearbyService?.attachedPresence() ?? []
+        }
         bridge.trustedServer = config.server
         bridge.handler = { [weak self] method, params in
             guard let self else { return [:] }
@@ -52,12 +64,17 @@ final class AppCoordinator: ObservableObject {
             self.bridge.applyPreferences(self.preferences.snapshot,
                                         change: (kind: kind, value: value))
         }
+        mobileHost.startObserving()
         auth.restore()
         watch.start()
     }
 
     /// 平台地址变化：换服务器即换登录档案。
     func switchServer(_ url: URL) {
+        mobileHost.stop()
+        nearbyService?.closeAll()
+        nearbyService = nil
+        nearbyServer = nil
         bridge.trustedServer = url
         auth.switchServer(url)
         requiresNativeLogin = false
@@ -71,6 +88,8 @@ final class AppCoordinator: ObservableObject {
 
     /// 工作区加载失败时的退出登录：服务器不可达，不等服务端吊销，直接清本机登录态回登录页。
     func signOutLocally() async {
+        mobileHost.stop()
+        nearbyService?.closeAll()
         await auth.signOutLocally()
         requiresNativeLogin = true
         pageError = nil
@@ -99,19 +118,37 @@ final class AppCoordinator: ObservableObject {
         ]
     }
 
+    private func currentNearbyService() -> NearbyConfigurationService {
+        if let nearbyService, nearbyServer == auth.server {
+            return nearbyService
+        }
+        nearbyService?.closeAll()
+        let server = auth.server
+        let platform = NearbyPlatformClient(server: server, accessToken: { [weak self] in
+            guard let self else { throw AuthError.notSignedIn }
+            return try await self.auth.accessToken()
+        })
+        let service = NearbyConfigurationService(transport: nearbyTransport, platform: platform)
+        nearbyService = service
+        nearbyServer = server
+        return service
+    }
+
     private func handle(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
         switch method {
         case "app_info":
             return [
                 "version": Bundle.main.shortVersion,
                 "platform": "ios",
-                "build": Bundle.main.buildNumber
+                "build": Bundle.main.buildNumber,
+                "nearby_server_origin": ServerOrigin.canonical(for: auth.server) ?? auth.server.absoluteString
             ]
         case "auth_state":
             return auth.state.dictionary
         case "auth_refresh":
             return try await auth.refresh().dictionary
         case "auth_sign_out":
+            nearbyService?.closeAll()
             await auth.signOut()
             requiresNativeLogin = true
             return ["ok": true]
@@ -136,6 +173,27 @@ final class AppCoordinator: ObservableObject {
             return ["ok": true]
         case "screenshot":
             return try await captureScreenshot()
+        case "nearby_scan":
+            let timeout = params["timeout"] as? TimeInterval ?? 5
+            return ["devices": try await currentNearbyService().scan(timeout: timeout)]
+        case "nearby_configure":
+            let network = params["network"] as? [String: String]
+            return try await currentNearbyService().configure(
+                device: NearbyDiscoveredDevice(
+                    discoveryID: params["discovery_id"] as? String ?? "",
+                    transport: params["transport"] as? String ?? "ble",
+                    deviceUUID: params["device_uuid"] as? String ?? "",
+                    name: params["name"] as? String ?? "AIC Device"
+                ),
+                mode: params["mode"] as? String ?? "direct",
+                parentHostID: params["parent_host_id"] as? String ?? "",
+                lifetimeSeconds: (params["lifetime_seconds"] as? NSNumber)?.int64Value ?? 0,
+                serverOrigin: params["server_origin"] as? String ?? "",
+                network: network
+            )
+        case "nearby_detach":
+            currentNearbyService().detach(hostID: params["host_id"] as? String ?? "")
+            return ["ok": true]
         case "account_delete":
             try await auth.deleteAccount(
                 codeType: params["code_type"] as? String,

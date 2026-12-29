@@ -89,6 +89,7 @@ func reconcile(web *mygo.Session, seen bool, lastDerive time.Time) (bool, time.T
 		enterWorkspace()
 	}
 	cur := creds.Current()
+	forceIssue := false
 	uid, _ := tokenUID(token)
 	if !seen {
 		logv.Info().Msgf("web session signed in (uid=%s)", uid)
@@ -102,15 +103,22 @@ func reconcile(web *mygo.Session, seen bool, lastDerive time.Time) (bool, time.T
 		if time.Since(lastDerive) < rederiveCooldown {
 			return true, lastDerive // 冷却中：不拿失效凭证反复去撞
 		}
-		logv.Warn().Msg("device credential rejected by the platform — re-deriving")
+		logv.Warn().Msg("device credential rejected by the platform — re-issuing")
 		pod.StopHost()
+		forceIssue = true
 	default:
 		pod.StartHost() // 凭证就绪：执行层没起（启动时还没凭证 / 退避已放弃）就补起
 		return true, lastDerive
 	}
-	res, err := creds.Derive(context.Background(), cfg.Global.Host, token)
+	var res *creds.Result
+	var err error
+	if forceIssue {
+		res, err = creds.Refresh(context.Background(), cfg.Global.Host, token)
+	} else {
+		res, err = creds.Ensure(context.Background(), cfg.Global.Host, token)
+	}
 	if err != nil {
-		logv.Warn().Msgf("derive device credential: %v", err)
+		logv.Warn().Msgf("ensure/issue device credential: %v", err)
 		return true, time.Now()
 	}
 	logv.Info().Msgf("device credential ready (host_id=%s, reused=%t)", res.HostID, res.Reused)

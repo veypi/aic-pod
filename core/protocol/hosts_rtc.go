@@ -1,7 +1,6 @@
-// hosts_rtc/3 已认证设备数据通道信封。
+// 已认证设备数据通道（RTC）信封，工具 protocol 与 NATS 信封统一为 ToolProtocol。
 package protocol
 
-const RtcProtocol = "hosts_rtc/3"
 const RtcChannel = "aic-tools"
 
 // RtcBrowserChannel 是前端宿主 Browser UI 的默认流标签（历史内置 browser
@@ -45,7 +44,7 @@ func (r RtcRequest) Validate() error {
 	}
 	if r.Tool != nil {
 		count++
-		if r.Tool.Protocol != RtcProtocol {
+		if r.Tool.Protocol != ToolProtocol {
 			return Fail("unsupported", "Invalid device protocol")
 		}
 		if err := r.Tool.Validate(); err != nil {

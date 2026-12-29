@@ -123,33 +123,58 @@ func (c *Client) dispatch(ctx context.Context, caller protocol.Caller, r protoco
 	return protocol.Reply(r.Protocol, r.ID, v, err)
 }
 
-// HandleNATS 是 NATS 工具请求入口（hosts_nats/3 可信转发）：验签 → 身份 →
+// HandleNATS 是 NATS 工具请求入口（签名信封可信转发）：验签 → 身份 →
 // nonce 去重 → 分发。granted_level 纵深检查已删除；grant_approved 随签名
 // 信封进入可信调用上下文。
+// NearbyRelayHandler 在父设备上把已验签的中继请求交给目标附属设备。
+// 实现必须按 HostID 找到自己已配对的子设备，不能信任请求方另行声明路由。
+type NearbyRelayHandler interface {
+	HandleNearbyNATS(context.Context, protocol.NatsRequest) protocol.Response
+}
+
+// NearbyPresenceProvider 由可选的 Relay 提供附属状态；父客户端只上报其真实通道表。
+type NearbyPresenceProvider interface {
+	AttachedPresence() []protocol.AttachedPresence
+}
+
 func (c *Client) HandleNATS(ctx context.Context, subject string, data []byte) protocol.Response {
 	var r protocol.NatsRequest
 	if err := protocol.Decode(data, &r); err != nil {
-		return protocol.Reply(protocol.NatsProtocol, "", nil, err)
+		return protocol.Reply(protocol.ToolProtocol, "", nil, err)
 	}
 	destination, err := protocol.NatsSubject(c.uid, c.hostID)
 	if err != nil || subject != destination {
-		return protocol.Reply(protocol.NatsProtocol, r.Request.ID, nil, protocol.Fail("unauthorized", "Wrong tool route"))
+		return protocol.Reply(protocol.ToolProtocol, r.Request.ID, nil, protocol.Fail("unauthorized", "Wrong tool route"))
 	}
 	platformNow, localNow := clockNow(), time.Now()
-	if err = protocol.NatsVerify(c.kTool, c.hostID, subject, r, platformNow); err != nil {
-		return protocol.Reply(protocol.NatsProtocol, r.Request.ID, nil, err)
+	isRelay := r.RelayHostID != ""
+	if isRelay {
+		err = protocol.NatsRelayVerify(c.kTool, c.hostID, subject, r, platformNow)
+	} else {
+		err = protocol.NatsVerify(c.kTool, c.hostID, subject, r, platformNow)
+	}
+	if err != nil {
+		return protocol.Reply(protocol.ToolProtocol, r.Request.ID, nil, err)
 	}
 	if r.Caller != c.uid {
-		return protocol.Reply(protocol.NatsProtocol, r.Request.ID, nil, protocol.Fail("permission_denied", "Caller does not own this device"))
+		return protocol.Reply(protocol.ToolProtocol, r.Request.ID, nil, protocol.Fail("permission_denied", "Caller does not own this device"))
 	}
 	deadline := localNow.Add(time.UnixMilli(r.Deadline).Sub(platformNow))
 	if !c.replay.checkAndMark("tools:"+r.Nonce, deadline) {
-		return protocol.Reply(protocol.NatsProtocol, r.Request.ID, nil, protocol.Fail("unauthorized", "Duplicate nonce"))
+		return protocol.Reply(protocol.ToolProtocol, r.Request.ID, nil, protocol.Fail("unauthorized", "Duplicate nonce"))
 	}
 	// Origin 是会话归属的签名元数据；GrantApproved 是服务端审批事实。
 	caller := protocol.Caller{Subject: r.Caller, ConnectionID: "nats:" + r.Caller, Origin: r.Origin, Scope: r.Scope, GrantApproved: r.GrantApproved, ExpiresAt: localNow.Add(time.UnixMilli(r.AuthorizationUntil).Sub(platformNow))}
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	if isRelay {
+		relay := c.options().NearbyRelay
+		if relay == nil {
+			return protocol.Reply(protocol.ToolProtocol, r.Request.ID, nil,
+				protocol.Fail("unsupported", "Nearby relay is not configured on the parent device"))
+		}
+		return relay.HandleNearbyNATS(ctx, r)
+	}
 	return c.dispatch(ctx, caller, r.Request)
 }
 

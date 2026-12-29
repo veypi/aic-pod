@@ -1,36 +1,39 @@
-# 移动端三端壳（ivec ai）
+# 移动端原生壳（ivec ai）
 
-三端共用一套产品流程与 `window.aicHost` 契约，承载 aic 平台工作区（Agent 会话、技能、文件）。统一设计与验收标准见 [docs/development/mobile.md](../docs/development/mobile.md)，桥与认证协议见 [docs/development/client-bridge.md](../docs/development/client-bridge.md)。
+`mobile/` 放三端原生壳与移动端内嵌 JS Host 运行时。本文件只给入口与构建导航；跨端产品契约、桥契约和签名上架流程只看 `docs/` 下的唯一源：
 
-| 端 | 目录 | 包名 / Bundle ID | 工具链 | 当前状态（2026-12-05） |
+- 壳产品、认证、设置与生命周期：[../docs/reference/mobile.md](../docs/reference/mobile.md)
+- 工作区 `window.aicHost` 桥契约：[../docs/reference/client-bridge.md](../docs/reference/client-bridge.md)
+- 内嵌 JS Host 执行端契约（iOS / HarmonyOS）：[../docs/reference/mobile-host.md](../docs/reference/mobile-host.md)
+- 近场蓝牙发现与 direct 配置：[../docs/reference/nearby.md](../docs/reference/nearby.md)
+- 签名、APP 备案与商店上架：[../docs/guides/release.md](../docs/guides/release.md)
+
+| 端 / 子工程 | 目录 | 包名 / Bundle ID | 工具链 | 当前状态摘要 |
 | --- | --- | --- | --- | --- |
-| iOS | `mobile/ios/` | `com.ivec.ai` | Xcode + SwiftUI + WKWebView | 阶段 5 基本落地；完整 Debug 构建与模拟器安装启动已通过，协议同意由登录页勾选承接；登录全流程、真机验收与阶段 6 待做 |
-| Android | `mobile/android/` | `com.ivec.ai` | Gradle + Kotlin + WebView | 阶段 5 第一版；尚未构建验证，协议 / 设置等需补齐 |
-| HarmonyOS | `mobile/harmonyos/` | `com.ivec.ai` | DevEco Studio + ArkTS / ArkUI | P0 已落地，Debug / Release 未签名 HAP 构建通过（2026-12-05 复验）；真机、signed.app 与阶段 6 待做 |
+| iOS 壳（含 Watch 附属端） | `ios/` | `com.ivec.ai` | Xcode + SwiftUI + WKWebView | 原生壳 + 内嵌 JS Host（`exec_lang="js"`）+ 工作区 BLE Nearby 桥；构建与测试脚本在 `ios/scripts/` |
+| HarmonyOS 壳 | `harmonyos/` | `com.ivec.ai` | DevEco Studio + ArkTS / ArkUI + ArkWeb（API 26） | 原生壳 + 内嵌 JS Host（日程/受管 fs 原生方法）；上架需 DevEco `assembleApp` 产出 `-signed.app` |
+| Android 壳 | `android/` | `com.ivec.ai` | Gradle + Kotlin + WebView | 早期壳（无内嵌 JS Host）；尚未在本机配置 Android SDK 做 Gradle 构建验证，不视为可运行发布版 |
+| JS Host 运行时 | `host-runtime/` | 纯 JS/WASM 单文件包 | Node 22+ / esbuild / QuickJS WASM | 打包出内联 `mobile-host.html` 同步进 iOS Bundle 与鸿蒙 rawfile，详见其 [README](host-runtime/README.md) |
 
-## 命名约定（2026-11-05 定，软著已下证，继续冻结）
+## 统一命名（软著 / APP 备案 / 上架冻结）
 
-- **应用名**（商店名 = 备案名 = 软著名的锚）：`ivec ai`；品牌与域名使用 `ivec.ai`
-- **包名**（三端统一）：`com.ivec.ai`
-- **代码层标识**：`aic`（仓库 / 模块 / CLI / API 路径）。`aic` = 开源引擎代号，`ivec` = 官方品牌
-- **服务域名**：`ivec-ai.com`（已 ICP 备案，APP 备案与后端访问用）
+- **应用名**：`ivec ai`（全小写 `ai`，软著、APP 备案、商店名称锚点）。
+- **品牌与域名**：`ivec.ai`（App 内品牌展示标记）；**服务与备案域名**：`ivec-ai.com`（默认服务器 `https://ivec-ai.com`）。
+- **包名**：`com.ivec.ai`；**代码层标识**：`aic`；**默认工作区路径**：`/`（三端 `WORKSPACE_PATH` 已统一为 `/`）。
 
-一句话对外表述：**aic 是开源的 AI agent 引擎；ivec.ai 是官方托管服务与应用。**
+一句话：**aic 是开源的 AI agent 引擎；ivec.ai 是官方托管服务与应用。**
 
-## 统一边界
+## 共同边界
 
-- 工作区复用平台 Web；原生壳负责协议、登录、设置、账户和系统能力。
-- 三端不引入跨端 UI 框架，不共享原生 UI 代码；共享桥协议、文案、品牌资产和验收矩阵。
-- 原生壳持有 token 并统一刷新，Web Cookie 只是登录态镜像。
-- 移动端不承诺后台常驻 Pod 或长连接，可靠任务由服务端调度兜底。
-- 文件、分享、剪贴板、通知、深链、主题和语言按 `capabilities` 逐项接入。
+- 工作区复用平台 Web；原生壳负责登录协议勾选、认证 token 与 Cookie 镜像、原生设置、系统权限与桥入口。
+- 原生壳持有 token 并单一执行者刷新；refresh token 不进 WebView。
+- 移动端内嵌 JS Host 与 App 同进程同生命周期，退后台挂起即离线，不伪造常驻后台 Pod。
+- 文案单一源在仓根 `client-bridge/l10n.json`；品牌图标生成器与规格见 [../docs/reference/brand-assets.md](../docs/reference/brand-assets.md)。
 
-## 签名材料
+## 签名材料提醒
 
-私钥与证书**一律不入库**，本地放在仓库根 `signing/`（已 gitignore），口令在 `signing/PASSWORDS.md`（本地私密，请转存密码管理器）。各端签名与发布准备见 [docs/development/mobile-signing.md](../docs/development/mobile-signing.md)。
-
-取值脚本（输出可抄进备案表的三组值）：
+私钥、证书、Profile 与口令文件放在仓库根 `signing/`（已 gitignore，口令建议存密码管理器），**绝不提交 Git**。鸿蒙 keystore 的别名（脚本中为 `ivec AI`）是签名别名，与应用展示名 `ivec ai` 不是同一字段，详见 [../docs/guides/release.md](../docs/guides/release.md)。
 
 ```bash
-bash mobile/scripts/sign-fingerprints.sh
+bash mobile/scripts/sign-fingerprints.sh   # 输出备案填表用的公开指纹信息
 ```

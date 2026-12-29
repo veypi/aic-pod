@@ -1,4 +1,4 @@
-// hosts_nats/3 签名信封：工具请求绑定已认证目的地与调用方。
+// NATS 签名信封：工具请求绑定已认证目的地与调用方，protocol 与版本统一为 ToolProtocol。
 package protocol
 
 import (
@@ -11,10 +11,11 @@ import (
 	"time"
 )
 
-const NatsProtocol = "hosts_nats/3"
-
 type NatsRequest struct {
+	// HostID 永远是实际执行目标。RelayHostID 非空时，NATS subject 与签名根属于
+	// 中继父设备，父设备验签后必须按 HostID 转发，不得在本机执行。
 	HostID             string `json:"host_id"`
+	RelayHostID        string `json:"relay_host_id,omitempty"`
 	Subject            string `json:"subject"`
 	Caller             string `json:"caller"`
 	Origin             string `json:"origin,omitempty"`
@@ -29,6 +30,8 @@ type NatsRequest struct {
 	Signature     string  `json:"signature"`
 }
 
+// NatsSubject 构造发往某物理 Host 工具请求的主题：u.{uid}.h.host_{host}.tools.req
+// （6 段；session_id 在签名信封 origin 字段，不在主题段）。
 func NatsSubject(uid, host string) (string, error) {
 	if uid == "" || host == "" || strings.ContainsAny(uid+host, ".*> \t\n\r") {
 		return "", fmt.Errorf("invalid destination")
@@ -39,7 +42,7 @@ func signature(key string, r NatsRequest) string {
 	r.Signature = ""
 	b, _ := json.Marshal(r)
 	m := hmac.New(sha256.New, []byte(key))
-	m.Write([]byte(NatsProtocol + "\n"))
+	m.Write([]byte(ToolProtocol + "\n"))
 	m.Write(b)
 	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
@@ -58,9 +61,23 @@ const (
 // NatsSign 为信封签名（先清 Signature 再覆盖全字段）。
 func NatsSign(key string, r *NatsRequest) { r.Signature = signature(key, *r) }
 
-// NatsVerify 校验信封目的地、身份、时效窗口与签名。
+// NatsVerify 校验直接设备信封的目的地、身份、时效窗口与签名。
 func NatsVerify(key, host, subject string, r NatsRequest, now time.Time) error {
-	if (r.Scope != "" && r.Scope != "fs") || (r.Origin != "" && !ValidID(r.Origin)) || r.AuthorizationUntil < r.Deadline || r.AuthorizationUntil > now.Add(authorizationWindow).UnixMilli() || r.HostID != host || r.Subject != subject || !ValidID(r.Caller) || !ValidID(r.Nonce) || r.Deadline <= now.Add(-clockSlack).UnixMilli() || r.Deadline > now.Add(deadlineHorizon).UnixMilli() {
+	return natsVerify(key, host, subject, r, now, false)
+}
+
+// NatsRelayVerify 校验发往中继父设备的信封。实际目标必须不是父设备本身，
+// 且 relay_host_id 必须与父设备已认证身份一致。
+func NatsRelayVerify(key, host, subject string, r NatsRequest, now time.Time) error {
+	return natsVerify(key, host, subject, r, now, true)
+}
+
+func natsVerify(key, host, subject string, r NatsRequest, now time.Time, relay bool) error {
+	validTarget := r.RelayHostID == "" && r.HostID == host
+	if relay {
+		validTarget = r.RelayHostID == host && r.HostID != "" && r.HostID != host
+	}
+	if (r.Scope != "" && r.Scope != "fs") || (r.Origin != "" && !ValidID(r.Origin)) || r.AuthorizationUntil < r.Deadline || r.AuthorizationUntil > now.Add(authorizationWindow).UnixMilli() || !validTarget || r.Subject != subject || !ValidID(r.Caller) || !ValidID(r.Nonce) || r.Deadline <= now.Add(-clockSlack).UnixMilli() || r.Deadline > now.Add(deadlineHorizon).UnixMilli() {
 		return Fail("unauthorized", "Invalid request destination, identity or validity window")
 	}
 	// Caller 必须与签名 subject 目的地中的 uid 一致：执行归属统一从
@@ -72,7 +89,7 @@ func NatsVerify(key, host, subject string, r NatsRequest, now time.Time) error {
 	if !hmac.Equal([]byte(signature(key, r)), []byte(r.Signature)) {
 		return Fail("unauthorized", "Invalid request signature")
 	}
-	if r.Request.Protocol != NatsProtocol {
+	if r.Request.Protocol != ToolProtocol {
 		return Fail("unsupported", "Invalid request protocol")
 	}
 	return r.Request.Validate()

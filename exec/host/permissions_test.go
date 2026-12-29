@@ -200,6 +200,44 @@ func TestPermsGrantCmdDedup(t *testing.T) {
 	}
 }
 
+func TestHardProtectionCoversLayeredConfigUnderStateDir(t *testing.T) {
+	withGlobal(t, nil)
+	stateDir := t.TempDir()
+	t.Setenv("AIC_STATE_DIR", stateDir)
+	p := newTestPerms(t, "")
+	root := filepath.ToSlash(stateDir)
+	targets := []string{
+		root + "/global_config.yaml",
+		root + "/servers/example_server/config.yaml",
+	}
+	cfg.Global.FsRules = []string{"rw:" + root + "/**"}
+	publishGlobal(t, p)
+	p.grantFS("s1", root)
+	for _, target := range targets {
+		if d := p.fsSnapshot("s1").Match(target, vbox.OpRead); d.Allow || d.Level != 1 {
+			t.Fatalf("config read not protected at level 1 (%s): %+v", target, d)
+		}
+		if d := p.fsSnapshot("s1").Match(target, vbox.OpWrite); d.Allow || d.Level != 1 {
+			t.Fatalf("level-0 rule/grant overrode config hard protection (%s): %+v", target, d)
+		}
+		ownerRule := "!!rw:" + target
+		cfg.Global.FsRules = []string{ownerRule}
+		publishGlobal(t, p)
+		if d := p.fsSnapshot("s1").Match(target, vbox.OpWrite); !d.Allow || d.Level != 2 {
+			t.Fatalf("owner level-2 override rejected (%s): %+v", target, d)
+		}
+		cfg.Global.FsRules = []string{"rw:" + root + "/**"}
+		publishGlobal(t, p)
+	}
+}
+
+func TestHardProtectionInvalidStateDirFailsClosed(t *testing.T) {
+	t.Setenv("AIC_STATE_DIR", "relative/state-dir")
+	if _, err := compileFSBase(nil); err == nil {
+		t.Fatal("relative AIC_STATE_DIR must fail fs rule compilation rather than skip hard protection")
+	}
+}
+
 // 候选编译失败不发布：基表保持原样（permanent grant 原子性）。
 func TestPermsCompileFailureKeepsBase(t *testing.T) {
 	withGlobal(t, func(o *cfg.Options) { o.ExecPolicy = cfg.PolicyDeny })

@@ -1,0 +1,5 @@
+version: "0.1.0"
+description: AIC platform native Realtime WebSocket PCM16 voice client
+dependencies:
+  espressif/esp_websocket_client: ">=1.9.0"
+  idf: ">=5.5.0"

@@ -52,6 +52,14 @@
 	<!-- 麦克风仅在你主动使用语音输入 / 朗读时调用 -->
 	<key>NSMicrophoneUsageDescription</key>
 	<string>仅在你使用语音输入或朗读功能时调用麦克风。</string>
+	<!-- 近场发现与配置 Watch / ESP 等设备；发现、证明和写入使用同一 BLE 通道 -->
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>用于发现附近设备，并通过同一蓝牙通道完成网络配置和设备密钥写入。</string>
+	<!-- 日历用于 JS Host 的 phone.calendars/calendarEvents 等日程能力 -->
+	<key>NSCalendarsUsageDescription</key>
+	<string>用于在你授权后读取和管理你的日程，供你指定的 AI 助手完成日程任务。</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>用于在你授权后查询、创建、更新和删除日程，供你指定的 AI 助手完成日程任务。</string>
 	<!-- 仅对本地网络放开明文 http（调试自建部署用），其它域名仍强制 HTTPS -->
 	<key>NSAppTransportSecurity</key>
 	<dict>

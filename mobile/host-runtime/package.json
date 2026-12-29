@@ -1,0 +1,19 @@
+{
+  "name": "@ivec/mobile-host-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Shared JS Host runtime for iOS and HarmonyOS shells (protocol aic/1 + QuickJS WASM exec sandbox).",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --max-old-space-size=1024 --test test/*.test.js"
+  },
+  "dependencies": {
+    "@jitl/quickjs-singlefile-browser-release-sync": "0.32.0",
+    "@nats-io/nats-core": "3.4.0",
+    "quickjs-emscripten-core": "0.32.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.11"
+  }
+}

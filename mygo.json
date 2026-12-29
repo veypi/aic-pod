@@ -2,7 +2,7 @@
   "name": "ivec ai",
   "slug": "ivec-ai",
   "identifier": "com.ivec.ai",
-  "version": "0.13.4",
+  "version": "0.14.0",
   "copyright": "© 2025-2026 ivec.ai",
   "icon": "mobile/brand/ivec-desktop-icon-1024.png",
   "main": "./cmd/aic",
@@ -15,7 +15,8 @@
       "keychainProfile": "aic-notary"
     },
     "infoPlist": {
-      "NSMicrophoneUsageDescription": "ivec 需要麦克风用于语音交互（桌宠/聊天语音输入）"
+      "NSMicrophoneUsageDescription": "ivec 需要麦克风用于语音交互（桌宠/聊天语音输入）",
+      "NSBluetoothAlwaysUsageDescription": "ivec 需要蓝牙来发现并配置你明确选择的附近设备"
     }
   }
 }
