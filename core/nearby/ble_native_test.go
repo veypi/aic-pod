@@ -5,6 +5,7 @@ package nearby
 import (
 	"context"
 	"errors"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -97,7 +98,7 @@ func (f *fakeBLEAdapter) Scan(callback func(*bluetooth.Adapter, bluetooth.ScanRe
 		return f.scanErr
 	}
 	address := bluetooth.Address{}
-	address.Set("05f98272-0ab8-6087-30d2-a14ff69cf051")
+	address.Set(testBLEDiscoveryID())
 	callback(nil, bluetooth.ScanResult{Address: address, AdvertisementPayload: fakeAdvertisement{}})
 	f.mu.Lock()
 	if f.stopped == nil {
@@ -159,10 +160,19 @@ func TestBLEScanReturnsWhileNativeScanBlocks(t *testing.T) {
 	}
 }
 
+// testBLEDiscoveryID 返回当前平台 tinygo Address.Set 能解析的格式：
+// macOS 为外设 UUID，Windows/Linux 为冒号分隔 MAC（ParseMAC 仅接受数字/大写十六进制）。
+func testBLEDiscoveryID() string {
+	if runtime.GOOS == "darwin" {
+		return "05f98272-0ab8-6087-30d2-a14ff69cf051"
+	}
+	return "02:11:33:44:55:66"
+}
+
 func TestBLEOpenResetsOnlyWithoutLiveChannels(t *testing.T) {
 	adapter := &fakeBLEAdapter{}
 	transport := &BLETransport{adapter: adapter, enabled: true}
-	if _, err := transport.Open(context.Background(), Device{DiscoveryID: "05f98272-0ab8-6087-30d2-a14ff69cf051", Transport: "ble"}); err == nil {
+	if _, err := transport.Open(context.Background(), Device{DiscoveryID: testBLEDiscoveryID(), Transport: "ble"}); err == nil {
 		t.Fatal("fake connect must fail")
 	}
 	if adapter.resetCalls != 1 {
@@ -170,7 +180,7 @@ func TestBLEOpenResetsOnlyWithoutLiveChannels(t *testing.T) {
 	}
 	transport.active = 1
 	transport.enabled = true
-	if _, err := transport.Open(context.Background(), Device{DiscoveryID: "05f98272-0ab8-6087-30d2-a14ff69cf051", Transport: "ble"}); err == nil {
+	if _, err := transport.Open(context.Background(), Device{DiscoveryID: testBLEDiscoveryID(), Transport: "ble"}); err == nil {
 		t.Fatal("fake connect must fail")
 	}
 	if adapter.resetCalls != 1 {
@@ -181,7 +191,7 @@ func TestBLEOpenResetsOnlyWithoutLiveChannels(t *testing.T) {
 func TestBLEOpenZeroDeviceExplainsStalePairingRecovery(t *testing.T) {
 	adapter := &fakeBLEAdapter{zeroDevice: true}
 	transport := &BLETransport{adapter: adapter, enabled: true}
-	_, err := transport.Open(context.Background(), Device{DiscoveryID: "05f98272-0ab8-6087-30d2-a14ff69cf051", Transport: "ble"})
+	_, err := transport.Open(context.Background(), Device{DiscoveryID: testBLEDiscoveryID(), Transport: "ble"})
 	if err == nil || !strings.Contains(err.Error(), "reset or re-flashed") || !strings.Contains(err.Error(), "forget it in system Bluetooth settings") {
 		t.Fatalf("zero-device error is not actionable: %v", err)
 	}
@@ -195,7 +205,7 @@ func TestBLEOpenCannotTakeOverAnActiveScan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = transport.Open(context.Background(), Device{DiscoveryID: "05f98272-0ab8-6087-30d2-a14ff69cf051", Transport: "ble"}); err == nil || !strings.Contains(err.Error(), "scan or open") {
+	if _, err = transport.Open(context.Background(), Device{DiscoveryID: testBLEDiscoveryID(), Transport: "ble"}); err == nil || !strings.Contains(err.Error(), "scan or open") {
 		t.Fatalf("Open must not take over the adapter during Scan: %v", err)
 	}
 	cancel()

@@ -5,6 +5,10 @@
 构建产物版本统一从 `git describe` 注入，桌面使用 `mygo build -version`。
 更早版本见 GitHub Releases。
 
+## v0.14.1（2026-12-29）
+
+- **修复 Windows/Linux Desktop tagged 测试地址格式假设并保护手动试跑不建 Release**：`v0.14.0` tag CI 的 `desktop (mygo-windows-amd64)` 与 `desktop (mygo-linux-amd64)` 在第 12 步 `go test -tags=aic_desktop ./core/cuares ./core/nearby ./gui` 失败（`TestBLEOpenResetsOnlyWithoutLiveChannels` 与 `TestBLEOpenZeroDeviceExplainsStalePairingRecovery`），导致 GitHub Release job 未执行（`v0.14.0` tag 保留不改写，正式 Release 由本版本产出）。根因：测试把 `DiscoveryID` 硬编码为 macOS UUID 格式，而 tinygo 在 Windows/Linux 的 `bluetooth.Address` 是 MAC 地址（`ParseMAC` 只接受冒号分隔数字/大写十六进制），UUID 被解析成零 MAC 后在 `Open` 入口报 `invalid nearby BLE discovery_id`，未走到被测的连接/reset 分支。现改为 `testBLEDiscoveryID()` 按平台给出合法格式（macOS UUID / 非 mac `"02:11:33:44:55:66"`），并在本机 macOS、Linux amd64 容器实跑测试二进制验证通过。另修 `.github/workflows/build.yml` `release` job 条件补 `startsWith(github.ref, 'refs/tags/')`，使非 tag 的 `workflow_dispatch` 分支试跑只跑测试与构建、不触发建 Release。
+
 ## v0.14.0（2026-12-29）
 
 - **工具信封协议标签统一为 `ToolProtocol` 并废除 `hosts_nats/3`/`hosts_rtc/3`（breaking）**：新增统一 `protocol.ToolProtocol`（取 `ConnectProtocolVersion` 主版本族 `"aic/" + major`，当前 `"aic/1"`；JS `TOOL_PROTOCOL`、C `AIC_PROTOCOL_NAME`），NATS 内层 `Request.protocol` 与 `Response.protocol`、RTC `aic-tools` 工具帧、HTTP `/api/hosts/{id}/proxy`、Web UI 与 `browser` 包 UI 的 RTC caps 判断全部同源；`caps.tool_protocols` 收敛为单元素 `["aic/1"]`，`caps.mgmt.transports` 用 map key（`proxy`/`rtc`）区分传输。NATS 签名 HMAC 域前缀同步改为 `ToolProtocol + "\n"`（当前 `"aic/1\n"`）。删除旧常量 `NatsProtocol`/`RtcProtocol` 与字符串 `"hosts_nats/3"`/`"hosts_rtc/3"`，无兼容层。**破坏性：后端上线后旧客户端、旧缓存 Web 页面会因 protocol/签名不匹配失败；RTC DataChannel 通道名 `aic-tools` 不变，工具 HMAC 在当前主版本族 `aic/1` 内稳定。**
