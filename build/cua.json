@@ -1,36 +1,33 @@
 {
   "product": "cua-driver",
   "repo": "trycua/cua",
-  "version": "0.76.3",
-  "tag": "cua-driver-rs-v0.76.3",
+  "version": "0.88.0",
+  "tag": "cua-driver-rs-v0.88.0",
   "license": "MIT",
   "assets": {
     "darwin": {
-      "file": "cua-driver-rs-0.76.3-darwin-universal-binary.tar.gz",
-      "sha256": "8539eea9a9986ae76a897b0ce0c274a922398c9eb0c49039c5c1fdd11b5860ab",
+      "file": "cua-driver-rs-0.88.0-darwin-universal-binary.tar.gz",
+      "sha256": "acfeea079a922a19365e61ecca1f61633d8e2263f960b1268a22f67a83869f16",
       "payload": "cua-driver",
       "keep": [
-        "cua-driver",
-        "cua-cursor-theme"
+        "cua-driver"
       ]
     },
     "win32": {
-      "file": "cua-driver-rs-0.76.3-windows-x86_64-binary.zip",
-      "sha256": "be2aee04a0cb2b9167910f1a34e5a42c7d01d6493dd3123de315cd63ad0899a4",
+      "file": "cua-driver-rs-0.88.0-windows-x86_64-binary.zip",
+      "sha256": "2a0ef06e7daf2ad653a978a4bf9e11d0dcc6da8a25f5cd40fb59ac76d8fcbfcd",
       "payload": "cua-driver.exe",
       "keep": [
         "cua-driver.exe",
-        "cua-driver-uia.exe",
-        "cua-cursor-theme.exe"
+        "cua-driver-uia.exe"
       ]
     },
     "linux": {
-      "file": "cua-driver-rs-0.76.3-linux-x86_64-binary.tar.gz",
-      "sha256": "51961012e8789e25049085e0c2190c6d2ebda5eef2b8215e4260cb7a99c020fc",
+      "file": "cua-driver-rs-0.88.0-linux-x86_64-binary.tar.gz",
+      "sha256": "44585fb79cc717f5fb336ebf3c62c60dfc6e656ef522fe65f9bfe2e096bf3610",
       "payload": "cua-driver",
       "keep": [
         "cua-driver",
-        "cua-cursor-theme",
         "wayland-helper"
       ]
     }

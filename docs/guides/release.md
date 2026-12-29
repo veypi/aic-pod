@@ -32,7 +32,7 @@
 `v0.14.0` 协议标签改动横跨 `aic-skills`（如 `browser` UI 的 RTC `protocol` 检查）、`aic-pod`、`aic` 三仓，必须严格按下面拓扑推进，不能跳步：
 
 1. **先解决 `aic-skills` 的内嵌内容版本**（若 `browser` / `cua` 包内有任何 JS/Go 改动）：
-   - 已发布的 `aic-skills` 模块 tag（例如已发出的 `v0.4.17`）**绝不能复用或重写**；必须发**新的模块 tag**（patch 即可，如 `v0.4.18`）。
+   - 已发布的 `aic-skills` 模块 tag**绝不能复用或重写**；有内容变更时必须发**新的模块 tag**（patch 递增即可）。
    - 改了哪个技能包内容，必须**递增该技能 `SKILL.md` frontmatter 的 `version`**（例如 `browser` 版本高于当前值）并在 `CHANGELOG` 写明。原因：`skills.builtin` 闸指纹 `BuiltinFingerprint` 由各内嵌包的「包名 + frontmatter 版本」计算——只发模块 tag 而技能版本不变，平台维护事件不会重刷内嵌包内容，平台会继续用旧 browser UI（仍检查旧 `protocol`），导致画面打不开。
 2. **再发 `aic-pod` 模块 tag `v0.14.0`**：在推 tag 前把 `go.mod` 的依赖 tag（`vhtml`、`aic-skills` 等）对齐到已推上 GitHub 的目标版本并跑 `GOWORK=off go mod tidy`（保证 `go mod tidy -diff` 为空），完成本仓 `dev` 全量测试后按第 1 节流程合 main、打附注 tag、单推 tag 并切回 `dev`。等 tag CI 的桌面 3 + CLI 5 与 GitHub Release 全部产出。
 3. **平台 `aic` 最后升 `go.mod` pin 并发布**：`aic` 直接 import `aic-pod/core/protocol`（`ToolProtocol` 等）和内嵌 `aic-skills` 包——`go.mod` 若仍指旧 `aic-pod` tag 会因缺新符号编译失败（`go.work` 本地构建会掩盖这点），若指旧 `aic-skills` tag 会内嵌旧技能 UI。所以上游 tag 推上 GitHub 后，在 `aic` 把 `aic-pod` 升为新 tag、`aic-skills` 升为新模块 tag（同时对齐 `vbase`/`vhtml` 等），执行 `GOWORK=off go mod tidy` 并确认 `GOWORK=off go mod tidy -diff` 干净、在干净提交上 `GOWORK=off go build/vet/test ./...` 全绿后才发 `aic` 版本 tag。

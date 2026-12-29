@@ -10,10 +10,10 @@
  * 版本固定 + sha256 校验：build/cua.json（升级 = 改 tag/sha256 后重跑；--force 强制重下）。
  * 平台：--platform <mygo 平台目录>（darwin/darwin-arm64/windows-amd64/linux-amd64），
  * 缺省按构建机；darwin 为 universal 纯二进制，输出 resources/darwin/aic_cua（全架构共享）。
- * 布局（resources/<平台>/ 的生成物已 gitignore，不进仓库）：
- *   darwin/aic_cua/{cua-driver, cua-cursor-theme}   ← darwin-universal-binary.tar.gz
- *   windows-amd64/aic_cua/{cua-driver.exe, ...}     ← windows-x86_64-binary.zip
- *   linux-amd64/aic_cua/{cua-driver, ...}           ← linux-x86_64-binary.tar.gz
+ * 布局（resources/<平台>/ 的生成物已 gitignore，不进仓库；0.88.0 起光标主题已内置/退役）：
+ *   darwin/aic_cua/cua-driver                       ← darwin-universal-binary.tar.gz
+ *   windows-amd64/aic_cua/{cua-driver.exe, cua-driver-uia.exe} ← windows-x86_64-binary.zip
+ *   linux-amd64/aic_cua/{cua-driver, wayland-helper/} ← linux-x86_64-binary.tar.gz
  *   仅复制 keep 集合与上游许可证、第三方声明（SDK dylib/node runtime 不需要，走 MCP stdio）。
  *
  * 幂等：resources/<平台>/.stamp-aic_cua 记录 tag+file+sha256，命中即跳过。
@@ -93,10 +93,11 @@ try {
 
   fs.rmSync(destDir, { recursive: true, force: true });
   fs.mkdirSync(destDir, { recursive: true });
-  // 只取运行必需的 keep 集合（cua.json）：发行包根目录还带 SDK dylib/dll/头文件/
-  // node runtime，不随包分发（darwin 解包 179MB → 仅 CuaDriver.app 后 65MB）。
-  // win32 需 cua-driver-uia.exe（daemon 内部 UIAccess worker）与 cua-cursor-theme.exe；
-  // linux 需 cua-cursor-theme 与 wayland-helper/（GNOME 扩展）。
+  // 只取运行必需的 keep 集合（cua.json）：0.88.0 的 -binary 发行包还带 SDK
+  // dylib/dll/so、abi 头文件与 node runtime，纯 MCP stdio 运行不需要，不随包分发。
+  // darwin 只需 cua-driver（光标主题已内置，独立 cua-cursor-theme 不再随上游发布）；
+  // win32 保留 cua-driver-uia.exe（二进制内引用的高完整性 UIAccess worker）；
+  // linux 保留 wayland-helper/（org.cua.WinRects GNOME Shell 扩展与安装脚本）。
   const keep = new Set(asset.keep || [asset.payload]);
   const missing = [...keep].filter((name) => !fs.existsSync(path.join(payloadRoot, name)));
   if (missing.length > 0) {
@@ -137,12 +138,12 @@ async function download(dest, url) {
   }
 }
 
-// downloadLicenses 补齐 -binary 资产不含的合规文件（上游仓库 main 分支；MIT 许可与
-// 第三方声明稳定）。下载失败即失败——合规文件必须随二进制分发。
+// downloadLicenses 补齐 -binary 资产不含的合规文件（固定到 cfg.tag 对应 tag，保证与
+// 二进制版本严格一致）。下载失败即失败——合规文件必须随二进制分发。
 async function downloadLicenses(destDir) {
   const files = [
-    ["https://raw.githubusercontent.com/trycua/cua/main/LICENSE.md", "LICENSE"],
-    ["https://raw.githubusercontent.com/trycua/cua/main/libs/cua-driver/rust/THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"],
+    [`https://raw.githubusercontent.com/trycua/cua/${cfg.tag}/LICENSE.md`, "LICENSE"],
+    [`https://raw.githubusercontent.com/trycua/cua/${cfg.tag}/libs/cua-driver/rust/THIRD_PARTY_NOTICES.md`, "THIRD_PARTY_NOTICES.md"],
   ];
   for (const [url, name] of files) {
     console.log(`[sync-cua] 合规文件: ${name}`);

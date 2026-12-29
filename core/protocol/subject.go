@@ -5,20 +5,20 @@ import (
 	"strings"
 )
 
-// 执行目标（§1.1）：_host 的合法取值中无需解析为物理 host 的两个保留字。
+// 执行目标：_host 的合法取值中无需解析为物理 host 的两个保留字。
 const (
 	HostCloud = "cloud"
 	HostPage  = "page"
 )
 
-// HostIDPrefix 是**会话级 subject 中物理 host 段**的强制前缀（§6.1），
+// HostIDPrefix 是物理 host 工具流量与 RTC 入向 subject 中 host 段的强制前缀，
 // 用于区分物理 host 与 page 保留字。NATS 不支持 token 内前缀通配，前端权限
 // 不依赖这个前缀做拒绝匹配，而是使用显式业务主题 allow-list。
 //
 // host_id 本身**不带**前缀：_host 参数、连接级 caps/presence subject、host list
-// 输出均用裸 id；仅会话级工具流量（ToolReqSubject/HostInboxSubject）的 host 段
-// 在构造时添加（hostSeg），解析时还原（ParseToolReqSubject）。
-// 改动必须同步 natsauth 的 host JWT sub allow（issueUserJWT，经 HostInboxSubject）。
+// 输出均用裸 id；工具流量的 host 段（HostInboxSubject 与 NatsSubject）在构造时
+// 添加（hostSeg）。
+// 改动必须同步平台侧 natsauth 的 host JWT sub allow（issueUserJWT，经 HostInboxSubject）。
 const HostIDPrefix = "host_"
 
 // validSeg 校验 subject 段：非空且不含 . * > 与空白。
@@ -26,7 +26,7 @@ func validSeg(s string) bool {
 	return s != "" && !strings.ContainsAny(s, ".*> \t\r\n")
 }
 
-// ---- 连接级 subject（host 生命周期，§6.1） ----
+// ---- 连接级 subject（host 生命周期） ----
 
 // CapsSubject 能力声明：u.{uid}.h.{host_id}.{cred_ver}.caps
 func CapsSubject(uid, hostID string, credVer uint64) (string, error) {
@@ -48,7 +48,7 @@ func connSubject(uid, hostID string, credVer uint64, suffix string) (string, err
 	return fmt.Sprintf("u.%s.h.%s.%d.%s", uid, hostID, credVer, suffix), nil
 }
 
-// ---- 工具请求 subject（连接级，§6.1 v3） ----
+// ---- 工具请求 subject（host 单 inbox） ----
 
 // hostSeg 构造 subject 的 host 段：物理 host 加 HostIDPrefix 前缀，
 // page/cloud 保留字与已带前缀的输入原样（幂等）。
@@ -60,8 +60,9 @@ func hostSeg(host string) string {
 }
 
 // HostInboxSubject 是物理 host 端连接时的单订阅：u.{uid}.h.host_{host_id}.>
-// 覆盖该 host 全部工具请求（fs/exec，7 段含 sid 段），无 per-session 订阅 churn。
-// host 段自动加 HostIDPrefix（与 ToolReqSubject 同源）。
+// 覆盖发给该 host 的全部工具请求（NatsSubject 的 ...tools.req）与 RTC 入向
+// （...rtc.in），无 per-session 订阅 churn。
+// host 段自动加 HostIDPrefix（与 NatsSubject 同源）。
 // 不会匹配 caps/presence（其 host 段为裸 host_id，无前缀）。
 func HostInboxSubject(uid, hostID string) (string, error) {
 	if !validSeg(uid) || !validSeg(hostID) {
@@ -70,7 +71,7 @@ func HostInboxSubject(uid, hostID string) (string, error) {
 	return fmt.Sprintf("u.%s.h.%s.>", uid, hostSeg(hostID)), nil
 }
 
-// ---- RTC 信令 subject（2026-09-10，WebRTC 直连，§6.1 扩展） ----
+// ---- RTC 信令 subject（WebRTC 直连） ----
 
 // RtcOutSubject RTC 信令出向（设备 → 页面）：u.{uid}.h.{host_id}.{cred_ver}.rtc
 // 与 caps/presence 同族（bare host_id 段）。前端 JWT sub allow 显式放行此形态；
@@ -79,7 +80,7 @@ func RtcOutSubject(uid, hostID string, credVer uint64) (string, error) {
 	return connSubject(uid, hostID, credVer, "rtc")
 }
 
-// ---- 前端 JWT 权限模板（§6.1） ----
+// ---- 前端 JWT 权限模板 ----
 
 // FrontendSubAllowPatterns 是浏览器可订阅的完整业务主题集合。不能使用
 // u.{uid}.> 再补 host_* deny：NATS 的 * 必须独占一个 token，host_* 只是字面量。

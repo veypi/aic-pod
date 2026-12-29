@@ -78,7 +78,7 @@ core/cuares/embed/<os>-<arch>/
 
 ## 6. 构建与验证
 
-CUA 上游版本与资产 SHA-256 由 `build/cua.json` 唯一固定（当前为 `0.76.3`，切勿在文档另写旧版本号）。下载器 `build/scripts/sync-cua.mjs` 校验 SHA-256 并补齐许可证与第三方声明；受限网络可用 `node build/scripts/sync-cua.mjs --asset <本地资产>`。
+CUA 上游版本与资产 SHA-256 由 `build/cua.json` 唯一固定（当前为 `0.88.0`；上游 `cua-driver-rs` 系列的 GitHub release 统一带 prerelease 标记，属正式版本线）。下载器 `build/scripts/sync-cua.mjs` 校验 SHA-256、按 `keep` 只拷运行必需文件（darwin 仅 `cua-driver`；win32 为 `cua-driver.exe` + `cua-driver-uia.exe`；linux 为 `cua-driver` + `wayland-helper/`，0.88.0 起不再附带已退役的 `cua-cursor-theme` 独立光标主题进程），并从固定 tag 拉取 LICENSE 与第三方声明；受限网络可用 `node build/scripts/sync-cua.mjs --asset <本地资产>`。0.88.0 的 embedded MCP 工具面为 37 个核心工具（独立 `browser_*` 页面工具已收敛为 `get_browser_state`+`browser_prepare`+`browser_cdp`，光标主题相关工具合并为 `set_agent_cursor`），对应契约手册由随包 `cua` 技能的 `SKILL.md` 维护。
 
 ```bash
 # 生成桌面内嵌资源（从 go.mod 锁定的 aic-skills 构建程序并拉取固定 cua-driver）

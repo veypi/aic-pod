@@ -17,7 +17,7 @@ require (
 	github.com/pkg/sftp v1.13.11
 	github.com/rs/zerolog v1.34.0
 	github.com/saltosystems/winrt-go v0.0.0-20261015065339-8ef619c103a3
-	github.com/veypi/aic-skills v0.4.17
+	github.com/veypi/aic-skills v0.4.19
 	github.com/veypi/vbox v0.5.0
 	github.com/veypi/vfs v0.1.0
 	github.com/veypi/vhtml v0.14.2

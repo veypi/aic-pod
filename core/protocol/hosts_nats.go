@@ -30,6 +30,8 @@ type NatsRequest struct {
 	Signature     string  `json:"signature"`
 }
 
+// NatsSubject 构造发往某物理 Host 工具请求的主题：u.{uid}.h.host_{host}.tools.req
+// （6 段；session_id 在签名信封 origin 字段，不在主题段）。
 func NatsSubject(uid, host string) (string, error) {
 	if uid == "" || host == "" || strings.ContainsAny(uid+host, ".*> \t\n\r") {
 		return "", fmt.Errorf("invalid destination")
