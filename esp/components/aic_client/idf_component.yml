@@ -1,5 +1,5 @@
 version: "0.1.0"
-description: AIC platform edge device execution client over NATS WebSocket (hosts_nats/3)
+description: AIC platform edge device execution client over NATS WebSocket (protocol aic/1)
 dependencies:
   espressif/esp_websocket_client: ">=1.9.0"
   idf: ">=5.5.0"

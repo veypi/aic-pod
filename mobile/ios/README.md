@@ -1,147 +1,125 @@
-# ivec ai · iOS 壳
+# ivec ai · iOS 壳与内嵌执行端
 
-ivec ai 的 iOS 客户端。工作区（Agent 会话、技能、文件）由平台服务承载，壳是薄薄一层原生外壳：
-把工作区稳稳托住、管好本地选择、把登录页协议与服务器选择说清楚。注销账户由平台账户页承接，不在本地设置重复提供入口。
+iOS 客户端（SwiftUI 原生壳 + 平台 WebView 工作区 + 隐藏 WebView 内嵌 JS Host）。原生壳负责登录/协议勾选、Keychain 凭据与统一刷新、设置与账户注销入口、`window.aicHost` 桥、BLE Nearby 配置，以及内嵌 JS Host 的生命周期与原生方法。
 
-> 状态（2026-12-05）：阶段 5 基本落地。原生登录 / 注册 / 验证码与第三方授权、Keychain、Cookie 镜像、统一刷新、协议、设置和注销均已有实现；完整 Xcode Debug 模拟器构建、安装与启动已通过，协议同意由登录页勾选承接。登录 / 刷新 / 账户切换全流程与真机验收仍待闭环。文件 / 分享 / 剪贴板 / 通知 / 深链属阶段 6；主题 / 语言桥与双向同步已落地。
-> 三端统一设计见 [docs/development/mobile.md](../../docs/development/mobile.md)。
+跨端契约不在本文件重复，统一看：
+
+- 壳流程与验收：[../../docs/reference/mobile.md](../../docs/reference/mobile.md)
+- `window.aicHost` 工作区桥：[../../docs/reference/client-bridge.md](../../docs/reference/client-bridge.md)
+- 内嵌 JS Host 与隐藏桥契约：[../../docs/reference/mobile-host.md](../../docs/reference/mobile-host.md)
+- BLE Nearby 配网：[../../docs/reference/nearby.md](../../docs/reference/nearby.md)
+- 上架与签名清单：[../../docs/guides/release.md](../../docs/guides/release.md)
 
 | 项 | 值 |
-|---|---|
-| 应用名（商店名 = 备案名） | `ivec ai` |
+| --- | --- |
+| 应用名 / 内部品牌展示 | `ivec ai`（`AppConfig.appName`，商店/备案/软著锚点） / `ivec.ai`（`AppConfig.displayName`） |
 | Bundle ID | `com.ivec.ai` |
-| 最低系统 | iOS 17.0 |
+| 最低系统 | iOS 17.0（Watch 附属端 watchOS 10+） |
 | 团队 | `CC6VQMAF97`（Beijing Qiongju Technology Co., Ltd.） |
-| 许可证 | MIT（随 aic-pod 主仓开源） |
-| 工作区地址 | `https://ivec-ai.com/u`（可在设置里改） |
+| 默认服务器与工作区路径 | `https://ivec-ai.com`（`AppConfig.defaultServer`）+ `"/"`（`AppConfig.workspacePath`） |
+| 许可证 | MIT（随 aic-pod 主仓） |
 
 ## 目录结构
 
-```
+```text
 mobile/ios/
-├── README.md
-├── IvecAI.xcodeproj/            # 工程文件（由 scripts/gen-project.py 生成）
+├── IvecAI.xcodeproj/              # 由 scripts/gen-project.py 生成（新增源码后重跑生成器）
 ├── IvecAI/
-│   ├── App/                     # 入口、根视图、总接线（AppCoordinator）、常量
+│   ├── App/                       # AppConfig、AppCoordinator（桥方法接线与生命周期）
 │   ├── Features/
-│   │   ├── Auth/                # 原生登录 / 注册页
-│   │   ├── Workspace/           # 工作区（WKWebView）
-│   │   ├── Settings/            # 设置（原生分组列表）
-│   │   └── Watch/               # iPhone 侧 Watch 快照、头像同步与 Realtime broker
-│   ├── Shared/                  # 主题、Keychain、服务地址、协议清单、宿主桥、原生认证
-│   ├── Resources/               # Info.plist、PrivacyInfo.xcprivacy、Assets.xcassets
-│   └── Supporting/
-├── IvecWatch/                  # 单 target watchOS 10+ App（轮盘与实时语音）
-├── Shared/WatchContract.swift   # 双端唯一通信 DTO；快照不含 token
-├── scripts/
-│   ├── gen-project.py           # 生成 .xcodeproj（可重复执行）
-│   └── build.sh                 # 构建 / 归档 / 跑模拟器
-└── docs/APPSTORE.md             # 上架清单
+│   │   ├── Auth/                  # 原生登录/注册、Apple 登录等
+│   │   ├── Nearby/                # BLE framing、CoreBluetooth 通道与配置服务
+│   │   ├── Workspace/             # 工作区 WKWebView 容器与标签会话恢复
+│   │   ├── Settings/              # 原生设置
+│   │   └── Watch/                 # iPhone 侧 Watch 快照与 Realtime broker
+│   ├── Resources/                 # Info.plist、PrivacyInfo.xcprivacy、Assets、mobile-host.html、l10n.json
+│   └── Shared/                    # AuthManager、Keychain、ServerOrigin、偏好、AicHostBridge、移动 Host 桥
+├── IvecWatch/                     # watchOS 单 target App
+├── Shared/WatchContract.swift     # 双端通信 DTO（不含 refresh token）
+└── scripts/                       # 工程生成、构建与回归测试脚本（test-*.sh）
 ```
 
-## 构建
+注：隐藏 JS Host 产出的 `IvecAI/Resources/mobile-host.html` 由 `mobile/host-runtime` 的 `npm run build` 生成并同步。
 
-前置：Xcode 27.2+。本机 `xcode-select` 若仍指向 CommandLineTools，脚本用 `DEVELOPER_DIR` 直连
-`/Applications/Xcode.app/Contents/Developer`，不改全局设置。
+## 构建与运行
+
+前置：Xcode（含 iOS 17+ SDK）与 Python 3。本机 `xcode-select` 若指向 CommandLineTools，脚本通过 `DEVELOPER_DIR` 指定 Xcode（可用环境变量覆盖，不改全局设置）。Swift 宏插件在 exec 沙箱里可能受限，完整 `xcodebuild` 构建请在非沙箱终端执行。
 
 ```bash
-python3 scripts/gen-project.py        # 生成/刷新工程文件（源码增删后重跑）
-bash scripts/build.sh                  # iOS 模拟器 Debug 构建（含 Watch 依赖）
-bash scripts/build.sh watch            # watchOS 模拟器 Debug 构建
-bash scripts/build.sh run              # 装到 iPhone 18 Pro 模拟器并启动
-bash scripts/build.sh device           # 真机 Release 归档（需签名）
+cd mobile/ios
+python3 scripts/gen-project.py      # 生成/刷新 .xcodeproj
+bash scripts/build.sh               # iOS 模拟器 Debug 构建（含 Watch 依赖）
+bash scripts/build.sh watch         # watchOS 模拟器 Debug 构建
+bash scripts/build.sh run           # 安装到模拟器并启动
+bash scripts/build.sh device        # 真机 Release 归档（需有效签名）
 ```
 
-在受限沙箱里跑 `xcodebuild` 时，Swift 宏插件需要 `-Xfrontend -disable-sandbox`；
-`swiftc -typecheck` 可独立验证代码：
+改了共享 JS Host（`mobile/host-runtime/src/`）后必须先打包并更新 Bundle 资源再重打 App：
 
 ```bash
-SDK=$(xcrun --sdk iphonesimulator --show-sdk-path)
-xcrun swiftc -typecheck -Xfrontend -disable-sandbox -sdk "$SDK" \
-  -target arm64-apple-ios17.0-simulator $(find IvecAI -name '*.swift')
+cd mobile/host-runtime
+npm test && npm run build
 ```
 
-## 与服务端的约定
+## 与服务端的接口约定（壳侧）
 
 | 用途 | 接口 | 说明 |
-|---|---|---|
-| 协议地址 | `GET /vb/api/config` | 读 `values.vb["auth.legal.terms_url"]`（用户协议）与 `values.vb["auth.legal.privacy_url"]`（隐私政策）；哪个配了就显示哪个 |
-| 密码登录 / 注册 | `POST /vb/api/auth/password/login/begin|finish`、`/password/register/begin|finish` | 密码只进入 App Bundle 内的 OPAQUE WASM；原生 URLSession 只发送协议消息，令牌只从 HttpOnly Cookie 取并存进 Keychain |
-| 刷新 | `POST /vb/api/auth/refresh` | 带 refresh cookie 与服务器一致的 `Origin`（平台强制同源）；原生管理器 singleflight，刷新后向 WebView 重新下发 cookie |
-| 注销账号 | `DELETE /vb/api/auth/account` | Bearer 令牌；邮件或短信服务启用时须带 `code_type/code`；成功后清本机 Keychain 凭据 |
-| 登出 | `POST /vb/api/auth/logout` | 仅吊销会话 |
+| --- | --- | --- |
+| 公共配置与法务清单 | `GET /vb/api/config` | 读取公开配置（如协议 URL / `auth.legal_documents` 等，以 `AppConfig` 与解析模型为准） |
+| 密码登录 / 注册 | `POST /vb/api/auth/password/login/begin\|finish`、`/password/register/begin\|finish` | 本地 Bundle OPAQUE WASM 计算，不发明文密码；认证 Cookie 由原生保管并镜像到 WKWebView |
+| 刷新 | `POST /vb/api/auth/refresh` | 带同源 `Origin` 与 refresh cookie，原生 `AuthManager` singleflight，成功后重同步 WebView Cookie |
+| 注销账号 | `DELETE /vb/api/auth/account` | 调平台账号注销接口（启用邮件/短信验证时需带 `code_type/code`），成功后清本机凭据 |
+| 登出 | `POST /vb/api/auth/logout` | 吊销服务端会话；本地设置页退出走吊销，加载失败面板的退出只清本机状态 |
 
-壳是登录态的唯一所有者：原生认证管理器（`AuthManager.swift`）持有 access / refresh token，
-WebView 里的 cookie 只是网页请求需要的镜像。网页不再把令牌交给壳，也不再自己刷新。
-设置页保留最近 8 个服务器并可一键切回；档案按完整 origin 隔离。冷启动、切服和回到前台时，
-临期或过期 access 先 refresh 再加载工作区；网络错误显示原生重试页，不清理档案，也不把过期 Cookie 交给网页。
+壳是登录态唯一所有者：档案按完整 `ServerOrigin`（scheme + host + port，含路径部署规范化）隔离存 Keychain；冷启动、切服与回前台临期先 refresh，网络错误保留档案并显示原生重试覆盖层，不把过期 Cookie 强交给网页。
 
-## Watch 附属端
+## 工作区桥 `window.aicHost`（iOS 端实现）
 
-Watch 不是第二套独立账号客户端。iPhone 持有登录态、Agent 列表与 realtime sessionID；
-Watch 启动对话时通过 WatchConnectivity 请求当前 access token 和已准备好的会话，随后直连平台
-WebSocket，音频不经过 iPhone 中转。refresh token 永不下发，access token 只保存在 Watch 内存。
+协议以 [`docs/reference/client-bridge.md`](../../docs/reference/client-bridge.md) 为准。iOS `AicHostBridge.swift` 注入：
 
-首版使用 chat 驱动和显式「说话 / 结束 / 打断」，只承诺前台对话；退到表盘即停止采集并断开，
-下次由 iPhone 复用 `origin + uid + agentID` 对应的 sessionID。账号或服务器变化会立即终止
-Watch 对话并清理对应缓存。无 WatchKit Extension、无 App Groups、无独立登录/服务器设置。
+- `capabilities`：`auth: true`、`accountDelete: true`、`settings: true`、`screenshot: true`、`nearby: true`、`pageStorage: true`、`theme: true`、`locale: true`；`share/clipboard/files/notify/external/deeplink` 当前均为 `false`。
+- `aicHost.call` 已处理：`app_info`、`auth_state`、`auth_refresh`、`auth_sign_out`、`auth_open_login`、`account_delete`、`settings_open`、`screenshot`（`WKWebView.takeSnapshot` PNG data URL）、`theme_get/set`、`locale_get/set`、`page_error`、`tab_session_save`、`nearby_scan`、`nearby_configure`、`nearby_detach`。
+- 便捷子对象：
+  - `aicHost.nearby.scan(timeout)` / `configure(params)` / `detach(hostID)`（对应上述 `nearby_*` 调用）；
+  - `aicHost.fs.*`（对应原生 `fs_stat` / `fs_list` 等 10 个 PageFS 原语，落盘在 App 沙盒 `Library/Application Support/page_storage/`，不按账号/服务器分目录）。
+- 事件：`auth.changed`、`navigate` 以及偏好同步的 `theme.changed`/`locale.changed`；关键状态变化后前端仍会重读校准。
 
-实现要点：
+**不要混淆**：日历增删改查（`calendar_*`）与电池/设备信息等原生方法属于**隐藏 WebView 的 JS Host 原生桥**（`window.aicMobileHost` ↔ `invoke.method`，见 `mobile-host.md`），不是工作区 `window.aicHost.call` 的方法。
 
-- **令牌续期**：access token 约 15 分钟过期。音频分段是带 Bearer 的 HTTP GET，下载前若快过期，
-  Watch 用 `watch.realtime.token` 回 iPhone 换新（同样只走直接 reply，不进 applicationContext）。
-- **文字来源**：chat 驱动不发 `assistant.transcript.delta`（那是 native 驱动的事件），助手文本取自
-  同一条 WebSocket 上转发的会话事件 `MESSAGE_DELTA`（`kind=text`）。
-- **录音上限**：服务端 `audio.append` 缓冲上限 4MB（16kHz/16bit ≈ 131 秒），超限整段丢弃，
-  所以 Watch 录到 110 秒自动提交。
-- **打断**：记下被打断的 turn_id，迟到的 `assistant.audio` / `assistant.started` 一律丢弃
-  （服务端 TTS 是异步队列，打断后仍有分段在飞）；录音中不开始播报，避免音频会话被切到 `.playback`。
+隐藏 JS Host 的 `status` / `statusJSON()` 对象带有 `upgrade_required` 字段：当服务端最低协议版本（公开 `GET /api/nc/protocol` 返回的完整标签 `min_protocol_version`）高于本机 `CONNECT_PROTOCOL_VERSION`（如 min `"aic/1.1"` > 本机 `"aic/1"`）且确认过旧时，JS Host 发 `state:"error"`、`upgrade_required:true` 状态并停止自动重连（重新 `start()` 重置）。iOS 壳当前在 `MobileHostRuntime.swift` 中仅保存 `lastStatus` 与打日志，尚未弹专门的 `upgrade_required` 原生升级提示（待办见 `docs/development/todo.md`）。协议与常量唯一说明见 [`docs/reference/hosts-tools.md`](../../docs/reference/hosts-tools.md) 与 [`docs/reference/mobile-host.md`](../../docs/reference/mobile-host.md)。
 
-已知限制：服务端 realtime 传输是「后连接接管」，同一个 session 在网页端打开会把 Watch 踢掉，
-Watch 自动重连又会把网页端踢掉——两端不要同时开同一个实时会话。
+## Watch 附属端（`IvecWatch/`）
 
-## 宿主桥 `window.aicHost`
+Watch 不是独立账号客户端、也不是平台 Host：iPhone 持有登录态、Agent 列表与会话标识，Watch 经 WatchConnectivity 获取当前 access token 与已准备好的会话后直连平台 Realtime WebSocket（音频不经 iPhone 中转，refresh token 永不下发，access token 只在 Watch 内存，过期向 iPhone 续期）。Realtime 会话创建走当前平台 `/api/ai/realtime` 契约（只传当前模型等字段，不携带已退役旧字段）。
 
-网页与原生壳之间只认一个桥，协议见
-[`docs/development/client-bridge.md`](../../docs/development/client-bridge.md) §七
-（与 Desktop、Android 同一份契约）。壳注入 `window.aicHost`：`version` / `platform` /
-`preferences` / `capabilities` / `call(method, params)` / `fs` / `on(event, handler)` / `off(event, handler)`。主题与语言的当前设备快照在 documentStart 同步注入。
+约束：
 
-当前实现的方法：`app_info`、`auth_state`、`auth_refresh`、`auth_sign_out`、`auth_open_login`、
-`account_delete`、`settings_open`、`screenshot`、`theme_get`、`theme_set`、`locale_get`、`locale_set`、`page_error`；事件：`auth.changed`、`server.changed`、`theme.changed`、`locale.changed`、`navigate`。
-`screenshot` 用 `WKWebView.takeSnapshot` 返回 PNG data URL 与像素宽高，不走 `getDisplayMedia`。
-能力面当前 `auth`、`accountDelete`、`settings`、`screenshot`、`pageStorage`、`theme` 与 `locale` 为真（文件 / 分享 / 剪贴板 / 通知 / 外部链接 /
-深链属阶段 6）。原生设置、Web 设置和快捷入口读写同一份 PreferenceStore。平台用户菜单的「客户端设置」通过 `settings_open` 打开同一个原生设置弹层。
+- 切账号或切服务器立即终止 Watch 对话并清理缓存；退表盘停止采集并断开。
+- 注意平台实时会话单实例占用规则：网页端与 Watch 同时打开同一实时会话会互相抢占，避免并发测试同一 session。
+- 无 WatchKit Extension、无 App Groups、无独立登录/服务器设置。双端 DTO 契约测试用 `scripts/test-watch.sh`。
 
-`/fs/page` 直接映射到 App 沙盒 `Library/Application Support/page_storage/`，不按服务器或账号分目录。
-`PageStorage.swift` 提供与 Desktop 相同的 stat/list/分块读写/事务提交原语；App 更新保留数据，卸载删除。
+## 安全与回归测试脚本
 
-工作区只留平台完整 origin：站外链接交给系统浏览器。原生桥只接受受信任 origin 的主框架调用，
-不会注入到站外页面，iframe 也不能绕过页面脚本直接调用原生方法。
+`ServerOrigin` 统一约束档案键、站内导航与桥来源校验：桥只注入并响应受信任服务器 origin 的**主框架**消息（同时核验 `message.frameInfo.isMainFrame` 与 `securityOrigin`），iframe 与站外页面直接发消息会被拒。
 
-## 安全回归测试
-
-`ServerOrigin` 统一约束服务器档案键、站内导航与桥调用来源；同主机不同 scheme / 端口会隔离。
+在 `mobile/ios` 目录运行（脚本内含纯逻辑测试；需要 Xcode 工具的用例在非沙箱终端跑）：
 
 ```bash
-bash scripts/test-security.sh
-bash scripts/test-watch.sh       # 通信契约不含凭据、会话按账号/origin/agent 隔离
-bash scripts/test-preferences.sh  # 75 项偏好 / 桥快照 / 双向事件断言
+bash scripts/test-security.sh             # origin、档案隔离、Keychain/偏好相关回归
+bash scripts/test-preferences.sh          # 偏好快照与双向同步
+bash scripts/test-tab-session.sh          # 标签会话存档/恢复校验
+bash scripts/test-watch.sh                # Watch 通信契约与隔离
+bash scripts/test-nearby.sh               # BLE 分片与 Nearby 配置逻辑
+bash scripts/test-mobile-host.sh          # 内嵌 JS Host 运行时/原生桥脚本契约
+bash scripts/test-mobile-host-ensure.sh   # 移动端 Ensure/Issue 凭证与归属契约
+bash scripts/test-apple-signin.sh         # Apple 登录控制器生命周期与取消错误分类
 ```
 
-2026-12-05：17 项 origin 与档案隔离回归、8 项 PageStorage 真实目录测试通过；全量 Swift 类型检查、完整 Debug 模拟器构建通过。
-受沙箱限制的 exec 环境会让 Xcode Build Service 在编译前崩溃，这不是源码构建失败；需在非沙箱终端运行完整构建。
+## 隐私与权限声明（`Info.plist` 实际值）
 
-## 隐私与权限
-
-- 权限最小化：只申请麦克风（且仅在你使用语音输入 / 朗读时）。
-- 壳不采集设备标识符（IDFA/OAID/IMEI）、不读通讯录与位置。
-- 凭据存 Keychain；本地偏好（服务地址、主题、语言、同意记录）存 UserDefaults，
-  已在 `PrivacyInfo.xcprivacy` 里声明 required reason（`CA92.1`）。
-- 文案单一真源是 `client-bridge/l10n.json`（构建时打进 App 包），壳内不再维护第二份文案表。
-- 只用 HTTPS 标准加密：`ITSAppUsesNonExemptEncryption = false`，出口合规走豁免问卷。
-
-## 开源约定
-
-- 私钥、证书、Provisioning Profile 一律不入库（放在仓库根 `signing/`，已 gitignore）。
-- 工程文件由脚本生成，**不建议手工编辑** `project.pbxproj`；改完源码重跑生成器。
+- `NSMicrophoneUsageDescription`：语音输入 / 朗读时使用麦克风。
+- `NSBluetoothAlwaysUsageDescription`：发现附近设备并通过同一 BLE 通道完成网络配置与设备密钥写入（`Features/Nearby`）。
+- `NSCalendarsUsageDescription` 与 `NSCalendarsFullAccessUsageDescription`：内嵌 JS Host 的 `phone.calendars` / 日程查询与增删改查能力在用户授权后使用日历。
+- `PrivacyInfo.xcprivacy`：声明 required reason API（`CA92.1`）；不采集 IDFA，未声明通讯录或定位权限（如后续新增功能需同步更新 plist、`PrivacyInfo` 与 App Store 隐私问卷）。
+- 文案单一源 `client-bridge/l10n.json`（构建打进 App 资源）；只用标准 HTTPS 加密，`ITSAppUsesNonExemptEncryption = false`。
+- 工程文件由脚本生成，不手工改 `project.pbxproj`；私钥/证书/Profile 一律放 gitignore 的 `signing/`，不入库。

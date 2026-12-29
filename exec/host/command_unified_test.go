@@ -537,7 +537,7 @@ func TestUnifiedUninstallReloadsAfterConfigCleanupFailure(t *testing.T) {
 	if _, ok := c.cmds.definition("hello"); !ok {
 		t.Fatal("test package was not registered")
 	}
-	// 让 ~/.aic/config.yaml 的父路径成为普通文件，强制配置清理失败。
+	// 让配置文件的父路径成为普通文件，强制配置写入/清理失败。
 	homeFile := filepath.Join(t.TempDir(), "home-file")
 	if err := os.WriteFile(homeFile, []byte("not-a-directory"), 0o600); err != nil {
 		t.Fatal(err)

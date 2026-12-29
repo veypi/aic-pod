@@ -1,13 +1,54 @@
-// hosts_nats/3 线上契约的 JS 实现：canonical JSON 字段顺序与 omitempty 严格对齐 Go struct。
+// AIC 工具信封线上契约的 JS 实现：protocol 与版本同源于 CONNECT_PROTOCOL_VERSION。
 import { FaultError } from "./errors.js";
 import { fromBase64Url, hmacSign, hmacVerify } from "./crypto.js";
 
-export const NATS_PROTOCOL = "hosts_nats/3";
-// 接入协议版本（与 tool_protocols、client_version 无关）：在 CONNECT name 中声明，鉴权阶段校验。
-export const CONNECT_PROTOCOL_VERSION = "1";
+// 平台要求的最低协议版本完整标签（唯一协议版本常量，形如 "aic/1" / "aic/1.1"）：
+// CONNECT name = "<CONNECT_PROTOCOL_VERSION>/<instance>"，数值门禁 client >= server.min。
+export const CONNECT_PROTOCOL_VERSION = "aic/1";
+// 工具信封 protocol 标识与 HMAC 域分隔前缀（主版本族标签：取完整版本标签剥 aic/ 后的首段）。
+export const TOOL_PROTOCOL = `aic/${CONNECT_PROTOCOL_VERSION.slice("aic/".length).split(".")[0]}`;
+export const CONNECT_PROTOCOL_UPGRADE_CODE = "protocol_upgrade_required";
+
+const VERSION_SEG_RE = /^\d+(\.\d+)*$/;
+const VERSION_LABEL_RE = /^aic\/\d+(\.\d+)*$/;
+
+export function isProtocolVersionLabel(value) {
+  if (typeof value !== "string" || !VERSION_LABEL_RE.test(value)) return false;
+  const segs = value.slice("aic/".length).split(".");
+  return segs.every((s) => Number.isSafeInteger(Number(s)) && Number(s) <= Number.MAX_SAFE_INTEGER);
+}
+
+function labelSegments(label) {
+  if (!isProtocolVersionLabel(label)) return null;
+  return label.slice("aic/".length).split(".").map(Number);
+}
+
+// compareProtocolVersion：两个完整版本标签（如 "aic/1.10" > "aic/1.2"、"aic/1" == "aic/1.0"）
+// 按数字段数值比较；缺少 aic/ 前缀或格式非法返回 NaN。
+export function compareProtocolVersion(a, b) {
+  const va = labelSegments(a);
+  const vb = labelSegments(b);
+  if (!va || !vb) return NaN;
+  const n = Math.max(va.length, vb.length);
+  for (let i = 0; i < n; i++) {
+    const x = i < va.length ? va[i] : 0;
+    const y = i < vb.length ? vb[i] : 0;
+    if (x < y) return -1;
+    if (x > y) return 1;
+  }
+  return 0;
+}
+
+export function protocolVersionAtLeast(clientVer, minVer) {
+  return compareProtocolVersion(clientVer, minVer) >= 0;
+}
+
+export function isProtocolUpgradeRequired(message) {
+  return String(message || "").includes(CONNECT_PROTOCOL_UPGRADE_CODE);
+}
 
 export function connectClientName(instance) {
-  return `aic/${CONNECT_PROTOCOL_VERSION}/${String(instance)}`;
+  return `${CONNECT_PROTOCOL_VERSION}/${String(instance)}`;
 }
 
 export function parseConnectProtocolVersion(clientName) {
@@ -15,10 +56,10 @@ export function parseConnectProtocolVersion(clientName) {
     throw new FaultError("invalid_argument", "invalid client protocol declaration");
   }
   const parts = clientName.split("/");
-  if (parts.length < 3 || parts[0] !== "aic" || !parts[1] || !parts[2] || parts.slice(1).some((s) => /\s/.test(s))) {
+  if (parts.length < 3 || parts[0] !== "aic" || !VERSION_SEG_RE.test(parts[1]) || !parts[2] || parts.slice(2).some((s) => !s || /\s/.test(s))) {
     throw new FaultError("invalid_argument", `invalid client protocol name ${clientName}`);
   }
-  return parts[1];
+  return `aic/${parts[1]}`;
 }
 export const MAX_MESSAGE_BYTES = 1 << 20;
 
@@ -270,7 +311,7 @@ export function goJSONMarshal(value) {
 
 // NatsSign：先清 Signature 再对 canonical JSON 做 HMAC-SHA256。
 export async function natsSign(kTool, env) {
-  const payload = NATS_PROTOCOL + "\n" + goJSONMarshal(canonicalEnvelope(env, ""));
+  const payload = TOOL_PROTOCOL + "\n" + goJSONMarshal(canonicalEnvelope(env, ""));
   const signatureText = await hmacSign(kTool, payload);
   const signed = canonicalEnvelope(env, signatureText);
   return signed;
@@ -305,10 +346,10 @@ async function verifyNatsEnvelope(kTool, hostID, subject, env, nowMs, relay) {
   if (env.subject !== natsSubject(env.caller, hostID)) {
     throw new FaultError("unauthorized", "Caller does not match request destination");
   }
-  const payload = NATS_PROTOCOL + "\n" + goJSONMarshal(canonicalEnvelope(env, ""));
+  const payload = TOOL_PROTOCOL + "\n" + goJSONMarshal(canonicalEnvelope(env, ""));
   const ok = await hmacVerify(kTool, env.signature, payload);
   if (!ok) throw new FaultError("unauthorized", "Invalid request signature");
-  if (!env.request || env.request.protocol !== NATS_PROTOCOL) {
+  if (!env.request || env.request.protocol !== TOOL_PROTOCOL) {
     throw new FaultError("unsupported", "Invalid request protocol");
   }
   validateToolRequest(env.request);
@@ -324,13 +365,13 @@ function canonicalFault(fault) {
 }
 
 export function replyOK(id, result) {
-  const out = { protocol: NATS_PROTOCOL, request_id: String(id || "") };
+  const out = { protocol: TOOL_PROTOCOL, request_id: String(id || "") };
   if (result !== undefined) out.result = result;
   return out;
 }
 
 export function replyError(id, fault, partialResult) {
-  const out = { protocol: NATS_PROTOCOL, request_id: String(id || "") };
+  const out = { protocol: TOOL_PROTOCOL, request_id: String(id || "") };
   if (partialResult !== undefined) out.result = partialResult;
   out.error = canonicalFault(fault);
   return out;

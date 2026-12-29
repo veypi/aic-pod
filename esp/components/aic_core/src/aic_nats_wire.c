@@ -178,7 +178,7 @@ int aic_nats_format_connect_name(char *out, size_t cap, const char *instance) {
     for (const char *p = instance; *p; p++) {
         if (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') return 0;
     }
-    int n = snprintf(out, cap, "aic/%s/%s", AIC_CONNECT_PROTOCOL_VERSION, instance);
+    int n = snprintf(out, cap, "%s/%s", AIC_CONNECT_PROTOCOL_VERSION, instance);
     if (n < 0 || (size_t)n >= cap) {
         out[0] = '\0';
         return 0;

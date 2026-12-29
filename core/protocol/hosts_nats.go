@@ -1,4 +1,4 @@
-// hosts_nats/3 签名信封：工具请求绑定已认证目的地与调用方。
+// NATS 签名信封：工具请求绑定已认证目的地与调用方，protocol 与版本统一为 ToolProtocol。
 package protocol
 
 import (
@@ -10,8 +10,6 @@ import (
 	"strings"
 	"time"
 )
-
-const NatsProtocol = "hosts_nats/3"
 
 type NatsRequest struct {
 	// HostID 永远是实际执行目标。RelayHostID 非空时，NATS subject 与签名根属于
@@ -42,7 +40,7 @@ func signature(key string, r NatsRequest) string {
 	r.Signature = ""
 	b, _ := json.Marshal(r)
 	m := hmac.New(sha256.New, []byte(key))
-	m.Write([]byte(NatsProtocol + "\n"))
+	m.Write([]byte(ToolProtocol + "\n"))
 	m.Write(b)
 	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
@@ -89,7 +87,7 @@ func natsVerify(key, host, subject string, r NatsRequest, now time.Time, relay b
 	if !hmac.Equal([]byte(signature(key, r)), []byte(r.Signature)) {
 		return Fail("unauthorized", "Invalid request signature")
 	}
-	if r.Request.Protocol != NatsProtocol {
+	if r.Request.Protocol != ToolProtocol {
 		return Fail("unsupported", "Invalid request protocol")
 	}
 	return r.Request.Validate()

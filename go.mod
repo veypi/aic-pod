@@ -9,17 +9,19 @@ require (
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/egoist/mygo v1.0.0-beta.13
+	github.com/go-ole/go-ole v1.2.6
 	github.com/modelcontextprotocol/go-sdk v1.7.0
 	github.com/nats-io/nats.go v1.52.0
 	github.com/pion/ice/v4 v4.4.2
 	github.com/pion/webrtc/v4 v4.2.20
 	github.com/pkg/sftp v1.13.11
 	github.com/rs/zerolog v1.34.0
-	github.com/veypi/aic-skills v0.4.16
+	github.com/saltosystems/winrt-go v0.0.0-20261015065339-8ef619c103a3
+	github.com/veypi/aic-skills v0.4.17
 	github.com/veypi/vbox v0.5.0
 	github.com/veypi/vfs v0.1.0
-	github.com/veypi/vigo v0.9.0
-	github.com/veypi/vhtml v0.14.1
+	github.com/veypi/vhtml v0.14.2
+	github.com/veypi/vigo v0.9.2
 	github.com/veypi/vsh v0.4.0
 	github.com/veypi/vsh/contrib/awk v0.1.1
 	github.com/veypi/vsh/contrib/htmltomarkdown v0.1.0
@@ -52,13 +54,16 @@ require (
 	github.com/clipperhouse/displaywidth v0.11.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/cloudflare/circl v1.6.2 // indirect
+	github.com/dlclark/regexp2 v1.11.4 // indirect
 	github.com/dlclark/regexp2/v2 v2.2.1 // indirect
+	github.com/dop251/goja v0.0.0-20260311135729-065cd970411c // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/ebitengine/purego v0.11.1 // indirect
-	github.com/go-ole/go-ole v1.2.6
+	github.com/go-sourcemap/sourcemap v2.1.3+incompatible // indirect
 	github.com/go-text/typesetting v0.3.5 // indirect
 	github.com/godbus/dbus/v5 v5.1.0 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
+	github.com/google/pprof v0.0.0-20230207041349-798e818bf904 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/gorilla/css v1.0.1 // indirect
 	github.com/itchyny/gojq v0.12.18 // indirect
@@ -100,7 +105,6 @@ require (
 	github.com/pion/turn/v5 v5.1.0 // indirect
 	github.com/rivo/uniseg v0.4.8-0.20261110175422-3a370411ca06 // indirect
 	github.com/rs/xid v1.6.0 // indirect
-	github.com/saltosystems/winrt-go v0.0.0-20261015065339-8ef619c103a3
 	github.com/segmentio/asm v1.1.3 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
 	github.com/sirupsen/logrus v1.10.2 // indirect

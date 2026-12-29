@@ -18,6 +18,7 @@ typedef enum {
     AIC_CLIENT_ONLINE,
     AIC_CLIENT_RECONNECTING,
     AIC_CLIENT_CREDENTIAL_INVALID,
+    AIC_CLIENT_UPGRADE_REQUIRED,
 } aic_client_state_t;
 
 typedef struct aic_client *aic_client_handle_t;

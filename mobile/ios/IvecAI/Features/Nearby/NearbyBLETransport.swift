@@ -2,7 +2,7 @@
 //  NearbyBLETransport.swift
 //  aic-pod · mobile/ios
 //
-//  CoreBluetooth 实现 hosts_nearby/1：一个 service、command 写入与 response 通知。
+//  CoreBluetooth 实现近场外层配置协议 aic_nearby/1：一个 service、command 写入与 response 通知。
 //  每个 BLEChannel 独立持有自己的 GATT、写入与分片状态，通道之间互不取消。
 //
 

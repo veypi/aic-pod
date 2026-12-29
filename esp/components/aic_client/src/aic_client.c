@@ -62,6 +62,7 @@ struct aic_client {
     char *http_base;
     char *wss_url;
     char *time_url;
+    char *protocol_url;
     char *credential;
     char cred_buf[4096];
     aic_creds_t cred;
@@ -223,7 +224,7 @@ static int build_caps(aic_client_handle_t h, char *buf, size_t cap) {
     aic_jw_ch(&w, '{');
     int f = 1;
     aic_jw_field_prefix(&w, &f, "tool_protocols");
-    JW_LIT(&w, "[\"hosts_nats/3\"]");
+    JW_LIT(&w, "[\"" AIC_PROTOCOL_NAME "\"]");
     aic_jw_kv_str(&w, &f, "host_id", h->cred.host_id, 36);
     aic_jw_field_prefix(&w, &f, "credential_ver");
     aic_jw_int64(&w, (int64_t)h->cred.ver);
@@ -338,6 +339,64 @@ static void clock_sync_once(aic_client_handle_t h) {
         ESP_LOGI(TAG, "clock synced offset=%lld ms", (long long)off);
     }
     free(ar_buf);
+}
+
+/* ---- protocol min version query via GET /api/nc/protocol ---- */
+
+static int check_protocol_upgrade_required(aic_client_handle_t h) {
+    if (!h->protocol_url) return 0;
+    esp_http_client_config_t cfg = {
+        .url = h->protocol_url,
+        .method = HTTP_METHOD_GET,
+        .timeout_ms = 4000,
+        .buffer_size = 2048,
+        .buffer_size_tx = 1024,
+    };
+    if (h->cert_pem) cfg.cert_pem = h->cert_pem;
+    else cfg.crt_bundle_attach = esp_crt_bundle_attach;
+
+    esp_http_client_handle_t client = esp_http_client_init(&cfg);
+    if (!client) return 0;
+    char body[512];
+    int total = 0, status = 0;
+    if (esp_http_client_open(client, 0) == ESP_OK) {
+        esp_http_client_fetch_headers(client);
+        status = esp_http_client_get_status_code(client);
+        if (status == 200) {
+            for (;;) {
+                int r = esp_http_client_read(client, body + total, (int)sizeof(body) - 1 - total);
+                if (r <= 0) break;
+                total += r;
+                if (total >= (int)sizeof(body) - 1) break;
+            }
+            body[total] = '\0';
+        }
+    }
+    esp_http_client_cleanup(client);
+    if (status != 200 || total <= 0) return 0;
+
+    uint8_t *ar_buf = malloc(4096);
+    if (!ar_buf) return 0;
+    aic_arena_t ar;
+    aic_arena_init(&ar, ar_buf, 4096);
+    aic_json_node_t *root = NULL;
+    char err[64];
+    int too_old = 0;
+    if (aic_json_parse(body, (size_t)total, &ar, &root, err, sizeof(err))) {
+        const char *ms = NULL;
+        size_t mlen = 0;
+        if (aic_json_get_str(aic_json_obj_get(root, "min_protocol_version"), &ms, &mlen) && mlen > 0 && mlen < 32) {
+            char min_ver[32];
+            memcpy(min_ver, ms, mlen);
+            min_ver[mlen] = '\0';
+            if (aic_protocol_version_label_valid(min_ver) && !aic_protocol_version_at_least(AIC_CONNECT_PROTOCOL_VERSION, min_ver)) {
+                ESP_LOGE(TAG, "protocol too old: server requires %s, client is %s — upgrade client firmware", min_ver, AIC_CONNECT_PROTOCOL_VERSION);
+                too_old = 1;
+            }
+        }
+    }
+    free(ar_buf);
+    return too_old;
 }
 
 /* ---- Active run table ---- */
@@ -719,6 +778,11 @@ static void sup_task(void *arg) {
         }
         if (!(bits & EV_NATS_PONG) || (bits & EV_NATS_ERR)) {
             close_ws(h);
+            if ((bits & EV_NATS_ERR) && (strstr(h->last_err, AIC_PROTOCOL_UPGRADE_MARKER) != NULL || check_protocol_upgrade_required(h))) {
+                set_state(h, AIC_CLIENT_UPGRADE_REQUIRED, "protocol too old; please upgrade client firmware");
+                reconnect_sleep(h, 60000);
+                continue;
+            }
             if (bits & EV_NATS_ERR) consecutive_auth_fails++;
             bool cred_bad = consecutive_auth_fails >= 3;
             if (cred_bad) set_state(h, AIC_CLIENT_CREDENTIAL_INVALID, h->last_err);
@@ -817,7 +881,8 @@ esp_err_t aic_client_init(const aic_client_config_t *cfg, aic_client_handle_t *o
     }
     h->wss_url = strdup(wss);
     h->time_url = derive_http_url(h->server_url, "/api/time");
-    if (!h->wss_url || !h->time_url) { aic_client_destroy(h); return ESP_ERR_NO_MEM; }
+    h->protocol_url = derive_http_url(h->server_url, "/api/nc/protocol");
+    if (!h->wss_url || !h->time_url || !h->protocol_url) { aic_client_destroy(h); return ESP_ERR_NO_MEM; }
 
     if (cfg->device_name) snprintf(h->device_name, sizeof(h->device_name), "%s", cfg->device_name);
     else snprintf(h->device_name, sizeof(h->device_name), "esp32-%s", h->cred.host_id + 30);
@@ -919,6 +984,7 @@ esp_err_t aic_client_destroy(aic_client_handle_t h) {
     free(h->credential);
     free(h->wss_url);
     free(h->time_url);
+    free(h->protocol_url);
     free(h->rx_stream_buf);
     free(h->tx_buf);
     if (h->job_q) {

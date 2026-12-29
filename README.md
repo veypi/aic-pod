@@ -2,251 +2,170 @@
 
 **把一台真实的机器接到模型后面。**
 
+**中文** | [English](README.en.md)
+
 [![Release](https://img.shields.io/github/v/release/veypi/aic-pod?color=blue)](https://github.com/veypi/aic-pod/releases)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Go](https://img.shields.io/badge/go-1.27-00ADD8)](go.mod)
-[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](#)
 
-<!-- 演示位：录好的 30 秒 GIF 替换这一行 -->
+aic-pod 是 AIC 平台的设备端客户端仓：通过 NATS WebSocket（以及可选 WebRTC 直连）主动连出，把本机能力（命令执行、文件操作、浏览器自动化、原生 GUI 自动化、SSH/SCP）以及设备内置服务暴露给模型。**本机不监听任何管理端口。**
 
-aic-pod 是 AIC 平台的设备端客户端：它通过 NATS WebSocket 主动连出去，把本机能力
-（命令执行 / 文件操作 / 浏览器自动化 / 原生 GUI 自动化 / ssh·scp 转发）注册为 LLM
-可调用的工具。**本机不监听任何端口。**
+让模型在真实设备上动手意味着必须守住边界，这个仓库的核心设计围绕三条原则：
 
-它让模型在你自己的机器上**动手**——真的执行命令、真的读写文件、真的操作浏览器和原生界面。
-所以这个项目相当一部分代码，花在「怎么保证它不乱来」上：
+- **只做出站连接**：不接受入站管理连接，不需要公网 IP，不用改防火墙规则。
+- **沙箱 fail-closed**：macOS Seatbelt / Linux bubblewrap / Windows 受限令牌与 ACL；无可用后端或策略无法完整落实时**拒绝启动进程，绝不裸跑**（仅 owner 级更高 level 规则可显式覆盖）。
+- **统一 exec 准入 + 命令自身策略 + 人工审批**：所有注册命令先过 Pod 的 `exec_policy`，物理命令在执行时过同一规则；`fs` / `net` / `ssh` 策略由对应命令实现消费；脚本修改授权或请求 `nosandbox` 需可信审批事实。
 
-- **只有出站连接**：不接受入站连接，不需要公网 IP，不用开防火墙。
-- **沙箱 fail-closed**：macOS Seatbelt / Linux bubblewrap / Windows 受限令牌；没有可用后端时**拒绝执行，绝不裸跑**。
-- **统一 exec 准入 + 命令策略 + 人工审批**：所有注册命令先过 `exec_policy`，随后由命令实现落实 FS/NET/SSH 等自身策略；免沙箱请求单独提级人工审批。
+## 客户端形态
 
-**中文** | [English](README.en.md)
-
-| 客户端 | 形态 | 核心能力 |
+| 客户端 / 形态 | 形态与构建来源 | 执行端模型与能力 |
 | --- | --- | --- |
-| **desktop**（主产品） | MyGo 单进程原生界面 + 平台 WebView + 执行层 | exec（统一准入 + 命令策略 + 原生沙箱）、fs、browser、cua（原生 GUI 自动化） |
-| **cli** | 单二进制 `aic` | exec（统一准入 + 命令策略 + 原生沙箱，含 browser/cua/ssh/scp）、fs |
+| **Desktop**（桌面主产品，macOS arm64 / Windows amd64 / Linux amd64） | MyGo 单进程原生登录/设置/托盘 + 平台 WebView + 同进程执行层 | `vsh` 完整脚本执行、`fs`、预装 `browser` / `cua`（Desktop 内嵌预编译程序与固定版本 cua-driver）、原生蓝牙 Nearby 发现配置 |
+| **CLI / Docker / 后台服务** | 单二进制 `aic`（`cmd/aic`）或容器镜像 | `vsh` 执行、`fs`、MCP/设备包命令、SSH/curl 策略；纯 CLI 只内嵌预装包内容，**不带**预编译设备二进制 |
+| **iOS / HarmonyOS App** | 原生壳（`mobile/`）+ 隐藏 WebView 共享 JS Host（`mobile/host-runtime`） | 独立顶级 Host（`exec_lang: "js"`）：QuickJS WASM 沙箱运行 async JS 脚本、原生日程能力、受管沙盒 `fs`（`Method="text"` 五动作）。与 App 同生命周期，不承诺后台常驻在线 |
+| **ESP32-S3 固件** | `esp/`（纯 C11 协议核心 + ESP-IDF 组件，独立固件工程） | NimBLE BLE 配网（外层协议 `aic_nearby/1`）+ NATS 单命令执行（`sysinfo`、`board`、`voice` 等内置命令）+ Realtime 原生语音；不支持 shell 管道，声明 `fs.actions:[]` |
 
-设备 fs/exec 直接调用执行器和文件服务；独立服务使用 [MCP 连接](docs/reference/hosts-tools.md)。
-技能是云端静态内容；设备侧的 browser/cua/blender 与第三方包同形态——browser/cua 随 pod 启动预装（Desktop 发行包内嵌预编译设备程序，纯 CLI 只预装包内容、不带设备程序），其余包 `commands install <id>` 装好后按需启动。
+补充：
 
-本文描述 2026-10-26 的现行统一命令与策略模型，核心迁移已完成；缓存、darwin 代理和
-实机收尾见 [docs/development/todo.md](docs/development/todo.md)。
+- 设备 `fs` / `exec` 直接走线协议请求执行器与文件服务；MCP 服务经统一 `commands` 适配成 vsh 根命令调用，没有独立的 `mcp` 根命令。
+- 核心 vsh 命令面 = vsh 默认内建命令 + 四个纯 Go 扩展命令（`jq`、`awk`、`html-to-markdown`、`vhtml` 模板检查——后者内嵌 goja 编译核，无需 Node）。平台自定义命令如 `commands`、`ssh`/`scp`/`sftp`、`grant`、`bg`、`pull`、`push`、`open` 按端注册。
 
-Browser 由技能包内的服务驱动真实 Chrome，统一实际版本的 UA、Client Hints、自动化标记和窗口尺寸，
-并持续复用独立 profile；具体行为见 [Browser 运行环境](docs/guides/browser.md)。
+## 升级与协议兼容性（重要）
 
-## 快速开始
+当前版本线（`v0.14.0`）**统一了协议标签命名且不含兼容层**，升级前务必理解三组互不混淆的标识（详细字段定义见 [docs/reference/hosts-tools.md](docs/reference/hosts-tools.md)）：
+
+1. **工具信封协议标签统一为 `ToolProtocol`（当前 `"aic/1"`）**：NATS 内层 `Request.protocol` 与 `Response.protocol`、RTC 工具帧、HTTP proxy 与 Web 前端全部共用这个值，NATS HMAC 签名前缀同步变为 `"aic/1\n"`。旧的 `"hosts_nats/3"` / `"hosts_rtc/3"` 标签与常量已删除。RTC DataChannel 通道名仍叫 `aic-tools`（通道名不等于信封 `protocol` 字段值）。
+2. **接入协议版本门禁（CONNECT `name` + 完整版本标签）**：版本常量 `ConnectProtocolVersion` 直接存完整标签（当前 `"aic/1"`），客户端 CONNECT `name` 为 `"aic/<数字版本>/<instance>"`（当前 `aic/1/<host_id>`）。服务端在鉴权阶段按点分数字段数值比较要求 `client >= min`——未来服务端最低要求改为 `"aic/1.1"` 时，旧 `aic/1` 客户端会被拒连，而 `aic/1.1` / `aic/1.2` 等 `>=` 客户端可接入并继续使用同族信封 `ToolProtocol = "aic/1"` 互签。`client_version` 软件版本只展示，`MinPodVersion` 已删除。
+3. **近场 BLE 外层配置协议改名 `aic_nearby/1`**：本地蓝牙配网/中继外层帧的 `protocol` 用 `NearbyProtocol = "aic_nearby/1"`（原 `hosts_nearby/1`）；内层被转发的工具请求/响应仍用 `ToolProtocol`（`"aic/1"`）。
+
+**升级提示与上线顺序要求**：
+
+- **为什么升级客户端要放在切后端之前**：官方 `v0.13.4` 及更早 Pod 发的是旧 CONNECT `name` 和旧信封协议值，连上新后端会被拒或验签失败。**NATS broker 会把拒因抹成 `Authorization Violation`**，所以平台提供公开免登录 `GET /api/nc/protocol` 返回 `{"min_protocol_version":"aic/1"}` 完整标签供客户端回查本地比对：确认过旧后，Go Pod 写入 `last_error` 并停止自动重连（重启进程解除），手机 JS Host 置 `upgrade_required` 停连（重新 `start()` 解除），ESP 固件进入升级状态做 60s 低频重探。
+- **网页缓存也必须刷新**：Web 前端 `ui/hosts` 与 browser 技能包 UI 的工具协议检查已切到 `"aic/1"`。若浏览器或 ESA/CDN 节点缓存了旧前端 JS，会继续按旧协议调用而失败——发版部署后必须做缓存刷新测试并抽样验证边缘节点，同时提醒旧页面强刷。
+- **各端升级载体不同**：Desktop / CLI 从 GitHub Releases 或源码升级；iOS / 鸿蒙必须重装 App 且内置 `mobile-host.html` 已同步；ESP32 必须重新编译并刷入固件。没有“旧设备自动过渡”兼容层。
+
+## 技能包与预装模型
+
+技能包的内容与手册在 [`aic-skills`](https://github.com/veypi/aic-skills) 仓维护；设备侧包根 `manifest.json` 通过 `host` 段声明命令与 RTC 字节流：
+
+- `browser` 与 `cua` 随 Pod 启动**定版预装**：Desktop 发行包内嵌预编译 `bin/browser`、`bin/cua`、`bin/cua_cast`、macOS 原生采集 `bin/cua_sck` 以及固定版本 cua-driver（版本与 SHA-256 锁在 `build/cua.json`）；纯 CLI 只铺包内容，运行程序需按包手册自备或源码构建。
+- `blender` 及第三方设备包用 `commands install <id>` 安装，服务懒启动、按 `idle_timeout` 回收。
+- RTC 画面/控制字节流标签来自 manifest `<alias>:<stream>`：如 `browser:view`、`cua_cast:view`（H.264/HEVC 画面）和 `cua_cast:control`（画质/多屏/输入控制）。Pod 只做不透明字节传输，不解析包业务协议。
+
+运行细节见 [Browser / CUA / Blender 设备包指南](docs/guides/browser.md)。
+
+## 快速开始（CLI / Docker）
+
+### 本机 CLI
 
 ```bash
-# 1) 在 https://ivec.ai 的设备页获取绑定凭证（KEY，仅展示一次）
-# 2) 从 Releases 下载对应平台的客户端（desktop 安装包，或 CLI 单二进制）
-echo "<你的 KEY>" | aic bind   # 绑定凭证（写入 ~/.aic/config.yaml）
-aic start -foreground         # 前台启动执行层：连接平台并开始接受任务
-# 另开一个终端：交互式 TTY 下 bare `aic` 进入内联 Agent 终端界面（TUI）
+# 1) 在平台设备页获取设备凭证 KEY（形如 <host_id>.<四段 credential>）
+# 2) 从 Releases 下载 aic 二进制放入 PATH，或在仓内构建：go build -o aic ./cmd/aic
+echo "<你的 KEY>" | ./aic bind      # 写入当前服务器层配置
+./aic start -foreground            # 前台启动执行层并连接平台
 ```
 
-```bash
-# 或者用 Docker 把一台服务器变成执行节点
-docker run -d --name aic-pod -e KEY="<你的 KEY>" veypi/aic-pod:latest
-```
+另开一个终端运行 `./aic`（交互式 TTY 下 bare `aic` 进入内联 Agent TUI）或 `./aic agent` 使用终端对话；无 GUI 后台托管时按平台用 systemd/launchd 运行显式 `aic start -foreground`。
 
-## 延伸阅读
-
-- 文档地图：[docs/index.md](docs/index.md)
-- 安全模型：[docs/reference/host-sandbox.md](docs/reference/host-sandbox.md)
-- 架构：[docs/architecture/overview.md](docs/architecture/overview.md)（2026-10-26 现行统一命令模型；剩余工作见 [docs/development/todo.md](docs/development/todo.md)）
-- 工具与 MCP：[docs/reference/hosts-tools.md](docs/reference/hosts-tools.md)
-- Browser/CUA 接入：[docs/guides/browser.md](docs/guides/browser.md)
-- 托管 SSH / git：[docs/guides/managed-ssh.md](docs/guides/managed-ssh.md)、[docs/guides/managed-git.md](docs/guides/managed-git.md)
-- 构建与发行：[docs/guides/release.md](docs/guides/release.md)
-- 版本变更：[CHANGELOG.md](CHANGELOG.md)
-
-## 配置
-
-CLI 与 Desktop 共享状态根 `~/.aic`。配置分为 `global_config.yaml`（本机项与当前服务器）
-和 `servers/<key>/config.yaml`（该平台地址的 host、设备凭证与授权）；切换服务器不会串用
-另一台平台的凭证或权限。旧单文件 `config.yaml` 启动时自动迁移。
-
-解析由 vigo/flags 承担：`LoadCfg` 读全局层，`ApplyCfg` 叠加服务器层，`Parse` 再合并环境与
-命令行，优先级：**显式 flag > 环境变量 > 服务器配置 > 全局配置 > 结构体默认**。
-
-配置读取允许容错：未知字段忽略，错误字段使用默认值并保留其他有效字段；文件无法读取或
-YAML 整体损坏时使用默认配置启动，仍可用 `aic config get|set` 修复。读取时不覆盖原文件，
-只有保存配置时才写回。设置面（`aic config`）与启动读取共用 `flags` 的解析/原子写，
-只负责设备参数的业务校验。
-
-| 环境变量 | CLI flag | 配置键 | 默认值 | 说明 |
-|---|---|---|---|---|
-| `KEY` | `-key` | `key` | | 绑定凭证（必填），从 AIC 平台获取 |
-| `HOST` | `-host` | `host` | `https://ivec-ai.com` | 平台地址（可带路径前缀，如 `http://127.0.0.1:4000/rses/aiv`；NATS 端点由此推断） |
-| `WORK_DIR` | `-work_dir` | `work_dir` | 系统临时目录 | 命令执行工作目录 |
-| `EXEC_TIMEOUT` | `-exec_timeout` | `exec_timeout` | `30m` | 后台执行超时 |
-| `HOME_PATH` | `-home_path` | `home_path` | `/` | 桌面端默认打开地址（host 后的路径，如 `/`、`/a`） |
-| `EXEC_POLICY` | `-exec_policy` | `exec_policy` | `open` | 所有注册命令的统一准入立场；拒绝时命令实现不调用 |
-| `FS_POLICY` | `-fs_policy` | `fs_policy` | `deny` | vbox 支撑命令的文件写默认立场：`deny`（仅内置根 + `fs_allow`）\| `open`（除 `fs_deny` 全放） |
-| `FS_DENY` / `FS_ALLOW` | `-fs_deny` / `-fs_allow` | `fs_deny` / `fs_allow` | — | 路径 glob 拒绝 / 显式允许（允许可覆盖拒绝；裸路径覆盖子树，glob 精确匹配） |
-| `NET_POLICY` | `-net_policy` | `net_policy` | `open` | vbox 支撑命令与 Pod `curl` 的网络立场：`open` \| `deny`；两个执行路径分别落实，不使用 `tool:` |
-| `NET_DENY` / `NET_ALLOW` | `-net_deny` / `-net_allow` | `net_deny` / `net_allow` | — | 出站目标 `host:port` 拒绝 / 允许（目标按 level + 原表序匹配；内建 localhost:*） |
-| `NET_UPSTREAM_PROXY` | `-net_upstream_proxy` | `net_upstream_proxy` | — | darwin deny 出站代理的显式 `http://` / `socks5://` / `socks5h://` 上游；进入 netKey，不继承宿主代理环境 |
-| `SSH_POLICY` | `-ssh_policy` | `ssh_policy` | `deny` | Pod `ssh/scp/sftp` 命令的目标立场：`deny` \| `open`；不约束 `/bin/ssh` |
-| `SSH_DENY` / `SSH_ALLOW` | `-ssh_deny` / `-ssh_allow` | `ssh_deny` / `ssh_allow` | — | Pod SSH 命令目标 `host[:port]` 拒绝 / 允许；匹配语义见权限文档 |
-| `NO_SANDBOX` | `-no_sandbox` | `no_sandbox` | `false` | 隐藏项：全局跳过 exec 沙箱（等同放弃进程级隔离，慎用；仅配置文件/flag/env 可改） |
-
-> 统一 exec 准入、fs/net/ssh 配置归属、内置根与会话级临时 grant 语义见
-> [docs/reference/host-sandbox.md](docs/reference/host-sandbox.md)。
-
-本机不监听任何端口：CLI 用 `aic config get|set` / `aic bind|unbind` 读写分层配置
-（JSON/凭证走 stdin/stdout），Desktop 使用同一份配置的原生 MyGo 设置窗；本机设置保存后
-重启执行层生效。
-
-## 安全模型
-
-本机能力按三层边界控制：
-
-- **统一命令准入**：所有注册命令都先经过 vsh 的 `exec_policy`，拒绝时不调用命令实现。
-- **命令内部策略**：vbox 支撑命令使用 FS/NET，Pod `curl` 使用 NET，Pod SSH 族使用 SSH；
-  另有三类内置根（工作区、会话目录、系统临时目录）与会话级临时 grant。
-- **原生进程沙箱**：vbox 支撑命令由 darwin Seatbelt / linux bubblewrap / windows 受限令牌
-  落实 FS/NET，叠加环境清洗与资源限制。无可用后端或策略暂不支持时 **fail-closed**，
-  对应命令不执行，不过滤规则、不改道，也不影响无关命令。
-
-请求级 `nosandbox` 必须显式申请并经人工审批；普通审批通过本身不豁免沙箱。统一 exec
-准入与命令内部策略仍然有效，不为 SSH/Git 等程序设置例外。
-
-## CLI
-
-### 安装
-
-从 [Releases](https://github.com/veypi/aic-pod/releases) 下载对应平台二进制，放入 `PATH` 即可。
-
-### 用法
+### Docker
 
 ```bash
-aic                                  # 交互式终端 = 内联 Agent TUI；非交互 = start（非前台）
-aic agent [-agent <id>]              # 终端 Agent（内联 TUI；设备凭证 + /api/ai + SSE 流式）
-aic start [-foreground]       # 启动执行层（有托管走 systemd/launchd；无托管需 -foreground）
-aic stop                       # 停止执行层（托管走服务管理器，否则按 state.json 的 pid 发 SIGTERM）
-aic restart [-foreground]     # 重启执行层
-aic status                           # 执行层状态（版本/托管/连接/工作目录，不打印凭证）
-aic config get | config set          # 读写本机设置（JSON 走 stdin/stdout）
-aic bind | unbind                    # 绑定/解绑平台凭证（凭证走 stdin）
-aic version                          # 客户端版本
-aic -key "<key>"                     # 临时参数覆盖
-# 查看全部参数：aic -h
-```
-
-内联 Agent TUI 使用 Bubble Tea v2（无全屏 AltScreen，对话保留在终端原生滚动历史中）：
-`Enter` 发送，`Shift+Enter` / `Ctrl+J` / `Alt+Enter` 换行，支持多行粘贴进输入框与 `↑/↓` 输入历史；
-`/agents`、`/sessions` 无参数弹出方向键/关键字过滤选择器，`/model` 设置模型，`/help` 查看全部命令；
-`Ctrl-C` 运行中停止本轮、空闲退出（`Esc` 运行中停止本轮）。stdout/stdin 非 TTY（管道/重定向）时自动走纯文本输出并在输入 EOF 且队列清空后退出。
-
-**bare `aic` 不再前台阻塞**。托管单元（systemd unit / launchd plist）与 Docker 必须用显式
-`aic start -foreground`（服务主进程必须是前台进程）；install.sh 升级时会把老 unit 里裸的
-`ExecStart=<bin>` 自动改写成显式形式。已有执行层实例在跑时 `start` 会拒绝（校验 pid 存活与可执行名），
-`stop` 绝不对身份未核实的 pid 发信号。
-
-临时参数（-host / -key / -work_dir / -exec_timeout / -home_path，或对应环境变量）只影响本次运行；
-**永久生效请编辑 `~/.aic/global_config.yaml` 或对应服务器配置**（也可用 `aic config set` /
-desktop 设置窗，保存后重启执行层生效）。
-
-### 后台运行 (macOS/Linux)
-
-推荐用 install.sh 托管（Linux `AIC_SERVICE=1` → systemd；macOS → launchd LaunchAgent）。
-手动后台：`nohup aic start -foreground > aic.log 2>&1 &`（CLI 自身不提供 daemonize）。
-
-## Docker
-
-### 构建并推送
-
-```bash
-make docker-build        # 编译 linux/amd64 并构建镜像 → veypi/aic-pod:latest
-make docker-build-arm64  # 编译 linux/arm64 并构建镜像
-make docker-push         # 推送到 Docker Hub
-```
-
-### 运行
-
-```bash
-# 最小启动
-docker run -d --name aic-pod -e KEY="<key>" veypi/aic-pod:latest
-
-# 完整参数
-docker run -d \
-  --name aic-pod \
-  --restart unless-stopped \
-  -e KEY="<key>" \
+# 本机构建镜像（或直接拉取已发布的对应 tag 镜像）
+make docker-build
+docker run -d --name aic-pod --restart unless-stopped \
+  -e KEY="<你的 KEY>" \
+  -e HOST="https://ivec-ai.com" \
   -e WORK_DIR=/workspace \
-  -e EXEC_TIMEOUT=30m \
-  -e HOST=https://ivec-ai.com \
   -v /host/workspace:/workspace \
   veypi/aic-pod:latest
 ```
 
-| Docker 参数 | 说明 |
-|---|---|
-| `--restart unless-stopped` | 容器退出后自动重启 |
-| `-v /host:/workspace` | 将宿主机目录挂载为命令执行工作目录 |
-| `-e KEY` | 必填，从 AIC 平台获取的绑定凭证 |
+## 配置
 
-### 查看日志
+CLI 与 Desktop 共用状态根（默认 `~/.aic`，可用绝对路径环境变量 `AIC_STATE_DIR` 覆盖以隔离多实例）：
 
-```bash
-docker logs -f aic-pod
-```
+- `global_config.yaml`：本机参数（`commands`、`command_config` 等）与当前服务器 `host` 指针。
+- `servers/<key>/config.yaml`：该服务器地址的设备凭证 `key` 与 `exec/fs/net/ssh` 授权配置。服务器地址的 scheme、非默认端口和路径前缀参与 `<key>` 计算，不会跨平台串用凭证或权限。
+- 旧单文件 `~/.aic/config.yaml` 只在启动时做迁移读取，新保存走上述分层文件。
 
-## Browser / CUA
+优先级：**显式 flag > 环境变量 > 当前服务器配置 > 全局配置 > 结构体默认值**。读取容错（未知字段忽略、非法字段回退默认），读取不重写文件；保存经原子写与 `cfg.LockUpdate` 锁事务。
 
-browser 与 cua 是普通技能包（与第三方包同形态），由 Pod 启动定版预装：Desktop 发行包内嵌预编译的
-`bin/<name>`（纯 CLI 不带），无需 `commands install` 与 Go 工具链；登记为 vsh 根命令，首次调用懒启动、后续共享连接。
+常用环境变量 / flag / 配置键（flag 名取字段 `json` tag）：
 
-- `browser`——包内 Go 服务，自带 Chrome 并用 CDP 驱动；工具面为
-  `targets` / `attach` / `navigate` / `snapshot` / `click` / `fill` / `screenshot` 等，
-  实时画面走包声明的 `browser:view` 流通道。
-- `cua`——包内启动器拉起官方 `cua-driver mcp`，负责权限与输入；独立的 `cua_cast`
-  通过 `cua_cast:view` 提供主桌面 H.264 实时流。Windows 使用 DXGI `ddagrab`，macOS 使用
-  `avfoundation`，浏览器以 WebCodecs 硬解；不再使用截图轮询。测试期 FFmpeg 需在 PATH 中。
+| 环境变量 | CLI flag | 默认值 | 说明 |
+|---|---|---|---|
+| `KEY` | `-key` | 空 | 设备凭证 `<host_id>.<四段 credential>`（CLI/Docker 绑定用；Desktop 登录走 Ensure/Issue） |
+| `HOST` | `-host` | `https://ivec-ai.com` | 平台地址（可带路径前缀，NATS WSS 端点由此推导） |
+| `WORK_DIR` | `-work_dir` | 系统临时目录 | 命令执行工作目录（`~` 可展开，保存为绝对路径） |
+| `EXEC_TIMEOUT` | `-exec_timeout` | `30m` | 后台执行墙钟上限 |
+| `HOME_PATH` | `-home_path` | `/` | Desktop 打开工作区的默认路径（必须以 `/` 开头） |
+| `RTC` | `-rtc` | `true` | 是否应答 owner 页面发起的 WebRTC 直连 |
+| `EXEC_POLICY` | `-exec_policy` | `open` | 命令统一准入默认立场：`open` / `deny` |
+| `FS_POLICY` | `-fs_policy` | `deny` | 文件写默认立场：`deny`（仅允许规则与内置根可写，读除 deny 外默认开）或 `open` |
+| `FS_RULES` | `-fs_rules` | 空 | 有序 FS 规则列表（如 `deny:...` / `ro:...` / `rw:...`，`level + 原表序` 匹配） |
+| `NET_POLICY` | `-net_policy` | `open` | 网络出站默认立场：`open` / `deny`（`localhost:*` 内建规则见沙箱文档） |
+| `NET_RULES` | `-net_rules` | 空 | 有序 NET 规则（`allow:` / `deny:` + `host[:port]`） |
+| `NET_UPSTREAM_PROXY` | `-net_upstream_proxy` | 空 | darwin `net_policy=deny` 出站代理的显式上游（不继承环境代理变量） |
+| `SSH_POLICY` | `-ssh_policy` | `deny` | Pod `ssh/scp/sftp` 目标立场（不约束 `/bin/ssh`） |
+| `SSH_RULES` | `-ssh_rules` | 空 | 有序 SSH 目标规则（`allow:` / `deny:` + `host[:port]`） |
+| `NO_SANDBOX` | `-no_sandbox` | `false` | 所有者本机级跳过进程沙箱开关（慎用；单次请求 `nosandbox` 仍需审批） |
 
-Desktop 发行包内嵌 browser/cua/cua_cast 与 CUA 官方驱动；纯 CLI 不带预编译设备程序。
-browser 的 Chrome 发现与运行环境见包内手册。
+设置入口：`aic config get|set`、`aic bind|unbind`（stdin/stdout 传 JSON 或凭证）或 Desktop 原生设置窗；修改后重启执行层生效（`commands` 段支持热加载）。**规则配置语法与 `level` 权限细节见 [host-sandbox.md](docs/reference/host-sandbox.md)，不要凭 `FS_RULES` 列表顺序猜测 level。**
 
-```sh
-browser                            # 工具目录
-browser targets --json
-browser navigate --url https://example.com --json
-cua                                # 工具目录
-```
-
-## 构建
-
-普通 `go build ./cli` / `go run ./cli` 包含原生执行、文件服务与 MCP 服务注册。
-Pod 只内嵌官方预装包（browser/cua）的包内容，启动时定版到设备并铺入随发行预编译的
-`bin/<name>`；其余技能包的清单与程序源码都在 aic-skills 仓，设备侧 `commands install <id>` 后运行。
-Desktop 构建时把 CUA 启动器和官方驱动嵌入单进程应用，供技能包使用。
-
-产物：desktop 是 MyGo 应用，cli 是 `aic-cli-*`。
+## CLI 与终端 TUI
 
 ```bash
-make                            # cli 当前平台 → dist/aic-cli-<os>-<arch>
-make cli-all                    # cli 全平台（linux/darwin/windows × amd64/arm64）
-make mygo-darwin-arm64          # desktop macOS → .app + DMG
-make mygo-windows-amd64         # desktop Windows 纯 GUI 单 exe
-make mygo-linux-amd64           # desktop Linux tar.gz / deb / rpm
-make docker-build               # 编译 cli + Docker 镜像
-make docker-push                # 推送镜像
-make release                    # 本地全量构建 + gh release create（需各平台工具链）
-make clean                      # 清理
+aic                                  # 交互式 TTY = 内联 Agent TUI；非交互 = start
+aic agent [-agent <id>]              # 显式进入终端 Agent TUI
+aic start [-foreground]              # 启动执行层（托管走 systemd/launchd；前台需 -foreground）
+aic stop                             # 停止执行层（核验 state.json pid/进程身份，不误杀）
+aic restart [-foreground]            # 重启执行层
+aic status                           # 查看版本/托管/连接状态（不打印 key）
+aic config get | config set          # 读写本机设置（JSON 走 stdin/stdout）
+aic bind | unbind                    # 绑定 / 解绑设备凭证（凭证走 stdin）
+aic version                          # 客户端版本
+aic -host <url> -key <key> ...       # 单次参数覆盖（不写回配置）
 ```
 
-desktop 打包前自动构建 CUA 启动器并同步 cua-driver（`build/cua.json` 固定版本 + sha256），
-生成物进入 `core/cuares/embed/<平台>` 后由 go:embed 打进应用；离线/受限网络用
-`node build/scripts/sync-cua.mjs --asset <已下载资产>`。
+内联 TUI 使用 Bubble Tea v2（不开全屏 AltScreen，已完成消息留在终端滚动历史）：`Enter` 发送，`Shift+Enter` / `Ctrl+J` / `Alt+Enter` 换行；常用斜杠命令 `/new`、`/agents`、`/sessions`、`/model`、`/help`、`/quit`（或 `/exit`）。`Ctrl-C` 运行中停止当前轮次、空闲退出。stdin/stdout 非 TTY 时自动纯文本输出，输入 EOF 且队列清空后退出。TUI 不做本地命令执行、也不转发命令到本地 Pod。
 
-**发版流程**：推送 tag `v*` 触发 CI（`.github/workflows/build.yml`）构建 desktop 全平台 +
-cli 全平台并创建 GitHub Release；版本来自 git describe，分别注入 CLI 和 `mygo build -version`，
-`core/cfg/config.go` 与 `mygo.json` 只是开发回退值。
+## 安全模型简述
 
-依赖：Go、Node 22+（同步 CUA 资源）、`go-winres`（Windows CLI 资源）。
+- `exec_policy` 决定能否调用命令实例；`grant_approved`（可信信封内的一次整单人工批准标记）只允许本次脚本中的 `grant` 规则修改和显式请求的 `nosandbox`，本身不改规则。
+- `ssh_policy` 只约束 Pod 的虚拟 `ssh/scp/sftp`（以及 `git` 的托管 SSH 传输），`/bin/ssh` 作为物理命令走 `exec_policy` + vbox `fs_policy/net_policy`。同理 `git` 虚拟命令内部区分托管 SSH 传输（gitx）与非托管参数的 vbox 受信 git 沙箱路径。
+- 完整规则、level 优先级与硬保护清单见 [docs/reference/host-sandbox.md](docs/reference/host-sandbox.md)。
+
+## 构建与开发
+
+依赖：Go 1.27（`go.mod`）；Desktop 资源下载脚本需 Node 22+；Windows CLI 资源需 `go-winres`；移动端 `host-runtime` 测试/打包需 Node 22+（无需全局安装）；ESP32 固件需 ESP-IDF v5.5.x。
+
+```bash
+go build -o aic ./cmd/aic        # 构建当前平台二进制
+go build ./... && go vet ./... && go test ./...
+
+make                            # CLI 当前平台 → dist/aic-cli-<os>-<arch>
+make cli-all                    # 5 个 CLI 目标（linux/darwin amd64+arm64、windows amd64）
+make mygo-darwin-arm64          # Desktop macOS → .app + DMG（本地默认 ad-hoc 不公证）
+make mygo-windows-amd64         # Desktop Windows GUI 单 exe
+make mygo-linux-amd64           # Desktop Linux tar.gz / deb / rpm
+make docker-build               # CLI + Docker 镜像
+```
+
+> **正式构建必须关闭工作区掩盖**：本地 `go.work` 会使用兄弟仓目录源码，发布前依赖验证和资源构建请运行 `GOWORK=off go build ./...`、`GOWORK=off go test ./...` 与 `GOWORK=off make mygo-resources-<平台>`。
+
+正式发版走 `dev` 测绿 → 合 `main` 推 `main` → 在 `main` 打附注 `v*` tag 单推并触发 CI（3 桌面 + 5 CLI + GitHub Release）→ 切回 `dev`。**不要用本地 `make release` 预建同名 GitHub Release**（会让 CI 的 Release job 报已存在而失败）。完整步骤、签名公证与移动端上架见 [docs/guides/release.md](docs/guides/release.md)。
+
+## 文档导航
+
+- 文档地图：[docs/index.md](docs/index.md)
+- 总架构：[docs/architecture/overview.md](docs/architecture/overview.md)；客户端分层：[docs/architecture/interaction-exec.md](docs/architecture/interaction-exec.md)
+- 设备执行与工具协议：[docs/reference/hosts-tools.md](docs/reference/hosts-tools.md)；MCP 参数与注册：[docs/reference/host-vtools.md](docs/reference/host-vtools.md)
+- 权限与沙箱：[docs/reference/host-sandbox.md](docs/reference/host-sandbox.md)
+- 工作区原生桥 `window.aicHost`：[docs/reference/client-bridge.md](docs/reference/client-bridge.md)
+- 移动端：[docs/reference/mobile.md](docs/reference/mobile.md)（壳）、[docs/reference/mobile-host.md](docs/reference/mobile-host.md)（JS 执行端）
+- 蓝牙近场配网：[docs/reference/nearby.md](docs/reference/nearby.md)；托管 SSH / git：[docs/guides/managed-ssh.md](docs/guides/managed-ssh.md)、[docs/guides/managed-git.md](docs/guides/managed-git.md)
+- 子工程构建说明：[`mobile/README.md`](mobile/README.md)、[`mobile/host-runtime/README.md`](mobile/host-runtime/README.md)、[`esp/README.md`](esp/README.md)
+- 版本历史与待办：[CHANGELOG.md](CHANGELOG.md)、[docs/development/todo.md](docs/development/todo.md)
 
 ## 许可
 

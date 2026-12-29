@@ -6,6 +6,54 @@
 #include "aic_base64.h"
 #include "aic_sha256.h"
 
+static int ver_syntax_ok(const char *v) {
+    if (!v || !*v || *v == '.' || v[strlen(v) - 1] == '.' || strstr(v, "..")) return 0;
+    for (const char *p = v; *p; p++) {
+        if (*p != '.' && (*p < '0' || *p > '9')) return 0;
+    }
+    return 1;
+}
+
+static int label_num_part(const char *label, const char **num_out) {
+    static const char prefix[] = "aic/";
+    if (!label || strncmp(label, prefix, 4) != 0) return 0;
+    const char *num = label + 4;
+    if (!ver_syntax_ok(num)) return 0;
+    if (num_out) *num_out = num;
+    return 1;
+}
+
+static unsigned long long next_ver_seg(const char **p) {
+    unsigned long long n = 0;
+    while (**p >= '0' && **p <= '9') {
+        unsigned d = (unsigned)(**p - '0');
+        if (n > 922337203685477580ULL) return 922337203685477580ULL;
+        n = n * 10 + d;
+        (*p)++;
+    }
+    return n;
+}
+
+int aic_protocol_version_label_valid(const char *label) {
+    const char *num = NULL;
+    return label_num_part(label, &num);
+}
+
+int aic_protocol_version_at_least(const char *client_ver, const char *min_ver) {
+    const char *cp = NULL, *mp = NULL;
+    if (!label_num_part(client_ver, &cp) || !label_num_part(min_ver, &mp)) return 0;
+    for (;;) {
+        unsigned long long c = next_ver_seg(&cp);
+        unsigned long long m = next_ver_seg(&mp);
+        if (c < m) return 0;
+        if (c > m) return 1;
+        int ce = (*cp == '\0'), me = (*mp == '\0');
+        if (ce && me) return 1;
+        if (!ce) { if (*cp != '.') return 0; cp++; }
+        if (!me) { if (*mp != '.') return 0; mp++; }
+    }
+}
+
 void aic_nonce_cache_init(aic_nonce_cache_t *c) {
     memset(c, 0, sizeof(*c));
 }

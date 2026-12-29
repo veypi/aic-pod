@@ -99,6 +99,21 @@ enum NearbyTests {
         try expect(attachedChannel.lastApply == nil, "closed attached flow must not apply configuration")
         try expect(log.ensures.count == 1 && log.issues.count == 1, "closed attached flow must not Ensure or Issue")
         try expect(attachedService.attachedPresence().isEmpty, "closed attached flow must not produce ready presence")
+
+        let badProtocolChannel = FakeChannel()
+        badProtocolChannel.wrongApplyProtocol = true
+        let badProtocolService = NearbyConfigurationService(
+            transport: FakeTransport(channel: badProtocolChannel), platform: platform
+        )
+        do {
+            _ = try await badProtocolService.configure(
+                device: NearbyDiscoveredDevice(discoveryID: "ble-3", transport: "ble", deviceUUID: "device-1", name: "ESP"),
+                mode: "direct", lifetimeSeconds: 3600, network: nil
+            )
+            try expect(false, "apply response with wrong outer nearby protocol must be rejected")
+        } catch {
+            try expect(error.localizedDescription.contains("protocol"), "unexpected protocol mismatch error: \(error)")
+        }
     }
 }
 
@@ -114,6 +129,7 @@ private final class FakeTransport: NearbyConfiguringTransport {
 private final class FakeChannel: NearbyConfiguringChannel {
     var closed = false
     var lastApply: [String: Any]?
+    var wrongApplyProtocol = false
     func close() { closed = true }
     func exchange(_ request: [String: Any]) async throws -> [String: Any] {
         switch request["op"] as? String {
@@ -123,9 +139,10 @@ private final class FakeChannel: NearbyConfiguringChannel {
                     "client_version": "v0.9.0"]
         case "apply":
             lastApply = request
-            return ["ok": true]
+            return ["protocol": wrongApplyProtocol ? "aic/1" : nearbyProtocolVersion, "ok": true]
         case "relay":
-            return ["protocol": "hosts_nats/3", "request_id": "r1", "result": ["ok": true]]
+            return ["protocol": nearbyProtocolVersion,
+                    "response": ["protocol": "aic/1", "request_id": "r1", "result": ["ok": true]]]
         default:
             throw NearbyError.invalidResponse("unknown fake operation")
         }

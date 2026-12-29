@@ -7,8 +7,8 @@
 
 import Foundation
 
-let nearbyProtocolVersion = "hosts_nearby/1"
-let nearbyToolProtocol = "hosts_nats/3"
+let nearbyProtocolVersion = "aic_nearby/1"
+let nearbyToolProtocol = "aic/1"
 
 enum NearbyError: LocalizedError {
     case unavailable(String)
@@ -201,6 +201,9 @@ final class NearbyConfigurationService {
             "parent_host_id": parentHostID,
             "network": network ?? [:],
         ])
+        guard applied["protocol"] as? String == nearbyProtocolVersion else {
+            throw NearbyError.invalidResponse("invalid nearby apply response protocol")
+        }
         guard applied["ok"] as? Bool == true else {
             throw NearbyError.rejected("device rejected nearby configuration")
         }
@@ -243,11 +246,17 @@ final class NearbyConfigurationService {
               let channel = attachedChannels[hostID] else {
             throw NearbyError.unavailable("attached device is not connected to this parent")
         }
-        return try await channel.exchange([
+        let outer = try await channel.exchange([
             "protocol": nearbyProtocolVersion,
             "op": "relay",
             "nats_request": envelope,
         ])
+        guard outer["protocol"] as? String == nearbyProtocolVersion,
+              let inner = outer["response"] as? [String: Any] else {
+            throw NearbyError.invalidResponse("invalid nearby relay response envelope")
+        }
+        // 原生桥对 JS 返回内层工具 Response；JS 会继续校验内层 ToolProtocol 与 request_id。
+        return inner
     }
 
     func detach(hostID: String) {

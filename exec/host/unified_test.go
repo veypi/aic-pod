@@ -91,7 +91,7 @@ func testClient(t *testing.T) (*Client, string) {
 	return c, c.kTool
 }
 
-// signedCall 经 NATS 可信通道下发请求（hosts_nats/3：grantApproved 是签名
+// signedCall 经 NATS 可信通道下发请求（grantApproved 是签名
 // 信封内的审批事实，随信封进可信调用上下文）。
 func signedCall(t *testing.T, c *Client, req protocol.Request, grantApproved bool, origin, scope string) protocol.Response {
 	t.Helper()
@@ -123,10 +123,10 @@ func fsRequest(method string, args any) protocol.Request {
 	if strings.HasPrefix(method, "text.") {
 		action, method = strings.TrimPrefix(method, "text."), "text"
 	}
-	return protocol.Request{Protocol: protocol.NatsProtocol, ID: protocol.NewID("r_"), Action: protocol.ActionFS, FS: &protocol.FSInvocation{Method: method, Action: action, Args: raw}}
+	return protocol.Request{Protocol: protocol.ToolProtocol, ID: protocol.NewID("r_"), Action: protocol.ActionFS, FS: &protocol.FSInvocation{Method: method, Action: action, Args: raw}}
 }
 func execRequest(script string, waitMS int64) protocol.Request {
-	return protocol.Request{Protocol: protocol.NatsProtocol, ID: protocol.NewID("r_"), Action: protocol.ActionExec, Exec: &protocol.ExecPayload{Script: script, WaitMS: waitMS}}
+	return protocol.Request{Protocol: protocol.ToolProtocol, ID: protocol.NewID("r_"), Action: protocol.ActionExec, Exec: &protocol.ExecPayload{Script: script, WaitMS: waitMS}}
 }
 
 // execResult 解码统一 exec 输出（§3.1：content + attrs）。
@@ -274,7 +274,7 @@ func TestExecGrantRequiresGrantApproved(t *testing.T) {
 func TestSignedFSProxySharesFilesystemWithoutSession(t *testing.T) {
 	c, _ := testClient(t)
 	m := c.buildMgmt()
-	if m.Transports["rtc"].Enabled || !m.Transports["proxy"].Supports(protocol.NatsProtocol, "fs") {
+	if m.Transports["rtc"].Enabled || !m.Transports["proxy"].Supports(protocol.ToolProtocol, "fs") {
 		t.Fatal(m)
 	}
 	path := filepath.Join(c.opts.WorkDir, "note.txt")

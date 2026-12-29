@@ -1,170 +1,141 @@
-# aic-pod/esp — AIC 嵌入式边缘客户端库与固件
+# aic-pod/esp — AIC 嵌入式边缘客户端库与 ESP32-S3 固件
 
-纯 C11 实现的 AIC 平台边缘设备客户端库 + ESP32-S3 参考固件，不依赖 vsh/vbox，也不连接任何第三方云（不接小智云）。
+纯 C11 实现的 AIC 平台边缘设备协议核心 + ESP32-S3 参考固件（VIEWE SmartRing Plus B V2 圆屏）。不依赖 vsh/vbox，不连接第三方云。
 
-本目录只包含 C / CMake / Kconfig / Markdown（无 `.go` 文件），不影响 `aic-pod` 的 Go 构建与工作区。所有产物（`build/`、`managed_components/`、`sdkconfig`）均已在本目录 `.gitignore` 忽略。
+本目录只含 C / CMake / Kconfig / Markdown，没有 `.go` 文件，不参与根 `go test ./...`。`build/`、`managed_components/`、`sdkconfig` 等产物均已由 `esp/.gitignore` 忽略。
 
 ## 目录结构
 
 ```text
 esp/
 ├── components/
-│   ├── aic_core/              # 零外部依赖纯 C11 协议核心（可独立在 macOS/Linux 编译单测）
-│   │   ├── include/           # aic_base64 / aic_sha256 / aic_json / aic_creds / aic_protocol / aic_dispatch / aic_nats_wire
+│   ├── aic_core/              # 零外部依赖纯 C11 协议核心（主机可直接编译单测）
+│   │   ├── include/           # base64 / sha256 / hmac / hkdf / json / creds / protocol / dispatch / nats_wire
 │   │   └── src/
-│   ├── aic_client/            # ESP-IDF 设备执行通道组件（NATS over WSS，hosts_nats/3）
-│   │   ├── include/aic_client.h
-│   │   ├── Kconfig
-│   │   └── idf_component.yml  # 声明 espressif/esp_websocket_client（IDF v5.5 已将其移出内核源码树）
-│   ├── aic_realtime/          # AIC native 实时语音组件（HTTP 建会话 + WSS 事件流，PCM16 上下行）
-│   ├── aic_nearby/            # NimBLE 近场发现+配置、设备挑战证明与独立凭证写回
-│   ├── webp_dec/              # libwebp 1.3.2 纯 C 解码组件（decoder-only，用于拉取并解码 Agent 头像）
-│   └── smartring_plus/        # 本地 vendor 的 VIEWE SmartRing Plus BSP v1.1.2（覆盖 managed_components 同名组件）
-├── main/                      # 参考固件入口：NVS + 串口 REPL + LVGL 圆屏 UI + 头像 + 音频重采样 + 客户端自动拉起
-│   ├── lv_font_cjk_14.c       # NotoSansSC 14px/4bpp 简体中文字库（GB2312 6763 汉字+符号+ASCII，OFL）
+│   ├── aic_client/            # ESP-IDF 执行通道：NATS over WSS（protocol aic/1）+ 内置命令分发
+│   ├── aic_realtime/          # AIC native 实时语音（HTTP 建会话 + WSS 事件流，PCM16 上下行）
+│   ├── aic_nearby/            # NimBLE peripheral：aic_nearby/1 外层协议加密配网与独立凭证写回
+│   ├── webp_dec/              # libwebp 1.3.2 纯 C 解码（拉取 Agent 头像解码）
+│   └── smartring_plus/        # 本地 vendor 的 VIEWE BSP v1.1.2（覆盖 managed_components 同名组件）
+├── main/                      # 固件入口：NVS、串口 REPL、LVGL UI、头像缓存、音频门控、生命周期
+│   ├── lv_font_cjk_16.c       # NotoSansSC 16px/4bpp GB2312 全量中文字库（主界面中文与字幕）
+│   ├── lv_font_cjk_14.c       # NotoSansSC 14px/4bpp 字库（时钟页小名字等小字号）
 │   └── licenses/              # NotoSansSC SIL OFL 许可证
-├── partitions.csv             # 16MB Flash 双 OTA 分区表（2×5MB OTA + ~5.9MB 资源区）
-├── sdkconfig.defaults*        # esp32s3 / 16MB QIO / 8MB Octal PSRAM 80MHz / USB-Serial-JTAG 控制台 / TLS 证书包
-└── tests/                     # 主机原生单测（Go 向量字节级对比 + ASan/UBSan）与字形覆盖检查
+├── partitions.csv             # 16MB Flash 双 OTA（2×5MB OTA + 约 5.9MB 资源区）
+├── sdkconfig.defaults*        # esp32s3 / 16MB QIO / 8MB Octal PSRAM / USB-Serial-JTAG / TLS 证书包
+└── tests/                     # 主机 C 单测（Go 向量字节级对比 + ASan/UBSan）与字形覆盖检查
 ```
 
-## 已对齐的线协议契约（来自 aic-pod `core/protocol` 与 aic `libs/host` / `libs/natsauth`）
+## 线协议与接入契约（与 `core/protocol` 对齐）
 
-- **WSS 端点**：`{server_url}/api/nc`（`http`→`ws`、`https`→`wss`，支持路径前缀）；TLS 默认挂 `esp_crt_bundle_attach` 校验服务器证书（支持自定义 CA）。
-- **NATS 认证**：`CONNECT` 的 **`auth_token`**（注意不是 `token`——NATS `jwt.ConnectOptions.Token` 的 json tag 是 `auth_token`）= 复合凭证去掉 `<36位host_id>.` 前缀后的前三段 JWT；第 4 段 `client_secret` 永不上 wire。auth callout 的用户 nkey 由服务端生成，客户端无需 nkey 密钥对。
-- **订阅 / 发布白名单**（与 host JWT 权限一致）：
-  - 唯一订阅：`u.{uid}.h.host_{host_id}.>`（sid=1）
-  - 发布 caps：`u.{uid}.h.{host_id}.{ver}.caps`（`tool_protocols:["hosts_nats/3"]`、`fs.actions:[]` 显式不支持 fs、`device_type:"esp32"`、`device_info:{os:"freertos",arch:"xtensa",num_cpu:2}`）
-  - 发布 presence 心跳：`u.{uid}.h.{host_id}.{ver}.presence`，默认 20s 一次（平台 40s 判离线）
-  - 回包：`PUB <msg.reply> ...`（走 JWT `Resp` 响应权限；响应发布串行在 `tx_mutex` 下）
-- **K_tool 派生**：`HKDF-SHA256(secret=client_secret, salt=host_id, info="aic/host/tool-request/v1")` 得 32 字节 → **base64url 无填充字符串**（43 字符）→ 该字符串的 ASCII 字节才是 HMAC-SHA256 密钥。
-- **签名 preimage**：与 Go `json.Marshal(NatsRequest{Signature:""})` **字节级一致**：
-  - 按 struct 声明字段顺序输出（而非输入 JSON 键序），遵守 `omitempty`（`origin/scope/grant_approved/cancel_id/timeout_ms/workdir/stdin/nosandbox/wait_ms`）；
-  - 字符串按 Go 默认 HTML 转义（`<`→`\u003c`、`>`→`\u003e`、`&`→`\u0026`、控制字符、U+2028/U+2029）；
-  - HMAC 前缀 `"hosts_nats/3\n"`。
-- **请求校验**：`DisallowUnknownFields` 等价严格键检查、目的地/caller/nonce 合法性、`NatsVerify` 时效窗口（2min 时钟容差、32min 授权窗口、15min deadline 上限）、固定槽位 nonce 防重放（拷贝进槽位，无 arena 悬垂指针）、`Request.Validate` 全套 action/载荷互斥规则。
-- **响应严格形状**：`Response{protocol, request_id, result|error}`；`exec` 的 `result` 只含 `content` 与 `attrs`，`attrs` 值全为字符串（`exit_code` 为字符串，截断时带 `"truncated":"true"`），普通命令非零退出以正常 `Output` 返回供模型按 `exit_code` 判断，协议/鉴权错误返回 `Fault`。
-- **对时**：连接前请求平台公开接口 `GET {http_base}/api/time`，按往返中点计算单调时钟偏移（30 分钟周期刷新），不依赖 ESP 本地 RTC 是否已同步。
-- **重连与 24h 断连**：平台 NATS user JWT 24h 到期会被服务端断开，客户端按正常断线指数退避重连并重新 auth callout、重发 SUB/caps/presence。连续 ≥3 次鉴权失败上报 `CREDENTIAL_INVALID` 状态并降频重连。
+- **WSS 端点**：`<server_origin>/api/nc`（`http`→`ws`、`https`→`wss`，支持路径前缀）；TLS 挂 `esp_crt_bundle_attach` 校验服务器证书。
+- **CONNECT 握手与凭证**：
+  - `CONNECT` 的 **`auth_token`**（不是 `token`，对应 NATS `jwt.ConnectOptions.Token` 的 `auth_token` JSON 标签）= composite 去掉 `<36位host_id>.` 前缀后的**前三段 JWT**；第 4 段 `client_secret` 永不上 wire。auth callout 的用户 nkey 由服务端生成。
+  - CONNECT `name` 由 `AIC_CONNECT_PROTOCOL_VERSION` 拼 `/<instance>` 生成（宏当前为完整标签 `"aic/1"`，线上即 `aic/1/<host_id>`；未来改为 `"aic/1.1"` 时线上为 `aic/1.1/<host_id>`）。`AIC_CONNECT_PROTOCOL_VERSION` 是**带 `aic/` 前缀的完整版本标签**，服务端剥前缀数值比较 `client >= min`（公开 `GET /api/nc/protocol` 返回完整标签 `min_protocol_version`，当前如 `"aic/1"`）——`min="aic/1.1"` 时 `"aic/1"` 旧固件进不来，`"aic/1.1"`/`"aic/1.2"` 放行。caps 上报 `client_version`（纯展示）与 `tool_protocols:["aic/1"]`（族标签 `AIC_PROTOCOL_NAME`），不上报 `agent_version`。固件在 `EV_NATS_ERR` 时按 marker 或查询端点判断：`min_protocol_version` 必须通过 `aic_protocol_version_label_valid` 且本地数值低于它才进入 `AIC_CLIENT_UPGRADE_REQUIRED`（随后 `reconnect_sleep` 60s 低频循环重探，日志打印两个完整标签）；裸数字或坏格式不误判升级。
+- **订阅与发布白名单**：
+  - 唯一订阅：`u.{uid}.h.host_{host_id}.>`（固定 sid）
+  - caps：`u.{uid}.h.{host_id}.{ver}.caps`（`tool_protocols:["aic/1"]`、`fs.actions:[]`、`device_type:"esp32"`、`device_info:{os:"freertos",arch:"xtensa",num_cpu:2}`、`client_version` 等）
+  - presence：`u.{uid}.h.{host_id}.{ver}.presence`（默认约 20s 一次；平台按 `last_seen` 新鲜度判离线，约 40s）
+  - 回包：`PUB <msg.reply>`（走 JWT `Resp` 响应权限；发布串行在发送锁内完成）
+- **K_tool 派生**：`HKDF-SHA256(secret=client_secret, salt=host_id, info="aic/host/tool-request/v1")` 得 32 字节 → base64url 无填充 43 字符 → 该字符串的 ASCII 字节作为 HMAC-SHA256 密钥。
+- **签名 preimage**：与 Go `json.Marshal(NatsRequest{Signature:""})` 字节级一致——按 struct 字段声明顺序、遵守 `omitempty`（`origin/scope/grant_approved/cancel_id/timeout_ms/workdir/stdin/nosandbox/wait_ms` 等可选字段）、Go 默认 HTML 转义（`<`/`>`/`&`、控制字符、U+2028/U+2029），HMAC 输入前缀 `"aic/1\n"`（`AIC_PROTOCOL_HMAC_PREFIX`）。
+- **请求与响应严格形状**：等价 `DisallowUnknownFields` 的严格键检查、目标/caller/nonce 合法性、`NatsVerify` 时间窗口（约 2min 时钟容差、32min 授权窗口、15min deadline 上限）与固定槽位 nonce 防重放；`Response{protocol, request_id, result|error}`，`exec` 的 `Output` 只含 `content` 与字符串值 `attrs`（`exit_code` 为字符串，截断带 `"truncated":"true"`）。普通命令非零退出以正常 `Output` 返回，协议/鉴权/不支持错误返回 `Fault`。
+- **对时与重连**：连接前调公开 `GET {http_base}/api/time`，按往返中点计算单调时钟偏移（周期刷新，不依赖本地 RTC）；平台 NATS 用户 JWT 到期断连按正常断线指数退避重连并重新 auth callout / SUB / caps / presence；连续鉴权失败进入 `CREDENTIAL_INVALID` 状态并降频重连。平台对同一 Host 凭证做全集群单连接准入，重复实例应退避重试而非疯狂并发抢连。
 
-## 命令模型（`exec` script 在嵌入式端的语义）
+## 命令模型（嵌入式 `exec`）
 
-- 每次 `exec` 执行**单条命令**（支持单/双引号与反斜杠转义；`ExecPayload.stdin` 通过 `ctx->stdin_data` 传给命令）。
-- 管道 `|`、重定向 `< >`、多语句 `;`、多行、后台 `&`、命令替换 `$()` 明确返回 `unsupported` Fault，不假装执行。
-- 内置 `commands` / `commands list` / `commands info <name>` 与 `<cmd> --help`，与平台 `exec` 工具描述教模型的发现方式一致。
-- 参数辅助：`aic_cmd_flag`（`--flag value` / `--flag=value`）、`aic_cmd_has_flag`、`aic_cmd_pos`；已知布尔开关（`--json`、`--help` 等）不会吞掉后面的位置参数。
-- 一期 `fs` 动作声明 `actions:[]`，收到返回 `unsupported` Fault；`cancel` 按 `request_id` + `origin` 匹配设置取消标志（命令处理函数内用 `aic_cmd_is_cancelled(ctx)` 轮询长循环退出）。
+- 每次 `exec` 只执行**单条命令**（支持单/双引号与反斜杠转义；`ExecPayload.stdin` 通过命令上下文 `stdin_data` 传给处理函数）。
+- 管道 `|`、重定向 `< >`、多语句 `;`、换行多命令、后台 `&`、命令替换 `$()` 明确返回 `unsupported` Fault，不静默拆改脚本。
+- 提供 `commands` / `commands list` / `commands info <name>` 与 `<cmd> --help` 供 AI 发现内置命令。
+- 参数辅助：`aic_cmd_flag`（支持 `--flag value` / `--flag=value`）、`aic_cmd_has_flag`、`aic_cmd_pos`；已知布尔开关不吞后一个位置参数。
+- 一期不声明 `fs`（`actions:[]`），收到 `fs` 请求返回 `unsupported` Fault；`cancel` 按 `request_id` + `origin` 匹配置取消标志，长循环用 `aic_cmd_is_cancelled(ctx)` 检查退出。
 
-## 主机单测（无需 ESP-IDF 或开发板）
+当前平台可发现的本机内置命令：
 
-脚本会依次跑普通 `-O2 -Wall -Wextra -Werror` 测试和一轮 **AddressSanitizer + UndefinedBehaviorSanitizer** 回归（用于抓栈越界与未初始化读取）。
+- `sysinfo`：固件版本、内部堆 / PSRAM / DMA 余量（`dma_free` / `dma_largest`）、IP/RSSI、`rt_model`/`rt_agent`/`rt_state` 等。
+- `board battery|info|volume|screen ...`：电量、屏幕亮度、音量与提示文字。
+- `voice status|mute|interrupt|ask --text "..."`：语音状态、静音、打断、发送文本触发 native 语音回复。
 
-在 mbp 或 Linux 上直接执行：
+## 主机 C 单测（无需 ESP-IDF 或开发板）
+
+在**仓库根目录**执行：
 
 ```bash
-/bin/bash aic-pod/esp/tests/run_host_tests.sh
+bash esp/tests/run_host_tests.sh
 ```
 
-覆盖：NIST/RFC4231 HMAC/SHA-256 向量、HKDF 派生 K_tool、Go `core/protocol` 生成的 8 个复合凭证用例（含负例）与 6 个签名/篡改/超窗验签向量（含 preimage 逐字节 `memcmp`）、命令 tokenizer / `--flag` 解析 / 管道拒绝、NATS 流解析器逐字节喂入（半包、含 NUL 二进制 payload、粘连帧）与严格响应 JSON。
+（若当前目录已在 `esp/`，则运行 `bash tests/run_host_tests.sh`。）
 
-`tests/testdata_vectors.h` 由 Go `core/protocol` 真实生成（生成器用于生成精确向量，不进固件编译）。
+脚本先以 `-O2 -Wall -Wextra -Werror` 构建运行，再跑一轮 **AddressSanitizer + UndefinedBehaviorSanitizer**。覆盖 HMAC/SHA-256/HKDF 标准向量、由 Go `core/protocol` 生成的凭证与签名/篡改/超窗向量（preimage 逐字节 `memcmp`）、命令 tokenizer / flag 解析 / 管道拒绝、NATS 流解析器半包/粘包/含 NUL payload 与严格响应 JSON。
 
-## 固件构建与近场/串口配网
+`tests/testdata_vectors.h` 由 Go `core/protocol` 真实生成；C 核心改动涉及线协议后应核对向量再跑本脚本。
 
-本工程面向 `esp32s3`、16MB Flash、8MB Octal PSRAM 验证通过（参考硬件 VIEWE SmartRing Plus B V2）。
+## 固件构建与刷写
 
-构建（需先安装 ESP-IDF v5.5.x 工具链，并确保 `cmake` 与 `ninja` 在 PATH）：
+目标硬件：ESP32-S3（N16R8：16MB Flash + 8MB Octal PSRAM），ESP-IDF v5.5.x，PATH 中有 `cmake` 与 `ninja`。
 
 ```bash
-cd aic-pod/esp
+cd esp
 idf.py set-target esp32s3 build
+idf.py -p <串口设备路径> flash monitor    # 刷写会覆盖原固件，操作前先用 esptool 备份整块 16MB Flash
 ```
 
-刷写与打开监视器（**刷写会覆盖原固件，操作前先完整备份 16MB Flash**）：
+**factory 镜像安全规则**：通用出厂镜像不得携带设备专属配置、Wi-Fi 密码、设备凭证、BLE 配对、射频校准或 `local_irk`。可用 `esptool merge_bin --fill-flash-size 16MB` 把 bootloader、分区表、全 `0xFF` NVS、初始 OTA data 和应用合成单文件镜像，并在导出后逐段确认 NVS 区域全为 `0xFF`（或完全擦除 NVS、保持停在 ROM bootloader 不运行应用再导出）。
 
-```bash
-idf.py -p /dev/cu.usbmodem1101 flash monitor
-```
+## BLE 近场配网（外层协议 `aic_nearby/1`）
 
-启动后同时开启 `hosts_nearby/1` NimBLE 配置服务。iOS/Desktop `aicHost.nearby.scan/configure` 在同一 BLE 通道完成发现和 Wi-Fi/服务器/设备静态 Key 写回；顶级直连设备由配置方调 `/api/nc/ensure` + `/api/nc/issue`（`ttl_seconds=0` 客户端默认 10 年）续期同一 Host 的独立 Key 后 apply 给 ESP，ESP 自己持 Key 直连 NATS。设备 UUID 由 EFUSE MAC 与固定命名空间经 SHA-256 派生为 UUIDv8，并持久化校验；同一芯片清空 NVS 后仍恢复相同身份，不同芯片刷入同一 factory 镜像也不会共享 Host。主广播只放 flags + Service UUID，完整设备名放 Scan Response，避免 32 字节超载导致不广播。GATT UUID、8 字节分片头与安全边界见 `../docs/reference/nearby.md`。当前 ESP 配置为直接 NATS Host，附属 `relay` 明确返回 unsupported。制作通用 factory 镜像有两条已验证路径：①在擦除整个 NVS 后保持 ROM bootloader、不启动应用，立即 `read_flash` 导出；②用 `esptool merge_bin --fill-flash-size 16MB` 组合当前 bootloader、分区表、全 `0xFF` NVS、初始 OTA data 和应用，其余区域填充 `0xFF`，避免为导出镜像再次破坏当前配对。两种方式都必须逐段比对并确认 NVS 全为 `0xFF`，不得携带连接配置、BLE 配对、射频校准或 `local_irk`。
+启动后开启 `aic_nearby` NimBLE 配置服务，完整 GATT UUID、8 字节分片头、配对规则与安全边界见 [../docs/reference/nearby.md](../docs/reference/nearby.md)：
 
-空配置启动时屏幕立即显示“请打开 ivec.ai / 设备页添加并连接”，不等待 Wi-Fi/IP 事件；未配置时点击不会进入语音状态，未在线时也不会被自动时钟页覆盖。Nearby 在每次 BLE 连接成功后主动发起 Security Request，确保已配对中心重连时先恢复加密，再进行加密写入；对重复配对事件只接受不降低密钥长度、认证和 Secure Connections 等级的新绑定，删除冲突旧 bond 后重试，避免中心端已忘记而设备仍保留旧配对时永久卡在 Write/Notify。若设备重置或刷入空 factory 后，中心端报 `Peer removed pairing information` / GATT discovery 前断连，必须先在系统蓝牙设置中忽略/忘记旧的 AIC ESP32 配对再重试；该操作只清理电脑上的旧配对，不删除平台 Host。
+- **身份**：设备 UUID 由 EFUSE MAC 与固定命名空间经 SHA-256 派生为 UUIDv8 并持久化校验——同芯片清 NVS 后仍恢复同一 UUID；不同芯片刷同一 factory 镜像不会共享 Host 身份。
+- **配网链路**：Desktop / iOS 页面用 `aicHost.nearby.scan` / `configure`，在同一 BLE 通道跑 `hello → /api/nc/ensure → /api/nc/issue → apply`。顶级 direct 设备拿到独立 composite credential 后保存服务器/Wi-Fi/凭证，**等最后 BLE 响应发出后延时重启**进入自己的 NATS 连接。发现通道**没有 `prove`/挑战证明**，平台授权只发生在 ensure/issue。
+- **配对稳定性**：每次 BLE 连接成功后主动发 Security Request 恢复加密再接受加密写；对重复配对事件只接受不降低密钥长度/认证/Secure Connections 等级的绑定，删除冲突旧 bond 后重试。NimBLE 配置 `ble_hs_cfg.store_status_cb = ble_store_util_status_rr` 且 `CONFIG_BT_NIMBLE_MAX_BONDS=8`、`BT_NIMBLE_NVS_PERSIST=y`，避免满表拒配或重启丢绑定。
+- **配对冲突提示**：出厂清空 NVS 会删除设备侧 bond；若中心电脑仍保留旧配对导致写加密特征失败或报 `Peer removed pairing information`，先在电脑系统蓝牙设置里「忽略/忘记此设备」再重新添加。
+- 广播主包只放 flags + 128 位 Service UUID，完整名称放 Scan Response，避免超过 31 字节无法广播。
 
-也可通过 USB-Serial-JTAG 串口 REPL（提示符 `aic> `）下发配置并持久化到 NVS（namespace `aic_cfg`，写后自动重启干净生效）：
+## 串口 REPL 配置（开发联调）
+
+USB-Serial-JTAG 串口 REPL（提示符 `aic> `）配置写入 NVS namespace `aic_cfg` 并自动重启生效：
 
 ```text
 set_wifi <ssid> <password>
-set_server http://192.168.31.3:4002
-set_key <host_id>.<jwt>.<client_secret>
-set_rt_model qwen3.8-omni-flash-realtime
+set_server http://192.168.1.100:4000
+set_key <host_id>.<三段JWT>.<client_secret>
+set_rt_model <realtime 模型 custom_id 或 id>
 set_rt_agent aic
 show_cfg
 ```
 
-配置齐全且拿到 IP 后自动启动 `aic_client`（NATS 执行通道）与 `aic_realtime`（native PCM16 实时语音）并拉取核心 Agent 头像显示到圆屏；圆屏只显示核心 Agent 头像与名称、在线状态、用户转写、助手字幕和底部 host 短码/电量。
+串口明文下发明文凭证仅用于本地开发联调，生产配网优先走加密 BLE 通道。
 
-平台 `exec`（`_host` 为设备 ID）可调用的内置工具：
-- `sysinfo`：固件/堆/PSRAM/`dma_free`/`dma_largest`、IP/RSSI、`rt_model`/`rt_agent`/`rt_state`；
-- `board battery|info|volume|screen ...`：AXP2101 电量、音量、屏幕亮度与文字消息；
-- `voice status|mute|interrupt|ask --text "..."`：语音状态、麦克风静音、打断、发送文本触发 native 语音回复。
+## UI/UX、手势与交互规则（当前固件）
 
-### 本地 BSP 覆盖与中文字体
+- **视觉「深渊光环」**：纯黑 `#05080F` 底；最外层约 336px `lv_arc` 状态光环（40ms LVGL 定时器驱动，待机呼吸、聆听随麦电平、思考旋转弧、说话随输出电平、静音暗灰、异常琥珀）；中央约 156px 圆头像（libwebp 缩放解码 + 预乘 alpha 与圆形抗锯齿遮罩合成底色，避免透明像素残色发白/发粉）；16 槽 PSRAM 头像缓存池按版本化 `ico` URL 缓存预拉。中文字体主用 `lv_font_cjk_16`、时钟小名用 `lv_font_cjk_14`、大数字用 `montserrat_48`。
+- **专属对话按钮（唯一对话开关）**：头像/名字下方固定 `152×40` 胶囊按钮（`ui_set_conversation_active` 同步文案：「开始对话」/「结束对话」）。开机或切 Agent 后处于待机，不自动建会话/连语音 WS；点击该按钮进入对话，再点退出（关 WS 并调 `DELETE /api/ai/sessions/{id}` 释放云端会话）。**全屏背景轻点不触发对话**，避免横滑切头像或竖滑调音量误判。
+- **自动退出与表盘**：连续 5 分钟无真实用户语音输入（以 `user.speech.started`/`user.transcript.final` 计时，环境底噪与助手说话不续期）自动退出对话回待机；30s 无操作降背光到约 20%（触摸/语音恢复）；3 分钟无操作且 NATS 在线才切时钟页（UTC+8 基于 `/api/time` 偏移，触摸回主界面）。
+- **其它手势**（基于按下/抬起起点与位移阈值，不依赖 `LV_USE_GESTURE_RECOGNITION`）：左半区上下滑调音量 ±10、右半区上下滑调亮度 ±15（下限 10%，1s 左右防抖经 NVS 单写者落盘）；左右横滑循环切换 Agent 列表项并持久化 `rt_agent`；长按约 2s 请求软关机——插 USB 充电时提示先拔 USB 不做假断电，电池供电时拉高 GPIO47 保持 5.5s 触发硬断电（软关机超时未生效则恢复主界面并提示，绝不挂死 housekeeping）。
+- **空配置启动引导**：空 NVS 启动立即显示「请打开 ivec.ai / 设备页添加并连接」，不卡在启动动画或等 IP 事件；未配置点击不进入语音，未在线不自动跳时钟页。
+- **NVS 单写者纪律**：`housekeeping_task` 保持**内部 RAM 栈**并独占用户偏好 NVS 写入；LVGL 回调运行在 PSRAM 栈 worker 上，禁止在 LVGL 回调或 PSRAM 栈任务里直接写 NVS/flash。
+- 串口手势调试命令：`swipe <l|r|tap|vu_l|vd_l|vu_r|vd_r>`（`tap` 模拟专属对话按钮）。配网二维码尚未实现。
 
-- `components/smartring_plus` 由官方 BSP v1.1.2 vendor 而来（已从 `main/idf_component.yml` 移除 `viewesmart/smartring_plus` 避免重复链接）。改动：LVGL draw buffer 改为**内部 RAM 20 行双缓冲**（`SPI_WITHOUT_PSRAM_DEFAULT_CONFIG` + `buffer_height=20`），让 SPI 直接零拷贝发送，免掉每次 flush 在内部 RAM 临时申请 28KB bounce buffer 导致的 `ESP_ERR_NO_MEM`；LVGL worker 栈放 PSRAM（`stack_in_psram=true`）。
-- 中文字体：`lv_font_cjk_14.c` 由 NotoSansSC-Regular + `lv_font_conv`（`--size 14 --bpp 4 --format lvgl --no-compress --no-prefilter -r 0x20-0x7e --symbols <GB2312字符集>`）生成。**不要使用 LVGL 自带 `lv_font_source_han_sans_sc_16_cjk`**——它只是约 800 字的日/繁/简混合演示子集，大量简体字会显示方框。修改 UI 中文文案后跑 `python3 tests/check_font_coverage.py` 检查字形覆盖；生成工具与源字体在 mbp `/Users/veypi/workspace/esp/font-tools/`。
+## sdkconfig 与内存关键约束（勿回退）
 
-### sdkconfig 内存关键配置（勿回退）
+- `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=2048`：>2KB 普通分配优先 PSRAM。
+- `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y`（关闭 `MBEDTLS_INTERNAL_MEM_ALLOC`）+ `CONFIG_MBEDTLS_DYNAMIC_BUFFER=y`：否则每条 TLS 在内部 SRAM 占约 20KB+ 缓冲，BLE + 多路 WSS 并发会把内部 RAM 耗尽。
+- **栈分配分工**：纯网络/音频外设/后台 housekeeping 循环任务可用 PSRAM 栈（`MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT`）；**会擦写 flash/NVS 或调用 `vTaskDelete(NULL)` 自删的任务必须保持内部 RAM 栈**，PSRAM 栈任务退出走「挂起后由父生命周期回收/删除」。
+- **WebSocket 任务栈**：开启 `CONFIG_ESP_WS_CLIENT_TASK_STACK_IN_EXT_RAM=y`（同时放两个 WSS 任务时省去约 16KB 内部栈，否则云端并发建连可能 `Error create websocket task`）。LVGL worker 栈放 PSRAM 且约 16KB（`adapter_cfg.task_stack_size`）；头像解码任务钉在 CPU1，减少对 Wi-Fi/LVGL 所在 CPU0 的抢占。
+- **PSRAM 栈与 BLE 互斥资源**：NimBLE host 缓冲放外部 RAM（`CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y`）但任务 TCB 留内部 RAM；NATS supervisor 与 Realtime manager/callback 用 PSRAM 栈，Realtime 的 EventGroup/信号量/队列使用静态 PSRAM 存储与控制块；执行 flash/NVS 的 NATS worker 保持内部栈。Nearby 配置后的延时重启用内部栈 `housekeeping_task` 完成，不临时创建新栈任务。
+- **本地 BSP 修改**：`components/smartring_plus` 覆盖官方 BSP v1.1.2（已从 `main/idf_component.yml` 移除远端 `viewesmart/smartring_plus` 避免重复链接）：LVGL draw buffer 用内部 RAM 20 行双缓冲（`SPI_WITHOUT_PSRAM_DEFAULT_CONFIG` + `buffer_height=20`）避免 SPI DMA 内部 RAM bounce buffer 分配失败；软关机断电保持时长 `BOARD_PW_OFF_HOLD_MS` 调到 5500ms；LVGL worker 栈 PSRAM。
 
-- `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=2048`：>2KB 的普通 malloc 优先走 PSRAM。
-- `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y`（关闭 `MBEDTLS_INTERNAL_MEM_ALLOC`）+ `CONFIG_MBEDTLS_DYNAMIC_BUFFER=y`：IDF 默认强制把每条 TLS 约 20KB+ 缓冲分配在内部 SRAM，几条并发 TLS 就会吃光内部 RAM，必须挪到 PSRAM。
-- 内部栈只留给会碰 flash/NVS 擦写或 `vTaskDelete(NULL)` 自删路径的任务；纯网络/外设循环任务（`housekeeping`、`mic_task`、`speaker_task`、`avatar_fetch`）用 `xTaskCreateWithCaps(..., MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)` 分配 PSRAM 栈。
-- Nearby/NimBLE 用 `CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y` 把 host 分配放 PSRAM，任务 TCB 仍留内部 RAM。NATS supervisor 与 Realtime manager/callback 使用 PSRAM 栈，执行 flash/NVS 命令的 NATS worker 保持内部栈；任务退出后挂起并由父生命周期删除/复收，禁止 PSRAM 栈自删；`aic_client_start` 错误必须显式处理。Realtime 的 EventGroup、信号量、上下行队列与 32 条 `cb_msg` 队列全部使用静态 PSRAM 控制块/存储，避免 BLE + NATS 同时上线后内部 RAM 只剩几百字节。Nearby 配置后的 2 秒延时重启复用内部栈 `housekeeping_task`，不再临时创建重启任务。
+## 运行时稳定性与硬件注意点
 
-### 真机验证补充（2026-12-27 M2）
+- **半双工回声门控（无硬件 AEC 参考）**：扬声器播放期间及静音后 `ECHO_TAIL_MS`（约 900ms 房间混响保护窗）内，麦克风照常读 I2S 但**不向云端上行**音频块，防 server_vad 听到自身 TTS 自问自答。代价是播放中及刚停约 1 秒内不支持语音插话打断（约 1 秒后恢复拾音）。
+- **电池 + USB 热插拔的 Octal PSRAM 假死**：电池供电下拔插 USB 或 RTS 硬复位可能让 PSRAM 未彻底掉电而卡在启动早期（`mspi_init` 前后无应用输出、NATS 不上线）——**长按电源键约 4–5 秒彻底断电再冷启动**恢复。
+- **macOS 串口 DTR**：pyserial 显式 `dtr=False` 可能导致 USB-Serial-JTAG 收不到输出；读日志保持默认 DTR（或脚本默认配置），避免长期独占句柄跨复位悬挂。
+- **大 JSON / WSS 缓冲**：`esp_http_client` 带 JWT Bearer 请求头需足够 `buffer_size_tx`（默认 512 太小，JWT 场景用 ≥4096）；`esp_websocket_client` 回调里的 `d->fin` 是**整个 WS 帧的 FIN**（分片帧的每个 TCP 小块都可能 `fin=true`），判断消息收满必须同时满足 `d->payload_len <= end_off`（或按累计长度达到帧长判定），不能只看 `fin`；`xEventGroupWaitBits` 等待条件含断开/停止位时**不要**设 `xWaitForAllBits=pdTRUE`（否则断开位无法提前唤醒，必等满超时）。
+- **字库维护**：UI 新增中文文案后运行 `python3 esp/tests/check_font_coverage.py`（在 `esp/` 内则 `python3 tests/check_font_coverage.py`）检查字形覆盖。不要换用 LVGL 自带约 800 字演示子集 `lv_font_source_han_sans_sc_16_cjk`（大量简体字会方框）。重新生成字库需在本地准备好 NotoSansSC 与 `lv_font_conv` 工具链（工具链与原始备份镜像属于本机大文件，不入 Git 仓，也不把个人绝对路径写进文档）。
 
-- Realtime：`POST /api/ai/realtime`（只传 `model`、`agent_id`、`auto_tts`）→ `GET /api/ai/sessions/{id}/realtime` WSS（`Authorization: Bearer <前三段JWT>`）→ `session.ready driver=native in=16000 out=24000`；`voice ask` 实测 `speaker_samples_played` 增长、扬声器正常播放 native 回复；麦克风采样 I2S 48k 立体声转 16k 单声道持续上行。
-- 关键修复与教训：
-  1. `aic_realtime_init` 曾在 `free(cbuf)` 后才 `snprintf` 拼 `dc.auth_token`（指向 `cbuf` 内部）→ use-after-free 让 `Authorization: Bearer` 只剩堆元数据字节 `0x14`，Go HTTP 解析层直接回裸 `400 Bad Request`；务必先拼完再 `free(cbuf)`；
-  2. `esp_http_client` 的 Bearer 请求头缓冲受 `buffer_size_tx` 限制（默认 512 太小），带 JWT 的 HTTP 需 ≥4096/4096；
-  3. 头像 WebP 是 RGBA 且透明区藏有粉紫残色，必须**预乘 alpha 插值并与屏幕底色合成**，只读 RGB 会背景发粉、白衣服过曝；
-  4. 电池供电下拔插 USB / RTS 硬复位会让 Octal PSRAM 未掉电而卡死在应用启动 `mspi_init`（`cpu_start` 日志前无任何输出、NATS 不上线）——**必须长按电源键 4–5s 彻底断电冷启动一次**恢复；
-  5. macOS 上 pyserial 显式 `dtr=False` 会导致 USB-Serial-JTAG 收不到数据；读日志用默认 `DTR=1`，避免跨复位长期持有串口句柄。
-  6. `esp_websocket_client` 的 `d->fin` 是**整个 WS 帧的 FIN 位**（跨多个 TCP 块的大帧每一小块回调里 `fin` 都是 true），不能单独拿 `d->fin` 当消息完整判断——必须 `d->payload_len <= end_off`（当前帧收满）才交付 `handle_rt_json`，否则大 JSON 解析失败且按非零 `payload_offset` 错位拼接；同理 `xEventGroupWaitBits` 等待位掩码里含 `EV_WS_DISCONNECT`/`EV_STOP` 时严禁 `xWaitForAllBits=pdTRUE`（否则必等满超时）。
-- 回声抑制（无硬件 AEC 参考信号）：`audio_io` 采用半双工麦克风门控——扬声器未静音播放期间及静音后 `ECHO_TAIL_MS`（900ms 房间混响保护期）内，麦克风照常读取 I2S 但**不向云端上行**音频块，避免 server_vad 听到自身 TTS 回声造成自问自答循环。代价是扬声器发声期间及刚停约 1 秒内不支持语音插话打断（播完约 1 秒后正常拾音）。
+## 验证现状与边界
 
-### 产品 UI/UX（「深渊光环」方案，2026-12-28）
-
-- 视觉：纯黑 `#05080F`（清除 LVGL 默认主题渐变），**最外层 336px 整屏外框光环**（`lv_arc` 动画，40ms LVGL 定时器驱动：待机呼吸、聆听随麦克风电平跳动、思考旋转弧、说话随输出电平紫青律动、静音暗灰、异常琥珀橙）+ 中央 156px 圆形头像（libwebp `WebPDecoderConfig.use_scaling` 直接缩放解码 + 预乘 alpha 与圆形抗锯齿遮罩合成到屏幕底色）。头像有 **PSRAM 缓存池（16 槽）**：agents 列表拉取后按列表自带 `ico` URL（版本 URL 变化自动失效）后台预拉全部头像进缓存；横滑命中缓存时同毫秒秒切头像（不重复发 JSON 或图片请求），未命中插队优先拉当前选中项；名字 + 底部单焦点 2 行字幕（用户青色 / 助手白色，超时回落到状态词，不再常驻 `0009 BAT` 工程串）；顶部仅显示充电闪电 / 低电 / 静音微图标。
-- 字体：中文统一用 `lv_font_cjk_16`（GB2312 全量），`lv_font_cjk_14` 仅用于时钟页小名字；时钟大数字用内置 `montserrat_48`（`sdkconfig` 已开启）。
-- 空配置引导：启动后立即显示“请打开 ivec.ai / 设备页添加并连接”；不依赖永远不会到来的 IP 事件，未配置点对话按钮也不进入语音，只有 NATS 在线时才允许 3 分钟无操作后切到时钟页。
-- 手势（`ui.c` 在 `PRESSED`/`RELEASED` 按起点位置与位移阈值判定，不依赖未开启的 `LV_USE_GESTURE_RECOGNITION`）：
-  - **仅底部「开始对话」按钮 = 对话模式开关（2026-12-29 用户改定，废弃全屏轻点开关）**：头像/名字下方固定一个 `152×40` 胶囊按钮（y 中心 298），待机显示「开始对话」，对话中显示「结束对话」。开机或切换 Agent 后进入待机（不自动建会话/不连语音 WS，不消耗模型资源，字幕提示“点下方按钮开始对话”），点该按钮才进入对话；对话中再点它退出对话（关 WS 并调用 `DELETE /api/ai/sessions/{id}` 释放云端上游会话，回待机）。**全屏背景轻点不再触发任何对话动作**，避免横滑切头像、竖滑调音量时手势未满阈值被误判为轻点而误开对话。按钮 label 状态由 `enter_conversation`/`exit_conversation` 经 `ui_set_conversation_active` 同步。**连续 5 分钟没有真实用户语音输入**（以 `user.speech.started`/`user.transcript.final` 计时，环境底噪和助手说话不续期）自动退出对话回待机。静音控制保留在 `voice mute` 工具/命令；
-  - **左半区上下滑**：音量 ±10（弹数字+进度条，1s 防抖后写 NVS）；**右半区上下滑**：亮度 ±15（下限 10%，同样防抖持久化 `bright`）；
-  - **左右横滑**：循环切换 agents 列表中的下一个/上一个 Agent（只换当前头像与名字，不显示列表；`agent_ctrl` 后台拉取 `/api/ai/agents` 列表并调 `aic_realtime_set_agent` 重建会话、通知头像任务拉新头像，选中 `rt_agent` 持久化）；
-  - **长按 2 秒**（外圈进度环）：请求安全软关机。插着 USB 充电时不执行假断电而是提示“请先拔掉 USB”；电池供电下拉高 GPIO47 保持 **5.5s**（本地 BSP 将 `BOARD_PW_OFF_HOLD_MS` 从 3500 调到 5500，3.5s 在部分电源键芯片批次上偏临界不触发断电）模拟长按电源键；若仍返回（断电未生效）自动恢复主界面并提示“关机未生效，请重试”，绝不把 housekeeping 永久挂起卡死屏幕。
-  - 无操作 30s 自动降背光到 20%（触摸或语音活动恢复），无操作 3 分钟且空闲在线自动切到**时钟表盘页**（UTC+8 由 `/api/time` 偏移计算，秒进度外环；触摸即回主界面）。
-- NVS 单写者纪律：`housekeeping_task` 保持**内部 RAM 栈**并独占所有用户偏好 NVS 落盘；UI 回调在 LVGL worker（PSRAM 栈）上运行，禁止在 LVGL 回调或 PSRAM 栈任务里做 NVS 写入。
-- 内部 RAM 栈预算：WS 任务栈必须开 `CONFIG_ESP_WS_CLIENT_TASK_STACK_IN_EXT_RAM=y`（两个 WS 任务省 16KB 内部栈，否则云端 HTTPS/WSS 并发时出现 `Error create websocket task`）；LVGL worker 栈放 PSRAM 且大小为 16KB（`adapter_cfg.task_stack_size`）；头像解码任务钉在 CPU1 避免抢 Wi-Fi/LVGL 所在 CPU0。
-- 串口调试手势模拟：`swipe <l|r|tap|vu_l|vd_l|vu_r|vd_r>`（直接调用与触摸相同的 `ui_action_handler`；其中 `tap` 模拟底部对话按钮点击）。配网二维码暂未实现，后续纳入 `aic-pod` 统一设备发现流程设计。
-
-## 真机验证记录（2026-12-27）
-
-已在 VIEWE SmartRing Plus B V2（ESP32-S3 N16R8）上刷机并直连本地 **4002** 平台实测通过：
-
-- 设备记录名 `esp-smartring-plus`，平台 Host ID `2e0720b76a9d2696577e5f55d74ae2f40009`（短码 `0009`），`caps` 上报 `device_type="esp32"`、`device_info={os:"freertos",arch:"xtensa",num_cpu:2}`。
-- 平台 `last_seen` 心跳正常刷新，NATS 连接在线稳定。
-- 平台 AI `exec` 工具端到端实测：
-  - `sysinfo` 返回板子真实状态（固件版本、堆/PSRAM/Flash 大小、IP、RSSI），带 `stdin` 参数也完整传到；
-  - `commands` 返回内置命令清单；
-  - `sysinfo | grep chip` 返回 `unsupported` Fault（明确不支持 shell 管道）。
-- 实测踩坑修复记录：
-  1. NATS `CONNECT` 字段名必须是 **`auth_token`**（不是 `token`）；
-  2. HKDF 展开循环内 HMAC 密钥块从 32 字节 `prk` 读满 64 字节造成越界读栈——macOS 栈零页掩盖了问题，真机 Xtensa 暴露；已改为 32 字节后补零并将 ASan/UBSan 纳入常驻测试脚本；
-  3. 硬重启后平台首次 `Authorization Violation` 是平台 `probeHostExclusive` 对旧连接的探活互斥窗口，指数退避第二次重连即恢复在线。
-
-## 当前边界与下一步
-
-- 串口 REPL 明文下发凭证仅用于开发联调；`aic_nearby` 已提供 BLE 加密配置通道，可写回 Wi-Fi + server_origin + credential。长期凭证持久化到 NVS，重复 Nearby 配置复用 Host 并续期，不执行 Reset。
-- 语音对话走独立的 `aic_realtime` 组件直连 AIC Realtime WS（`driver` 由云端按 `model` kind 派生为 `native`，流式 PCM16），不在 `aic_client` 内耦合音频或 UI。
-- 协议与版本字段：CONNECT `name` 固定上报 `aic/1/<host_id>`（协议版本 `1`），caps 上报 `client_version`（默认 `CONFIG_AIC_CLIENT_DEFAULT_VERSION`，纯展示原样上报），以 `device_type="esp32"` 标识设备形态。
-- 原始 16MB 小智固件完整备份保留在 `/Users/veypi/workspace/esp/backup/smartring-plus-full-16MB.bin`，可随时刷回。
+- 已在 VIEWE SmartRing Plus B V2（ESP32-S3 N16R8）实测通过：NimBLE 配网（macOS/Windows 中心）、独立 Host NATS 连接与心跳、`sysinfo`/`board`/`voice` 经平台 `exec` 调用、native Realtime 语音上下行播放与回声门控、圆屏头像缓存与专属对话按钮交互、BLE 配对重连与 NVS 持久化。
+- ESP 固件与平台后端有**接入协议绑定**：线上 CONNECT `name` 形如 `aic/1/<host_id>`（数值版本须满足服务端 `>= min` 门禁），内层工具信封 `protocol` 为 `AIC_PROTOCOL_NAME`（`ToolProtocol` 族标签 `"aic/1"`）、HMAC 前缀 `"aic/1\n"`，而 BLE 近场**外层**配网协议为 `AIC_NEARBY_PROTOCOL`（`"aic_nearby/1"`，`relay` 响应外层 `protocol` 恒为近场值，工具 `Response` 嵌在外层 `response` 字段）。旧固件用旧标签无法连新平台或验签，升级后端前必须先刷入新固件；配置的是同一台平台地址 Wi-Fi 可达的域名或 IP（本机 loopback 地址只作客户端 LAN 建议，可由用户覆盖）。
+- `aic_realtime` 与 `aic_client` 解耦：语音走独立 native Realtime 会话（平台按模型 kind 派生 native/chat driver，固件按 native PCM16 处理），不在 NATS 执行通道里传音频。

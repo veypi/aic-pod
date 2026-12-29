@@ -7,6 +7,7 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "aic_sha256.h"
+#include "aic_protocol.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 
@@ -159,17 +160,24 @@ static cJSON *handle_message(const uint8_t *data, size_t len) {
         cJSON_AddBoolToObject(response, "ok", ok == 0);
         if (ok != 0) cJSON_AddStringToObject(response, "error", "device configuration storage failed");
     } else if (strcmp(op->valuestring, "relay") == 0) {
-        /* ESP currently provisions as a direct NATS host. Attached execution is exposed
-         * by the shared relay contract, not faked by running the request on the parent. */
-        cJSON_AddStringToObject(response, "protocol", "hosts_nats/3");
+        /* ESP currently provisions as a direct NATS host. Outer response keeps
+         * AIC_NEARBY_PROTOCOL in "protocol" and nests the tool protocol.Response
+         * under "response" (its inner protocol is AIC_PROTOCOL_NAME / ToolProtocol). */
         cJSON *request = cJSON_GetObjectItemCaseSensitive(root, "nats_request");
-        cJSON *tool = cJSON_GetObjectItemCaseSensitive(request, "request");
+        cJSON *tool = cJSON_IsObject(request) ? cJSON_GetObjectItemCaseSensitive(request, "request") : NULL;
         cJSON *id = cJSON_IsObject(tool) ? json_string(tool, "request_id") : NULL;
-        cJSON_AddStringToObject(response, "request_id", id ? id->valuestring : "");
-        cJSON *fault = cJSON_CreateObject();
-        cJSON_AddStringToObject(fault, "code", "unsupported");
-        cJSON_AddStringToObject(fault, "message", "ESP attached execution is not configured");
-        cJSON_AddItemToObject(response, "error", fault);
+        cJSON *tool_resp = cJSON_CreateObject();
+        if (tool_resp) {
+            cJSON_AddStringToObject(tool_resp, "protocol", AIC_PROTOCOL_NAME);
+            cJSON_AddStringToObject(tool_resp, "request_id", id ? id->valuestring : "");
+            cJSON *fault = cJSON_CreateObject();
+            if (fault) {
+                cJSON_AddStringToObject(fault, "code", "unsupported");
+                cJSON_AddStringToObject(fault, "message", "ESP attached execution is not configured");
+                cJSON_AddItemToObject(tool_resp, "error", fault);
+            }
+            cJSON_AddItemToObject(response, "response", tool_resp);
+        }
     } else {
         cJSON_AddBoolToObject(response, "ok", 0);
         cJSON_AddStringToObject(response, "error", "unknown nearby operation");

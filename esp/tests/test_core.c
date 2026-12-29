@@ -232,6 +232,31 @@ static void test_nats_wire(void) {
     CHECK(aic_nats_format_connect_name(cname, sizeof(cname), "esp-inst-1") > 0);
     CHECK(aic_nats_build_connect(conn, sizeof(conn), cname, "jwt.jwt.jwt") > 0);
     CHECK(strstr(conn, "\"name\":\"aic/1/esp-inst-1\"") != NULL);
+
+    /* 信封族主版本与完整版本标签去 "aic/" 后的主版本数字段一致 */
+    CHECK(strncmp(AIC_CONNECT_PROTOCOL_VERSION, "aic/", 4) == 0);
+    const char cver_label[] = AIC_CONNECT_PROTOCOL_VERSION;
+    const char *cver_num = cver_label + 4;
+    size_t major_len = strcspn(cver_num, ".");
+    CHECK(strncmp(AIC_PROTOCOL_NAME, "aic/", 4) == 0);
+    CHECK(strncmp(&AIC_PROTOCOL_NAME[4], cver_num, major_len) == 0);
+    CHECK(strlen(&AIC_PROTOCOL_NAME[4]) == major_len);
+    CHECK(AIC_PROTOCOL_HMAC_PREFIX_LEN == strlen(AIC_PROTOCOL_HMAC_PREFIX));
+
+    /* 完整标签数值协议版本比较（client >= min；要求带 aic/ 前缀） */
+    CHECK(aic_protocol_version_label_valid("aic/1"));
+    CHECK(aic_protocol_version_label_valid("aic/1.1"));
+    CHECK(!aic_protocol_version_label_valid("1.1"));
+    CHECK(!aic_protocol_version_label_valid("aic/v1"));
+    CHECK(aic_protocol_version_at_least("aic/1", "aic/1"));
+    CHECK(!aic_protocol_version_at_least("aic/1", "aic/1.1")); /* min=aic/1.1 时 aic/1 进不来 */
+    CHECK(aic_protocol_version_at_least("aic/1.2", "aic/1.1"));
+    CHECK(aic_protocol_version_at_least("aic/1.10", "aic/1.2"));
+    CHECK(aic_protocol_version_at_least("aic/1", "aic/1.0"));
+    CHECK(!aic_protocol_version_at_least("1", "aic/1"));
+    CHECK(!aic_protocol_version_at_least("aic/1", "1"));
+    CHECK(!aic_protocol_version_at_least("aic/1..2", "aic/1"));
+    CHECK(!aic_protocol_version_at_least("aic/1.", "aic/1"));
     CHECK(strstr(conn, "\"auth_token\":\"jwt.jwt.jwt\"") != NULL);
 
     /* Strict response JSON builders */

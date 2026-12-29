@@ -21,7 +21,7 @@ import (
 
 func callTool(t *testing.T, c *Client, ctx context.Context, caller protocol.Caller, r protocol.Request) protocol.Response {
 	t.Helper()
-	r.Protocol = protocol.RtcProtocol
+	r.Protocol = protocol.ToolProtocol
 	return c.HandleTool(ctx, caller, r)
 }
 

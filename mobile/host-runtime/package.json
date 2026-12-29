@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Shared JS Host runtime for iOS and HarmonyOS shells (hosts_nats/3 + QuickJS WASM exec sandbox).",
+  "description": "Shared JS Host runtime for iOS and HarmonyOS shells (protocol aic/1 + QuickJS WASM exec sandbox).",
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node --max-old-space-size=1024 --test test/*.test.js"

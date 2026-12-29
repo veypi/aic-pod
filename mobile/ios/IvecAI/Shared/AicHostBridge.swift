@@ -3,7 +3,7 @@
 //  aic-pod · mobile/ios
 //
 //  网页与原生壳之间的统一桥：window.aicHost。
-//  协议（能力、方法、事件）见 aic-pod/docs/development/client-bridge.md §七。
+//  协议（能力、方法、事件）见 aic-pod/docs/reference/client-bridge.md。
 //  旧的 ShellBridge 消息（auth.token / auth.signedOut / page.error）不再保留。
 //
 

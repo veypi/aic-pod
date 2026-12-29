@@ -2,23 +2,39 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   parseDeviceCredential, natsVerify, natsRelayVerify, natsSign, decodeEnvelopeBytes, connectClientName, parseConnectProtocolVersion,
+  protocolVersionAtLeast, isProtocolUpgradeRequired, isProtocolVersionLabel, TOOL_PROTOCOL, CONNECT_PROTOCOL_VERSION,
 } from "../src/protocol.js";
 import { deriveKTool } from "../src/crypto.js";
 
 const KTOOL = "lmxaIVI5gvaf-gE8JIxAoisq_vjdKcMd8LZ8at6ImKo";
 const HOST_ID = "0123456789abcdef0123456789abcdef0001";
 const UID = "0123456789abcdef0123456789abcdef";
-const R1 = JSON.parse('{"host_id":"0123456789abcdef0123456789abcdef0001","subject":"u.0123456789abcdef0123456789abcdef.h.host_0123456789abcdef0123456789abcdef0001.tools.req","caller":"0123456789abcdef0123456789abcdef","origin":"sess_1","authorization_until_ms":1767201800000,"nonce":"n_abc123","deadline_ms":1767200300000,"request":{"protocol":"hosts_nats/3","request_id":"r_1","action":"exec","exec":{"script":"return await phone.battery();","stdin":"abc","wait_ms":30000},"timeout_ms":35000},"signature":"lQILLq67i_ohYCjZTfmmVjnYEFvirFpO2KrknvX8qzg"}');
-const R2 = JSON.parse('{"host_id":"0123456789abcdef0123456789abcdef0001","subject":"u.0123456789abcdef0123456789abcdef.h.host_0123456789abcdef0123456789abcdef0001.tools.req","caller":"0123456789abcdef0123456789abcdef","origin":"sess_2","scope":"fs","authorization_until_ms":1767201800000,"nonce":"n_abc123","deadline_ms":1767200300000,"request":{"protocol":"hosts_nats/3","request_id":"r_2","action":"fs","fs":{"method":"text","action":"read","args":{"path":"/notes/a.txt","offset":10,"limit":50}},"timeout_ms":15000},"signature":"By_DA8EHrBXMnmJwtuqGjLaIsVOFm3LGHGCkcr_3f8Y"}');
+const R1 = JSON.parse('{"host_id":"0123456789abcdef0123456789abcdef0001","subject":"u.0123456789abcdef0123456789abcdef.h.host_0123456789abcdef0123456789abcdef0001.tools.req","caller":"0123456789abcdef0123456789abcdef","origin":"sess_1","authorization_until_ms":1767201800000,"nonce":"n_abc123","deadline_ms":1767200300000,"request":{"protocol":"aic/1","request_id":"r_1","action":"exec","exec":{"script":"return await phone.battery();","stdin":"abc","wait_ms":30000},"timeout_ms":35000},"signature":"7FtykdzEHLaqY8UFh52SZ_fSxoLJYQJZFnsW5RHHU1A"}');
+const R2 = JSON.parse('{"host_id":"0123456789abcdef0123456789abcdef0001","subject":"u.0123456789abcdef0123456789abcdef.h.host_0123456789abcdef0123456789abcdef0001.tools.req","caller":"0123456789abcdef0123456789abcdef","origin":"sess_2","scope":"fs","authorization_until_ms":1767201800000,"nonce":"n_abc123","deadline_ms":1767200300000,"request":{"protocol":"aic/1","request_id":"r_2","action":"fs","fs":{"method":"text","action":"read","args":{"path":"/notes/a.txt","offset":10,"limit":50}},"timeout_ms":15000},"signature":"h4flr30MWU6jKteMvvXkMBQ_tv_W0zwzUpEIaxrFPtg"}');
 
 test("CONNECT protocol name format matches Go ConnectClientName contract", () => {
   const name = connectClientName(HOST_ID);
   assert.equal(name, `aic/1/${HOST_ID}`);
-  assert.equal(parseConnectProtocolVersion(name), "1");
-  assert.equal(parseConnectProtocolVersion("aic/2/custom-instance/sub"), "2");
-  for (const bad of ["", "aic/1", "aic//x", "aic/1/", "host-aic-1", "aic/1/my device", " aic/1/x"]) {
+  assert.equal(CONNECT_PROTOCOL_VERSION, "aic/1");
+  assert.equal(TOOL_PROTOCOL, "aic/1");
+  assert.equal(parseConnectProtocolVersion(name), "aic/1");
+  assert.equal(parseConnectProtocolVersion("aic/2/custom-instance/sub"), "aic/2");
+  for (const bad of ["", "aic/1", "aic//x", "aic/1/", "host-aic-1", "aic/1/my device", " aic/1/x", "aic/v1/x", "aic/1..2/x"]) {
     assert.throws(() => parseConnectProtocolVersion(bad));
   }
+});
+
+test("protocol version labels use aic/ prefix and numeric segment comparison", () => {
+  assert.equal(protocolVersionAtLeast("aic/1", "aic/1"), true);
+  assert.equal(protocolVersionAtLeast("aic/1", "aic/1.1"), false); // min=aic/1.1 时 aic/1 进不来
+  assert.equal(protocolVersionAtLeast("aic/1.1", "aic/1.1"), true);
+  assert.equal(protocolVersionAtLeast("aic/1.2", "aic/1.1"), true);
+  assert.equal(protocolVersionAtLeast("aic/1.10", "aic/1.2"), true);
+  assert.equal(protocolVersionAtLeast("1", "aic/1"), false);
+  assert.equal(protocolVersionAtLeast("aic/1", "1"), false);
+  assert.equal(isProtocolVersionLabel("aic/1.1"), true);
+  assert.equal(isProtocolVersionLabel("1.1"), false);
+  assert.equal(isProtocolVersionLabel("aic/v1"), false);
 });
 
 test("DeriveKTool matches Go HKDF-SHA256 vector", async () => {
@@ -50,8 +66,8 @@ test("NatsVerify matches Go HTML-escaped canonical JSON (script with < > & U+202
     host_id: HOST_ID,
     subject: `u.${UID}.h.host_${HOST_ID}.tools.req`,
     caller: UID, origin: "sess_live_1", authorization_until_ms: 1767201800000, nonce: "n_escape", deadline_ms: 1767200015000,
-    request: { protocol: "hosts_nats/3", request_id: "r_escape", action: "exec", exec: { script: 'if (a < b && a > 0) return "\u2028ok\u2029";', wait_ms: 15000 }, timeout_ms: 15000 },
-    signature: "glb7bQRXQPMVqFDfqAeA02RJagym7595UF0pdF1kuX0",
+    request: { protocol: "aic/1", request_id: "r_escape", action: "exec", exec: { script: 'if (a < b && a > 0) return "\u2028ok\u2029";', wait_ms: 15000 }, timeout_ms: 15000 },
+    signature: "HcVL_phvA_ik5fRj1DFZj3Exz6UdUdMwenoNlVW1TZs",
   };
   const env = decodeEnvelopeBytes(JSON.stringify(obj));
   await natsVerify("test-escape-k-tool", HOST_ID, env.subject, env, 1767200000000);
@@ -63,7 +79,7 @@ test("NatsRelayVerify binds child target and parent route", async () => {
     host_id: child, relay_host_id: HOST_ID,
     subject: `u.${UID}.h.host_${HOST_ID}.tools.req`, caller: UID,
     authorization_until_ms: 1767201800000, nonce: "n_relay", deadline_ms: 1767200300000,
-    request: { protocol: "hosts_nats/3", request_id: "r_relay", action: "exec", exec: { script: "return 1" } },
+    request: { protocol: "aic/1", request_id: "r_relay", action: "exec", exec: { script: "return 1" } },
   };
   const signed = await natsSign(KTOOL, unsigned);
   const env = decodeEnvelopeBytes(JSON.stringify(signed));

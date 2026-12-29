@@ -188,13 +188,17 @@ func (s *Service) Configure(ctx context.Context, device Device, req ConfigureReq
 		credential = connection.HostID + "." + parsed.Credential
 	}
 	var applied struct {
-		OK bool `json:"ok"`
+		Protocol string `json:"protocol"`
+		OK       bool   `json:"ok"`
 	}
 	if err = channel.Exchange(ctx, map[string]any{
 		"protocol": protocol.NearbyProtocol, "op": "apply", "server_origin": req.ServerOrigin,
 		"credential": credential, "parent_host_id": req.ParentHostID, "network": req.Network,
 	}, &applied); err != nil {
 		return nil, err
+	}
+	if applied.Protocol != protocol.NearbyProtocol {
+		return nil, fmt.Errorf("device returned invalid nearby apply protocol %q", applied.Protocol)
 	}
 	if !applied.OK {
 		return nil, fmt.Errorf("device rejected nearby configuration")
@@ -218,7 +222,7 @@ func capsFromHello(hostID string, hello Hello) *protocol.Caps {
 	actions := []string{} // 未显式声明前不替附属设备宣称 fs 全集
 	caps := &protocol.Caps{
 		HostID:        hostID,
-		ToolProtocols: []string{protocol.NatsProtocol},
+		ToolProtocols: []string{protocol.ToolProtocol},
 		ClientVersion: firstNonEmpty(hello.ClientVersion, hello.Version),
 		DeviceType:    hello.ClientType,
 		Hostname:      firstNonEmpty(hello.Hostname, hello.ClientName),
@@ -235,7 +239,7 @@ func defaultAttachedCaps(hostID string) *protocol.Caps {
 	actions := []string{}
 	return &protocol.Caps{
 		HostID:        hostID,
-		ToolProtocols: []string{protocol.NatsProtocol},
+		ToolProtocols: []string{protocol.ToolProtocol},
 		FS:            protocol.FSCaps{Actions: &actions},
 	}
 }
@@ -346,19 +350,23 @@ func (r *Relay) HandleNearbyNATS(ctx context.Context, request protocol.NatsReque
 	channel := r.channels[request.HostID]
 	r.mu.Unlock()
 	if channel == nil {
-		return protocol.Reply(protocol.NatsProtocol, request.Request.ID, nil,
+		return protocol.Reply(protocol.ToolProtocol, request.Request.ID, nil,
 			protocol.Fail("unavailable", "Attached device is not connected to this parent"))
 	}
-	var response protocol.Response
+	var envelope struct {
+		Protocol string             `json:"protocol"`
+		Response *protocol.Response `json:"response"`
+	}
 	if err := channel.Exchange(ctx, map[string]any{
 		"protocol": protocol.NearbyProtocol, "op": "relay", "nats_request": request,
-	}, &response); err != nil {
+	}, &envelope); err != nil {
 		r.Detach(request.HostID)
-		return protocol.Reply(protocol.NatsProtocol, request.Request.ID, nil, err)
+		return protocol.Reply(protocol.ToolProtocol, request.Request.ID, nil, err)
 	}
-	if response.Protocol != protocol.NatsProtocol || response.ID != request.Request.ID {
-		return protocol.Reply(protocol.NatsProtocol, request.Request.ID, nil,
-			protocol.Fail("internal", "Attached device returned an invalid response identity"))
+	if envelope.Protocol != protocol.NearbyProtocol || envelope.Response == nil ||
+		envelope.Response.Protocol != protocol.ToolProtocol || envelope.Response.ID != request.Request.ID {
+		return protocol.Reply(protocol.ToolProtocol, request.Request.ID, nil,
+			protocol.Fail("internal", "Attached device returned an invalid response envelope"))
 	}
-	return response
+	return *envelope.Response
 }

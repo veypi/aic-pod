@@ -2,7 +2,7 @@
 //  NearbyFraming.swift
 //  aic-pod · mobile/ios
 //
-//  hosts_nearby/1 BLE 分片：8 字节头 + JSON payload。
+//  aic_nearby/1 外层配置通道 BLE 分片：8 字节头 + JSON payload。
 //  头 = version(1) / reserved(1) / message_id(2) / offset(2) / total(2)，整数均大端。
 //
 

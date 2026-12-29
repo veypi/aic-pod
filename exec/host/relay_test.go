@@ -15,7 +15,7 @@ type testNearbyRelay struct{ seen *protocol.NatsRequest }
 
 func (r *testNearbyRelay) HandleNearbyNATS(_ context.Context, request protocol.NatsRequest) protocol.Response {
 	r.seen = &request
-	return protocol.Reply(protocol.NatsProtocol, request.Request.ID, map[string]any{"relayed": true}, nil)
+	return protocol.Reply(protocol.ToolProtocol, request.Request.ID, map[string]any{"relayed": true}, nil)
 }
 
 func TestHandleNATSRelayNeverFallsBackToLocalExecution(t *testing.T) {
@@ -27,7 +27,7 @@ func TestHandleNATSRelayNeverFallsBackToLocalExecution(t *testing.T) {
 		HostID: "child_1", RelayHostID: "host_1", Subject: subject, Caller: "owner",
 		Nonce: "relay-nonce", Deadline: time.Now().Add(time.Minute).UnixMilli(),
 		AuthorizationUntil: time.Now().Add(2 * time.Minute).UnixMilli(),
-		Request: protocol.Request{Protocol: protocol.NatsProtocol, ID: "relay-request", Action: protocol.ActionExec,
+		Request: protocol.Request{Protocol: protocol.ToolProtocol, ID: "relay-request", Action: protocol.ActionExec,
 			Exec: &protocol.ExecPayload{Script: "exit 99"}},
 	}
 	protocol.NatsSign("test-key", &envelope)

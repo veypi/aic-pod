@@ -7,11 +7,12 @@
 extern "C" {
 #endif
 
-/* 接入协议版本（独立于 client_version 软件版本与 tool_protocols 能力标签），
- * 在 CONNECT name = "aic/<version>/<instance>" 中声明，平台在鉴权阶段校验。 */
-#define AIC_CONNECT_PROTOCOL_VERSION "1"
+/* 平台要求的最低接入协议完整版本标签（形如 "aic/1" / "aic/1.1"），CONNECT name =
+ * "<AIC_CONNECT_PROTOCOL_VERSION>/<instance>"（如 "aic/1/<host_id>"）；服务端剥掉 aic/ 后
+ * 数值比较 client >= min，低于该值拒连。min=aic/1.1 时 aic/1 客户端被拒。 */
+#define AIC_CONNECT_PROTOCOL_VERSION "aic/1"
 
-/* Format "aic/<AIC_CONNECT_PROTOCOL_VERSION>/<instance>" into out. Returns byte len or 0. */
+/* Format "<AIC_CONNECT_PROTOCOL_VERSION>/<instance>" (e.g. "aic/1/<inst>") into out. Returns byte len or 0. */
 int aic_nats_format_connect_name(char *out, size_t cap, const char *instance);
 
 /* Pure-C incremental NATS text protocol stream parser + command builders.

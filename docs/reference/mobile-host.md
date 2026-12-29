@@ -1,24 +1,24 @@
 # 移动端 JS Host 执行端与原生桥契约
 
-适用端：iOS（WKWebView）与 HarmonyOS（ArkWeb）。Android 不在本期范围。
-本文件是移动端本地执行端的唯一契约源；JS 包内的 `mobile/host-runtime/README.md` 只讲打包与测试。
+适用端：iOS（WKWebView 隐藏页）与 HarmonyOS（ArkWeb 隐藏页）。Android 不在本期范围。线信封 `protocol` 值（`ToolProtocol`，当前 `"aic/1"`）、CONNECT 完整版本标签（`ConnectProtocolVersion`）与升级发现的权威定义见 [hosts-tools.md](hosts-tools.md)「协议版本、信封标签与升级发现」。
+本文件是移动端本地 JS 执行端的唯一契约源；移动端原生壳产品/登录流程见 [mobile.md](mobile.md)，工作区网页 `window.aicHost` 桥见 [client-bridge.md](client-bridge.md)，近场配置见 [nearby.md](nearby.md)。JS 包内 `mobile/host-runtime/README.md` 只讲打包与测试。
 
 ## 一、定位与架构
 
-- 移动端是真实物理 Host：36 位 `host_id`、`hosts_nats/3`、`exec`/`fs`/`cancel` 动作、K_tool HMAC-SHA256 签名验签、caps v2 与 presence 心跳。
+- 移动端是真实物理 Host：36 位 `host_id`、统一协议标识 `"aic/1"`（`ToolProtocol`）、`exec`/`fs`/`cancel` 动作、K_tool HMAC-SHA256 签名验签、caps v2 与 presence 心跳。
 - **执行器与壳同进程、同生命周期**（参考 Desktop 内嵌执行层，区别只是可用窗口）：由壳持有一个**独立的隐藏 WebView**（不是工作区 WebView，不加载平台页面，使用无持久 Cookie 的存储配置），生命周期归壳（登录/恢复 ready 后启动，登出/切服/换号停止）。不启动独立守护进程、不监听本地端口。
 - 隐藏 WebView 加载安装包内的单文件 `mobile-host.html`（内联 IIFE JS，内嵌 `nats-core` 浏览器客户端 `wsconnect` 与 `quickjs-emscripten` 单文件 WASM 变体，**不发任何外部脚本/模块/WASM 网络请求**）。
 - `exec.script` 是一段 **JS async 函数体**，在每次调用新建的 **QuickJS WASM Runtime + Context** 中执行（内存 64MiB / 栈 512KiB 上限 + interrupt handler 超时/取消）。沙箱内无 DOM、无 fetch、无 WebSocket、无宿主对象引用；只有注入的 JSON 桥函数。
 - 退后台被系统挂起、App 被杀或断网即离线（复用平台 40s `last_seen` 新鲜度判定与 `$SYS` 断连即离线），不伪造在线或后台定时能力。可靠后台调度仍以服务端任务兜底。
 - caps 声明：
-  - `tool_protocols: ["hosts_nats/3"]`（不启用 RTC 直连）
-  - `exec_lang: "js"`（`protocol.Caps.ExecLang` 新增可选字段，缺省/空 = `"vsh"`，存量 Pod 零变化）
+  - `tool_protocols: ["aic/1"]`（即 `TOOL_PROTOCOL`，不启用 RTC 直连）
+  - `exec_lang: "js"`（`protocol.Caps.ExecLang` 可选字段，缺省/空 = `"vsh"`）
   - `device_type: "ios"` 或 `"harmonyos"`，`client_version` 为 App 自报版本（原样入库展示，平台不校验格式）
   - `fs.actions: ["read","write","edit","ls","rg"]`（启用 fs 时）
-  - **不声明 `Mgmt`**（不开启 `/api/hosts/{id}/proxy` HTTP 文件代理；AI `exec`/`fs` 走标准 NATS `hosts_nats/3`）
+  - **不声明 `Mgmt`**（不开启 `/api/hosts/{id}/proxy` HTTP 文件代理；AI `exec`/`fs` 走标准 NATS 签名信封，protocol 为 `"aic/1"`）
 - 平台侧表现：
   - `host_list` 的 `caps` 列对 JS Host 显示 `fs,exec[js]`（不虚报 `commands/bg/grant/skill/mcp`），`type` 列显示 `ios`/`harmonyos`。
-  - **接入协议版本在 CONNECT 声明并鉴权拒连**：JS 客户端 `wsconnect` 的 `name` 传 `connectClientName(hostID)`（形如 `aic/1/<host_id>`，对应 `protocol.ConnectProtocolVersion = "1"`）；`natsauth.authorizeDeviceKey` 在请求连接权限（鉴权）阶段校验，协议版本不符直接拒连，不进入 caps 阶段。平台不再做 `MinPodVersion`/客户端版本门禁，`client_version` 原样写入 `hosts.version` 展示。
+  - **接入协议版本在 CONNECT 声明并按完整标签数值门禁 `client >= server.min`**：JS 客户端 `wsconnect` 的 `name` 传 `connectClientName(hostID)`（返回 `${CONNECT_PROTOCOL_VERSION}/${hostID}`，当前线上形如 `aic/1/<host_id>`，未来 `CONNECT_PROTOCOL_VERSION` 改为 `"aic/1.1"` 时线上即为 `aic/1.1/<host_id>`）。常量 `CONNECT_PROTOCOL_VERSION`（当前 `"aic/1"`）与 Go `protocol.ConnectProtocolVersion` 同义；门禁函数 `protocolVersionAtLeast` 与 `parseConnectProtocolVersion` 的返回/入参都使用带 `aic/` 前缀的完整标签（裸数字非法）。平台在鉴权阶段要求 `client >= min`：`min="aic/1.1"` 时客户端 `aic/1` 被拒，`aic/1.1`/`aic/1.2` 放行。平台不做软件版本门禁，`client_version` 原样写入 `hosts.version` 展示。
   - `exec` 工具预检与执行：`ExecLang(hostID)=="js"` 时跳过 vsh `execution.Analyze`（JS 方言无脚本内 `grant` 命令），`Preflight` 与 `Run` 均拒绝 `nosandbox:true`。`exec.Spec` 与 `script`/`stdin` schema 已说明 `exec[js]` 脚本形态。
   - 身份注入：`AIC_USERID` / `AIC_SESSIONID` / `AIC_STDIN` 为沙箱内字符串常量，来自已认证签名信封（非脚本参数）。
 
@@ -43,7 +43,7 @@
   "deviceType": "ios | harmonyos",
   "deviceName": "展示名",
   "hostname": "hostname/设备名",
-  "version": "v0.1.0",
+  "version": "<App 版本>",
   "numCpu": 8,
   "arch": "arm64"
 }
@@ -61,7 +61,7 @@ JS → 原生：
 {"type": "invoke", "id": "c_1", "method": "battery", "params": {}}
 {"type": "reply", "id": "c_1", "ok": true, "result": {}}
 {"type": "reply", "id": "c_1", "ok": false, "error": {"code": "permission_denied", "message": "..."}}
-{"type": "status", "status": {"state": "online", "host_id": "...", "online": true, "exec_lang": "js"}}
+{"type": "status", "status": {"state": "online", "host_id": "...", "online": true, "exec_lang": "js", "upgrade_required": false}}
 {"type": "stop"}
 ```
 
@@ -70,6 +70,14 @@ JS → 原生：
 - `stop(): string`（断开 NATS、中止在途脚本、停 JS 定时器）
 - `tick(): string`（检查 presence/对时/断线重连）
 - `statusJSON(): string`
+
+状态对象通用字段：`state`、`host_id`、`online`、`exec_lang`、`active_runs`、`upgrade_required`（布尔）；出错时附 `last_error` 字符串，凭证类错误才附 `credential_invalid=true`。
+
+**协议过旧确认与 `upgrade_required` 状态闭环**：
+
+- 触发条件：连接失败文本含 `protocol_upgrade_required` 标记，或属于凭证类连接错误时由 JS 用 `fetch(serverOrigin + "/api/nc/protocol", {cache:"no-store"})`（5s 超时）查询公开端点。仅当返回的 `min_protocol_version` 通过 `isProtocolVersionLabel`（完整 `"aic/x.y"` 标签）且本地 `protocolVersionAtLeast(CONNECT_PROTOCOL_VERSION, minVer)` 为 false 时判升级；接口 404/超时/返回裸数字或坏格式一律返回 null 并回落普通重试，不误锁升级。
+- 确认过旧时：置 `upgradeRequired=true`、清退避定时器，发出 `state:"error"`、`upgrade_required:true`、`last_error:"客户端协议版本过旧，请升级客户端（服务端要求协议 >= aic/1.1，当前客户端协议为 aic/1）"` 的 status（该中文文案不含凭证错误关键词，`credential_invalid` 为 false）。`ensureConnected`、`tick()` 与连接关闭回调都检查 `upgradeRequired`，**不再自动重连**；`start(config)` 重新启动时会先 `stop()` 并把 `upgradeRequired` 重置为 `false`。
+- 原生壳对 `type:"status"` 的当前处理：iOS `MobileHostRuntime.swift` 存入 `lastStatus` 并打 debug 日志（`statusJSON()` 可读出 `upgrade_required`）；鸿蒙 `MobileHostController.ets` 缓存 `lastStatusJSON`、调用 `onStatusChange` 回调，仅在 `state=="error" && credential_invalid===true` 时触发 `scheduleCredentialRecovery()`。**两端原生界面目前均未专门读取 `upgrade_required` 弹升级弹窗**——状态数据面已具备，原生可见提示展示列为待办（见 `../development/todo.md`）。
 
 运行期连接失败统一由 JS Host 进入指数退避并发出 `error/retrying`；`error` 中的
 `credential_invalid=true` 表示鉴权失败，iOS/鸿蒙原生据此接管一次强制 Issue。forceIssue 在同一次
@@ -122,9 +130,9 @@ JS 侧 `src/fs-text.js` 在这 7 个原语上实现 `fs` 工具 `Method="text"` 
 
 ## 五、线上分发、结果与取消细节
 
-- Host 订阅 `u.{uid}.h.host_{hostID}.>`（唯一订阅，契合 host JWT `Sub.Allow`）；收到 `*.tools.req` 后按 `protocol.Decode` 等价严格字段校验 → 校准平台时钟 `NatsVerify`（canonical JSON 字段序 + Go `EscapeHTML` 转义对齐）→ `caller == uid` → nonce 去重 → `dispatch`。回复用 `msg.respond`（nats.js 发布到 `msg.reply`，契合 ResponsePermission，无需额外 inbox 订阅权限）。
+- Host 订阅 `u.{uid}.h.host_{hostID}.>`（唯一订阅，契合 host JWT `Sub.Allow`）；收到 `*.tools.req` 后按 `protocol.Decode` 等价严格字段校验 → 校准平台时钟 `NatsVerify`（HMAC 前缀 `TOOL_PROTOCOL + "\n"` 即 `"aic/1\n"`、canonical JSON 字段序 + Go `EscapeHTML` 转义对齐，并校验内层 `request.protocol === TOOL_PROTOCOL`）→ `caller == uid` → nonce 去重 → `dispatch`。回复用 `msg.respond`（nats.js 发布到 `msg.reply`，契合 ResponsePermission，无需额外 inbox 订阅权限）。
 - `caller.Scope == "fs"` 只允许 `fs` action；`action == "cancel"` 按 `CancelByRequest` 语义严格匹配 `cancel_id` + `uid` + 会话 `origin`。
-- 结果回 `protocol.Response`（`protocol:"hosts_nats/3"`、`request_id`、`result` 或 `error`）。
+- 结果回 `protocol.Response`（`protocol: TOOL_PROTOCOL`（当前 `"aic/1"`）、`request_id`、`result` 或 `error`）。若请求带 `relay_host_id` 走原生 `nearby_relay` 中继，原生桥返回内层 `Response`，JS 校验其 `protocol === TOOL_PROTOCOL` 且 `request_id` 匹配后再回传（外层 BLE 信封格式见 `nearby.md`）。
   - 脚本正常/业务抛错回 `Output`：`exit_code:"0"` / `"1"`（`stderr` 携带 console 预览）。
   - 执行超预算（`min(exec.wait_ms, 信封剩余 deadline)`）被中断时回 `Output` `exit_code:"124"`（普通工具结果，提示副作用可能已发生）。
   - 被 `cancel` 中止回 `cancelled` Fault。

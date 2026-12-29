@@ -121,7 +121,8 @@ func TestPreinstallWithoutShippedBinariesKeepsSource(t *testing.T) {
 func TestPreinstalledSandboxDefaults(t *testing.T) {
 	c, _ := testClient(t)
 	restore := sandboxDefaultPlatforms
-	sandboxDefaultPlatforms = map[string]bool{"windows": true, runtime.GOOS: true}
+	sandboxDefaultPlatforms = map[string]bool{"windows": true}
+	sandboxDefaultPlatforms[runtime.GOOS] = true
 	t.Cleanup(func() { sandboxDefaultPlatforms = restore })
 
 	ids := []string{"skill:browser:browser", "skill:cua:cua"}

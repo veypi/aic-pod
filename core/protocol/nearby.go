@@ -1,9 +1,9 @@
 package protocol
 
 const (
-	// NearbyProtocol 是客户端近场发现与配置交付的通道协议版本。
-	// 平台不感知此协议；Host 注册走 /api/nc/ensure，顶级 Key 签发走 /api/nc/issue。
-	NearbyProtocol = "hosts_nearby/1"
+	// NearbyProtocol 是客户端近场 BLE 外层配置帧（hello/apply/relay 的外层）的协议标识。
+	// 平台不感知此协议；内层转发的工具请求/响应一律用 ToolProtocol，两者不混用同一字段。
+	NearbyProtocol = "aic_nearby/1"
 
 	NearbyOperationDirect   = "direct"
 	NearbyOperationAttached = "attached"

@@ -1,5 +1,11 @@
 package host
 
+import (
+	"path/filepath"
+
+	"github.com/veypi/aic-pod/core/cfg"
+)
+
 // denyCommon 返回三平台路径形态完全一致的通用拒绝条目（开发工具链凭证，
 // 各平台位置相同）。平台特有路径（系统凭证库/浏览器 profile/容器运行时等）
 // 在 deny_{darwin,linux,windows,other}.go 的 defaultDenyPaths 里各自叠加——
@@ -31,13 +37,23 @@ func denyCommon() []string {
 	}
 }
 
-// hardProtectionPaths 是 Pod 自有的 level 1 保护集合：配置与设备凭证、
-// SSH 配置/密钥和 browser 状态。普通凭证 deny 不在这个集合里。
-func hardProtectionPaths() []string {
+// hardProtectionPaths 是 Pod 自有的 level 1 保护集合：分层配置文件、设备凭证、
+// SSH 配置/密钥和 browser 状态。配置根跟随 AIC_STATE_DIR；状态根不可用或非法时
+// 返回错误，让配置编译 fail-closed，绝不静默漏掉硬保护。
+func hardProtectionPaths() ([]string, error) {
+	stateDir, err := cfg.StateDir()
+	if err != nil {
+		return nil, err
+	}
+	root := filepath.ToSlash(stateDir)
 	return []string{
-		"~/.aic/browser/**",
+		root + "/global_config.yaml",
+		root + "/servers",
+		root + "/servers/**",
+		root + "/browser/**",
 		"~/.aic/config.yaml",
+		"~/.aic/browser/**",
 		"~/.aic/ssh_config",
 		"~/.aic/ssh/**",
-	}
+	}, nil
 }

@@ -1,6 +1,6 @@
 # mobile-host-runtime
 
-iOS 与 HarmonyOS 共用的 JS Host 运行时：在壳持有的隐藏 WebView 中运行 `hosts_nats/3` Host 客户端（NATS `wsconnect` + WebCrypto K_tool 签名验签 + caps/presence），`exec` 用内嵌 QuickJS WASM 沙箱执行 async JS 脚本，`fs` 通过原生受管文件原语实现 `Method="text"` 五动作。
+iOS 与 HarmonyOS 共用的 JS Host 运行时：在壳持有的隐藏 WebView 中运行 AIC 协议（`protocol = "aic/1"`，与 Go `ToolProtocol` 同源）的 Host 客户端（NATS `wsconnect` + WebCrypto K_tool 签名验签 + caps/presence），`exec` 用内嵌 QuickJS WASM 沙箱执行 async JS 脚本，`fs` 通过原生受管文件原语实现 `Method="text"` 五动作。
 
 协议与原生桥契约唯一事实源：[`docs/reference/mobile-host.md`](../../docs/reference/mobile-host.md)。
 

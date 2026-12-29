@@ -9,9 +9,18 @@
 extern "C" {
 #endif
 
-#define AIC_PROTOCOL_NAME "hosts_nats/3"
-#define AIC_PROTOCOL_HMAC_PREFIX "hosts_nats/3\n"
-#define AIC_PROTOCOL_HMAC_PREFIX_LEN 13u
+/* 线信封族标识（主版本族，与 Go protocol.ToolProtocol 一致，当前 "aic/1"）。
+ * 主版本数字段与 AIC_CONNECT_PROTOCOL_VERSION 去掉 "aic/" 后的首段一致，由 test_core.c 锁定；
+ * minor 升级只抬门禁最低版本，不改信封 protocol 与 HMAC 前缀。 */
+#define AIC_PROTOCOL_NAME "aic/1"
+#define AIC_PROTOCOL_HMAC_PREFIX AIC_PROTOCOL_NAME "\n"
+#define AIC_PROTOCOL_HMAC_PREFIX_LEN (sizeof(AIC_PROTOCOL_HMAC_PREFIX) - 1u)
+#define AIC_PROTOCOL_UPGRADE_MARKER "protocol_upgrade_required"
+
+/* 完整协议版本标签校验与比较：入参必须是 "aic/x.y" 形式（带 "aic/" 前缀的点分数字段），
+ * 比较时剥前缀数值逐段比（aic/1 < aic/1.1、aic/1.10 > aic/1.2、aic/1 == aic/1.0）。 */
+int aic_protocol_version_label_valid(const char *label);
+int aic_protocol_version_at_least(const char *client_ver, const char *min_ver);
 
 /* Envelope validation constants matching core/protocol/hosts_nats.go */
 #define AIC_CLOCK_SLACK_MS      (2LL * 60LL * 1000LL)        /* 2 min */

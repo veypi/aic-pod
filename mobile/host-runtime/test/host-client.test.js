@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { MobileHostClient } from "../src/host-client.js";
 import { deriveKTool } from "../src/crypto.js";
-import { natsSign, NATS_PROTOCOL, parseDeviceCredential } from "../src/protocol.js";
+import { natsSign, TOOL_PROTOCOL, parseDeviceCredential } from "../src/protocol.js";
 
 const UID = "0123456789abcdef0123456789abcdef";
 const HOST_ID = UID + "0007";
@@ -83,7 +83,7 @@ async function signedEnvelope(kTool, uid, origin, request, extra = {}) {
     authorization_until_ms: now + 30 * 60 * 1000,
     nonce: "n_" + Math.random().toString(36).slice(2) + Date.now(),
     deadline_ms: now + 4 * 60 * 1000,
-    request: { protocol: NATS_PROTOCOL, ...request },
+    request: { protocol: TOOL_PROTOCOL, ...request },
     ...extra,
   };
   return natsSign(kTool, env);
@@ -124,7 +124,7 @@ test("MobileHostClient end-to-end NATS signed exec/fs/caps/presence/cancel", asy
   assert.equal(caps.client_version, "v0.1.0");
   assert.equal(caps.agent_version, undefined);
   assert.equal(caps.credential_ver, 4);
-  assert.deepEqual(caps.tool_protocols, ["hosts_nats/3"]);
+  assert.deepEqual(caps.tool_protocols, ["aic/1"]);
   assert.equal(caps.mgmt, undefined);
   assert.ok(fake.published.some((p) => p.subject.endsWith(".presence")));
 
@@ -136,7 +136,7 @@ test("MobileHostClient end-to-end NATS signed exec/fs/caps/presence/cancel", asy
     request_id: "r_exec1", action: "exec", timeout_ms: 60000,
     exec: { script: "const b = await phone.battery(); return { lvl: b.level, sum: 20+22, uid: AIC_USERID, sid: AIC_SESSIONID };", wait_ms: 20000 },
   }));
-  assert.equal(r1.protocol, NATS_PROTOCOL);
+  assert.equal(r1.protocol, TOOL_PROTOCOL);
   assert.equal(r1.request_id, "r_exec1");
   assert.equal(r1.error, undefined);
   assert.equal(r1.result.attrs.exit_code, "0");
@@ -209,4 +209,40 @@ test("MobileHostClient end-to-end NATS signed exec/fs/caps/presence/cancel", asy
   await client.stop();
   assert.equal(fake.nc.isClosed(), true);
   assert.ok(statuses.some((s) => s.state === "online"));
+});
+
+test("protocol version gate: old client discovers server min version, reports upgrade_required and stops retrying", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = async (url) => {
+    fetchCalls++;
+    assert.equal(String(url), "https://ivec-ai.com/api/nc/protocol");
+    return { ok: true, async json() { return { min_protocol_version: "aic/1.1" }; } };
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  let attempts = 0;
+  const statuses = [];
+  const client = new MobileHostClient({
+    bridge: makeBridgeMock(),
+    connectFn: async () => { attempts++; throw new Error("Authorization Violation"); },
+    onStatus: (s) => statuses.push(s),
+  });
+  await client.start({
+    serverOrigin: "https://ivec-ai.com",
+    credential: makeComposite(),
+    deviceType: "ios",
+    deviceName: "iPhone",
+    version: "0.1.0",
+  });
+  assert.equal(client.status().upgrade_required, true);
+  assert.ok(statuses.some((s) => s.state === "error" && s.upgrade_required && /升级客户端/.test(s.last_error || "")));
+  const upgradeStatus = statuses.find((s) => s.upgrade_required && s.last_error);
+  assert.ok(upgradeStatus.last_error.includes(">= aic/1.1") && upgradeStatus.last_error.includes("当前客户端协议为 aic/1"));
+  assert.ok(!upgradeStatus.last_error.includes("aic/aic/"));
+  client.tick();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(attempts, 1);
+  assert.equal(fetchCalls, 1);
+  await client.stop();
 });

@@ -1,54 +1,54 @@
-# ivec AI · Android 壳
+# ivec ai · Android 壳
 
-ivec AI 的 Android 客户端。工作区（Agent 会话、技能、文件）由平台服务承载，壳是薄薄一层原生外壳：
-把工作区稳稳托住、管好本地选择、把不可逆动作（同意协议 / 注销账户）说清楚。
+Android 原生壳（早期第一版），工作区（Agent 会话、技能、文件）复用平台 Web。
 
-> 状态（2026-12-03）：阶段 5 第一版。已落地——统一 `window.aicHost` 桥、原生认证管理器（Keystore 加密存储 +
-> 单一刷新执行者）、原生登录页与工作区 WebView 容器、文案单一真源（`client-bridge/l10n.json`）。
-> 未落地——协议同意页与完整设置页、验证码 / 第三方登录、文件 / 分享 / 剪贴板 / 通知等原生能力。
-> **代码仍未经过 Gradle 构建验证**，后续实施必须先配置 SDK 并跑通 `./gradlew assembleDebug`，再补功能。
-> 三端统一设计与验收见 [docs/development/mobile.md](../../docs/development/mobile.md)。
+> **状态与边界**：代码尚未经过本机 Gradle 构建验证（整理环境无 Android SDK / Gradle）。当前**不含**内嵌 JS Host 执行端（`exec_lang` 能力未实现）；协议同意页、完整设置页、验证码/第三方登录和文件/分享/通知等系统桥能力也未补齐。在跑通构建与真机流程验收前，**不能视为可运行或可上架版本**。
+> 统一壳契约见 [../../docs/reference/mobile.md](../../docs/reference/mobile.md)，桥契约见 [../../docs/reference/client-bridge.md](../../docs/reference/client-bridge.md)。
 
-密码登录与注册使用安装包 `assets/opaque` 内的 OPAQUE WASM。WebView 只做本地计算，原生网络层调用 `/vb/api/auth/password/login/begin|finish` 与 `/password/register/begin|finish`，不发送明文密码，也不从服务器下载 WASM。
+| 项 | 值 |
+| --- | --- |
+| 应用名 | `ivec ai` |
+| `applicationId` / `namespace` | `com.ivec.ai` |
+| `compileSdk` / `targetSdk` / `minSdk` | 34 / 34 / 26（JDK 17） |
+| 默认服务器与工作区 | `https://ivec-ai.com` + `WORKSPACE_PATH = "/"`（`MainActivity.kt`，已与其他端统一为根路径） |
+
+密码登录与注册使用安装包 `assets/opaque` 内的 OPAQUE WASM 本地计算，原生网络层只发协议消息到 `/vb/api/auth/password/login/begin|finish` 与 `/password/register/begin|finish`，不发送明文密码、不从服务器下载 WASM。登录档案由 `AuthManager` + `CredentialStore`（Keystore AES/GCM）保存，原生网络请求补同源 `Origin` 头。
 
 ## 目录结构
 
-```
+```text
 mobile/android/
-├── build.gradle.kts          # 插件与仓库
+├── build.gradle.kts
 ├── settings.gradle.kts
 └── app/
-    ├── build.gradle.kts       # 应用模块 + l10n 复制任务
+    ├── build.gradle.kts           # 含 syncL10n：从 ../../client-bridge/l10n.json 复制文案
     └── src/main/
         ├── AndroidManifest.xml
-        ├── assets/l10n.json   # 构建时从 client-bridge/l10n.json 复制（不入库）
-        ├── java/com/ivec/ai/
-        │   ├── MainActivity.kt        # 登录页 ↔ 工作区 WebView
-        │   ├── auth/AuthManager.kt    # 原生认证管理器（登录/刷新/登出/注销）
-        │   ├── auth/AuthModels.kt     # 凭据模型 + JWT / Set-Cookie 解析
-        │   ├── auth/CredentialStore.kt # Keystore(AES/GCM) 加密的登录档案
-        │   ├── bridge/AicHostBridge.kt # window.aicHost 协议实现
-        │   └── util/L10n.kt           # 文案读取（assets/l10n.json）
-        └── res/layout/activity_main.xml
+        └── java/com/ivec/ai/
+            ├── MainActivity.kt    # 登录面板 ↔ 工作区 WebView、桥 call 分发
+            ├── auth/              # AuthManager / AuthModels / CredentialStore / OpaqueClient
+            ├── bridge/AicHostBridge.kt # window.aicHost 注入脚本与 JavascriptInterface 桥
+            └── util/L10n.kt       # 读取 assets/l10n.json
 ```
 
-## 协议
+## 桥契约实现现状
 
-桥协议与 iOS 壳、Desktop 同一份契约，见
-[`docs/development/client-bridge.md`](../../docs/development/client-bridge.md) §七。
+统一协议见 [`docs/reference/client-bridge.md`](../../docs/reference/client-bridge.md)。Android 当前注入：
 
-- 页面侧对象：`window.aicHost`（`version` / `platform` / `capabilities` / `call` / `on` / `off`）
-- 页面 → 原生：`app_info`、`auth_state`、`auth_refresh`、`auth_sign_out`、`auth_open_login`、
-  `account_delete`、`settings_open`、`page_error`（`settings_open` 属通用协议，当前端声明为不支持）
-- 原生 → 页面事件：`auth.changed`、`server.changed`、`navigate`
-- 当前能力：`auth` 与 `accountDelete` 为真；`settings` 在完整设置页落地前为假；文件 / 分享 / 剪贴板 / 通知 / 外部链接 / 深链 / 主题 / 语言为假（阶段 6）
+- `window.aicHost`：`version: 1`、`platform: "android"`、`capabilities`（`auth: true, accountDelete: true`，`settings/share/clipboard/files/notify/external/deeplink/theme/locale` 均为 `false`；**不声明** `pageStorage`、`nearby`、`screenshot`）、`preferences`、`call(method, params)`、`on(event, handler)`、`off(event, handler)`。`window.aicHost.fs` / `nearby` 子对象不提供。
+- 原生 `call` switch 实际处理：`app_info`、`auth_state`、`auth_refresh`、`auth_sign_out`、`auth_open_login`、`account_delete`、`page_error`（其它方法如 `settings_open` 明确返回 `unsupported aicHost method` 错误）。
+- 事件通道支持 `on`/`off` 订阅；原生侧调用方在登录/切服等关键动作后应主动重读 `auth_state`（平台适配层也会刷新 Cookie）。
 
-## 构建
+## 构建（需先配置 Android SDK 与 Gradle）
+
+本目录未提交 `gradlew` wrapper，需使用本机安装的 `gradle` 或 Android Studio 导入后运行 Gradle：
 
 ```bash
+# 先在 local.properties 配置 sdk.dir=/path/to/Android/sdk（或 export ANDROID_HOME）
 cd mobile/android
-./gradlew assembleDebug
+gradle :app:assembleDebug
 ```
 
-依赖 Google Maven 与 Maven Central；本机若无 SDK，先装 Android Studio 或命令行工具，
-并在 `local.properties` 写 `sdk.dir=/path/to/Android/sdk`。
+依赖 `androidx.webkit:webkit:1.11.0` 与 `kotlinx-coroutines-android:1.8.1`，从 Google Maven / Maven Central 解析。构建前 `preBuild` 会运行 `syncL10n` 把仓根 `client-bridge/l10n.json` 复制到 `app/src/main/assets/l10n.json`（该生成文件已 gitignore）。
+
+若后续引入 JVM 单测或仪器测试，先补充 `testImplementation` 依赖与测试目录；不要把未运行过的 Gradle 构建写成“已通过”。

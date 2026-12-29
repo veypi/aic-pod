@@ -153,7 +153,10 @@ func compileFSBase(raws []string) ([]vbox.Rule, error) {
 	if err != nil {
 		return nil, err
 	}
-	hard := hardProtectionPaths()
+	hard, err := hardProtectionPaths()
+	if err != nil {
+		return nil, err
+	}
 	for i := range hard {
 		hard[i] = "!deny:" + hard[i]
 	}

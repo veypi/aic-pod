@@ -34,9 +34,12 @@ func (f fakeTransport) Scan(context.Context) (<-chan Device, error) {
 func (f fakeTransport) Open(context.Context, Device) (Channel, error) { return f.channel, nil }
 
 type fakeChannel struct {
-	ops       []string
-	closed    bool
-	lastApply map[string]any
+	ops             []string
+	closed          bool
+	lastApply       map[string]any
+	lastRelayOuter  map[string]any
+	relayOuterProto string // 非空时覆盖外层 protocol，用于负例测试
+	relayInnerProto string // 非空时覆盖内层工具 response.protocol
 }
 
 func (f *fakeChannel) Close() error { f.closed = true; return nil }
@@ -53,12 +56,21 @@ func (f *fakeChannel) Exchange(_ context.Context, request any, response any) err
 			ClientName: "Sensor", ClientType: "ble-sensor", ClientOS: "rtos", ClientVersion: "v1.2.3"}
 	case "apply":
 		f.lastApply = body
-		value = map[string]any{"ok": true}
+		value = map[string]any{"protocol": protocol.NearbyProtocol, "ok": true}
 	case "relay":
+		f.lastRelayOuter = body
 		var envelope protocol.NatsRequest
 		encoded, _ := json.Marshal(body["nats_request"])
 		_ = json.Unmarshal(encoded, &envelope)
-		value = protocol.Reply(protocol.NatsProtocol, envelope.Request.ID, map[string]any{"target": envelope.HostID}, nil)
+		inner := protocol.Reply(protocol.ToolProtocol, envelope.Request.ID, map[string]any{"target": envelope.HostID}, nil)
+		if f.relayInnerProto != "" {
+			inner.Protocol = f.relayInnerProto
+		}
+		outerProto := protocol.NearbyProtocol
+		if f.relayOuterProto != "" {
+			outerProto = f.relayOuterProto
+		}
+		value = map[string]any{"protocol": outerProto, "response": inner}
 	default:
 		return errors.New("unknown operation")
 	}
@@ -180,6 +192,41 @@ func TestAttachedConfigurationIsClosedBeforeOpeningOrEnsuring(t *testing.T) {
 	}
 	if len(channel.ops) != 0 || len(platform.ensures) != 0 || len(platform.issues) != 0 || len(relay.AttachedPresence()) != 0 {
 		t.Fatalf("closed attached flow produced side effects: ops=%v ensures=%v presence=%v", channel.ops, platform.ensures, relay.AttachedPresence())
+	}
+}
+
+func TestRelaySeparatesOuterNearbyProtocolFromInnerToolResponse(t *testing.T) {
+	childHost := testUID + "0009"
+	newRequest := func() protocol.NatsRequest {
+		return protocol.NatsRequest{HostID: childHost, Request: protocol.Request{
+			Protocol: protocol.ToolProtocol, ID: "req_relay_1", Action: protocol.ActionFS,
+		}}
+	}
+	attached := func(ch *fakeChannel) *Relay {
+		r := &Relay{}
+		if err := r.Attach(childHost, ch); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+
+	okCh := &fakeChannel{}
+	okRelay := attached(okCh)
+	got := okRelay.HandleNearbyNATS(context.Background(), newRequest())
+	if got.Error != nil || got.Protocol != protocol.ToolProtocol || got.ID != "req_relay_1" {
+		t.Fatalf("relay did not return inner tool response: %+v", got)
+	}
+	if okCh.lastRelayOuter["protocol"] != protocol.NearbyProtocol || okCh.lastRelayOuter["op"] != "relay" || okCh.lastRelayOuter["nats_request"] == nil {
+		t.Fatalf("relay outer request frame wrong: %+v", okCh.lastRelayOuter)
+	}
+
+	badOuter := &fakeChannel{relayOuterProto: protocol.ToolProtocol}
+	if resp := attached(badOuter).HandleNearbyNATS(context.Background(), newRequest()); resp.Error == nil {
+		t.Fatal("relay accepted inner tool response without matching outer Nearby protocol")
+	}
+	badInner := &fakeChannel{relayInnerProto: protocol.NearbyProtocol}
+	if resp := attached(badInner).HandleNearbyNATS(context.Background(), newRequest()); resp.Error == nil {
+		t.Fatal("relay accepted inner tool response with Nearby protocol in inner protocol field")
 	}
 }
 

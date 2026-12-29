@@ -75,6 +75,7 @@ type Client struct {
 	opts            Options
 	lifecycleMu     sync.Mutex // serializes Connect and Close
 	closed          bool
+	protocolBlocked bool // 协议版本低于服务端最低要求，终态拒绝重连（需升级客户端后重启）
 	ncMu            sync.RWMutex
 	nc              *nats.Conn
 	heartbeatCancel context.CancelFunc
@@ -101,7 +102,7 @@ type Client struct {
 	files   *hostfs.FS
 	bytes   *hostfs.Bytes
 	initErr error
-	rtcSvc  *rtc.Service // hosts_rtc/3 直连服务
+	rtcSvc  *rtc.Service // RTC 直连服务
 	logf    func(string, ...any)
 	// walkPolicy 是进程内递归走查的闸门（fs rg 与 exec 共用）。
 	walkPolicy *fsx.WalkPolicy
@@ -183,6 +184,9 @@ func (c *Client) connect() error {
 	if c.closed {
 		return fmt.Errorf("host client closed")
 	}
+	if c.protocolBlocked {
+		return fmt.Errorf("client protocol version below server minimum; upgrade client required")
+	}
 	if nc := c.connection(); nc != nil && !nc.IsClosed() {
 		return nil
 	}
@@ -221,7 +225,7 @@ func (c *Client) connect() error {
 			if err == nil {
 				return
 			}
-			if isAuthError(err) {
+			if isAuthError(err) || protocol.IsProtocolUpgradeRequired(err.Error()) {
 				c.handleAuthRejection(err.Error())
 				return
 			}
@@ -242,6 +246,9 @@ func (c *Client) connect() error {
 
 	nc, err := nats.Connect(natsURL, opts...)
 	if err != nil {
+		if isAuthError(err) {
+			c.handleAuthRejection(err.Error())
+		}
 		return fmt.Errorf("nats connect: %w", err)
 	}
 	c.logf("connected to NATS: %s", natsURL)
@@ -386,7 +393,7 @@ func (c *Client) buildCaps() *protocol.Caps {
 		Hostname:      hostname,
 		DeviceInfo:    deviceInfo(),
 		Mgmt:          c.buildMgmt(),
-		ToolProtocols: []string{protocol.NatsProtocol, protocol.RtcProtocol},
+		ToolProtocols: []string{protocol.ToolProtocol},
 		FS:            protocol.FSCaps{Actions: &actions},
 	}
 }
@@ -398,11 +405,11 @@ func (c *Client) buildMgmt() *protocol.MgmtCaps {
 	if c.files == nil {
 		return nil
 	}
-	m := &protocol.MgmtCaps{Transports: map[string]protocol.TransportCaps{"proxy": {Enabled: true, Protocol: protocol.NatsProtocol, Commands: []string{"fs"}}}}
+	m := &protocol.MgmtCaps{Transports: map[string]protocol.TransportCaps{"proxy": {Enabled: true, Protocol: protocol.ToolProtocol, Commands: []string{"fs"}}}}
 	if c.rtcSvc != nil {
 		commands := []string{"fs", "exec"}
 
-		m.Transports["rtc"] = protocol.TransportCaps{Enabled: true, Protocol: protocol.RtcProtocol, Commands: commands}
+		m.Transports["rtc"] = protocol.TransportCaps{Enabled: true, Protocol: protocol.ToolProtocol, Commands: commands}
 	}
 	return m
 }
@@ -543,11 +550,33 @@ func (t *authTracker) classify(now time.Time) (strikes int, fatal bool) {
 	return strikes, strikes >= authRejectLimit && now.Sub(t.firstAt) >= authRejectWindow
 }
 
+func (c *Client) markProtocolUpgradeRequired(detail, natsURL string) {
+	message := "客户端协议版本过旧，请升级客户端（" + detail + "）"
+	c.logf("FATAL: %s", message)
+	writeState(State{Connected: false, HostID: c.hostID, NATSURL: natsURL, Version: c.options().Version, LastError: message})
+	go func() {
+		c.lifecycleMu.Lock()
+		defer c.lifecycleMu.Unlock()
+		c.protocolBlocked = true
+		c.stopRTC()
+		c.closeConnection()
+	}()
+}
+
 // handleAuthRejection 处理服务端对 CONNECT 的鉴权拒绝。
 // 连续多次且跨过时间窗才判死（平台侧几十秒的临时故障不该打死一台健康设备）。
 func (c *Client) handleAuthRejection(reason string) {
-	strikes, fatal := c.auth.classify(time.Now())
 	natsURL := ResolveNATSURL(c.options().Host)
+	minVer, probeErr := fetchServerMinProtocol(c.options().Host)
+	if probeErr == nil && !protocol.ProtocolVersionAtLeast(protocol.ConnectProtocolVersion, minVer) {
+		c.markProtocolUpgradeRequired(fmt.Sprintf("服务端要求协议 >= %s，当前客户端协议为 %s", minVer, protocol.ConnectProtocolVersion), natsURL)
+		return
+	}
+	if protocol.IsProtocolUpgradeRequired(reason) {
+		c.markProtocolUpgradeRequired(reason, natsURL)
+		return
+	}
+	strikes, fatal := c.auth.classify(time.Now())
 	if !fatal {
 		c.logf("NATS auth rejected: %s — retrying (%d/%d)", reason, strikes, authRejectLimit)
 		writeState(State{Connected: false, HostID: c.hostID, NATSURL: natsURL, Version: c.options().Version,
@@ -571,7 +600,7 @@ func (c *Client) onAsyncError(nc *nats.Conn, sub *nats.Subscription, err error) 
 	if err == nil {
 		return
 	}
-	if isAuthError(err) {
+	if isAuthError(err) || (err != nil && protocol.IsProtocolUpgradeRequired(err.Error())) {
 		c.handleAuthRejection(err.Error())
 		return
 	}

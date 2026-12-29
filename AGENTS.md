@@ -25,8 +25,10 @@ and the shared manifest parser lives in `aic-skills/manifest`.
 
 ## Layout
 
-- `core/` — shared kernel: layered `cfg` (global + per-server files), `protocol` (wire
-  contracts), `creds` (device credential), and `cuares` (generated desktop CUA resources).
+- `core/` — shared kernel: layered `cfg` (global + per-server files, `AIC_STATE_DIR`),
+  `protocol` (wire contracts and CONNECT protocol version), `creds` (device credential
+  Ensure/Issue lifecycle), `nearby` (`aic_nearby/1` outer channel, framing, BLE transport and
+  direct configuration), and `cuares` (generated desktop preinstalled resources).
 - `exec/` — the optional execution layer (device host, execution engine, fsx/hostfs, rtc,
   mcpx/vtools, gitx/sshx, imageutil, walkrules); `exec/pod` assembles the host session.
 - `cmd/aic/` — the single binary `aic` (`go build ./cmd/aic`): the `config` / `bind` / `unbind`
@@ -38,18 +40,31 @@ and the shared manifest parser lives in `aic-skills/manifest`.
   execution, no command forwarding, no execution-layer status in the TUI. Non-TTY stdin uses line input and
   non-TTY stdout disables live frame rendering (plain blocks only); non-TTY slash lists stay text lists.
 - `gui/` — MyGo native login/settings/tray windows plus the platform WebView; GUI and execution
-  layer share one process. `build/` holds MyGo entitlements, public CA certificates and the
-  fixed-version CUA downloader; generated binaries stay out of Git.
+  layer share one process. Owns `window.aicHost` and `window.aicDesktop` injection. `build/` holds
+  MyGo entitlements, public CA certificates and the fixed-version CUA downloader; generated
+  binaries stay out of Git.
+- `mobile/` — native shells (`ios/`, `harmonyos/`, `android/`) and shared `host-runtime/` (the
+  single-file inline JS Host bundle for iOS/HarmonyOS hidden WebViews). After changing
+  `host-runtime/src/` run `npm run build` there and rebuild the App; JS unit tests use `npm test`.
+- `esp/` — standalone ESP-IDF C11 edge client and SmartRing reference firmware (pure C/CMake,
+  ignored by root `go test ./...`). Host C tests + ASan/UBSan run via `esp/tests/run_host_tests.sh`.
+- `client-bridge/` — shared native-shell strings (`l10n.json`, the single copy source for shells)
+  and OPAQUE / provider-icon packaging helpers. Not a Go package.
 - `docs/` — Chinese design and operational docs, unified layout (shared across the ivec
   repos): `index.md` is the map; `architecture/overview.md` (current architecture),
-  `reference/` (`host-sandbox.md` = security/authorization contract, `hosts-tools.md` =
-  tool and MCP surface + execution boundary, `host-vtools.md` = service registration),
-  `guides/` (`browser.md`, `managed-ssh.md`, `managed-git.md`, `release.md`),
-  `development/` (`todo.md`, `baselines/`; landed design notes are not kept in the repo).
-  Root holds only READMEs, `CHANGELOG.md` and
-  this file; completed changes go to the changelog, future plans only to
-  `docs/development/todo.md`. Move a document ⇒ update every `docs/...` pointer in code
-  comments in the same turn.
+  `reference/` (`host-sandbox.md` = security/authorization, `hosts-tools.md` = tool/exec
+  wire contract, `host-vtools.md` = MCP parameter/registration surface, `client-bridge.md` =
+  workspace `window.aicHost` bridge, `mobile.md` = mobile native shell product contract,
+  `mobile-host.md` = mobile JS Host runtime, `nearby.md` = Nearby direct provisioning,
+  `brand-assets.md` = brand/icon spec), `guides/` (`browser.md` = Browser/CUA/Blender packages
+  and embedded CUA runtime, `managed-ssh.md`, `managed-git.md`, `release.md` = build/release,
+  macOS and mobile signing/filing/store submission), `development/` (`todo.md` only; landed
+  design notes and completed implementation plans are not kept in the repo).
+  Root documentation holds only READMEs, `CHANGELOG.md` and this file (standard open-source
+  files such as `LICENSE` excepted); subproject READMEs cover build/test/local layout only.
+  Completed changes go to `CHANGELOG.md`, future plans only to `docs/development/todo.md`.
+  Move or rename a document ⇒ update every `docs/...` pointer in code comments, Markdown links,
+  subproject READMEs and `docs/index.md` in the same turn (never rewrite historical CHANGELOG entries).
 - `Makefile`, `Dockerfile`, `resources/` (generated platform resources + `winres.json`),
   `build/scripts/` (resource sync), `dist/` (build output).
 
@@ -76,7 +91,11 @@ make docker-build ; make docker-push ; make release ; make clean ; make help
   `.ssh/**`, …). The exec sandbox denies writes to those paths, so such a case fails with EPERM and
   looks like a product bug. This bites whenever a test writes a `.env`-style temp file.
 - Desktop UI tests: `go test ./gui`; embedded resources: run the matching
-  `make mygo-resources-<os>-<arch>` target, then `go test -tags=aic_desktop ./core/cuares ./exec/host ./gui`.
+  `GOWORK=off make mygo-resources-<os>-<arch>` target, then `GOWORK=off go test -tags=aic_desktop ./core/cuares ./exec/host ./gui`.
+  Release verification MUST pass with `GOWORK=off` and `GOWORK=off go mod tidy -diff` (workspace builds hide stale `go.mod` pins).
+- Mobile JS Host runtime: `cd mobile/host-runtime && npm ci --no-audit --no-fund && npm test && npm run build`.
+  ESP C core host tests (with ASan/UBSan): `bash esp/tests/run_host_tests.sh`. Android Gradle build requires a
+  configured Android SDK — state "not verified" when SDK/Gradle is unavailable.
 
 ## Invariants (do not break without an explicit decision)
 
@@ -113,13 +132,48 @@ make docker-build ; make docker-push ; make release ; make clean ; make help
 - **Config semantics**: precedence flag > env > config file > struct default; tolerant parse (unknown
   fields ignored, bad field falls back to its default); reads never rewrite the file; writes only
   when saving; a broken file still starts on defaults.
-- **Protocol contracts are transport-independent and versioned** (`hosts_nats/3`, `hosts_rtc/3`):
-  wire changes bump the version, and `core/protocol/tool` `Request{protocol, request_id, action,
-  exec|cancel_id|fs}` stays the single action face — exec carries the whole script only, native fs
-  goes through the same face.
+- **Protocol naming contract (keep three labels distinct; normative source
+  `docs/reference/hosts-tools.md`)**: (1) `ConnectProtocolVersion` is the full version label
+  (current `"aic/1"`, future e.g. `"aic/1.1"`) = server minimum required version; numeric
+  `ProtocolVersionAtLeast(client, min)` / `CompareProtocolVersion` take full `"aic/x.y"` labels,
+  validate the `aic/` prefix and compare dot-separated numeric parts (`aic/1 < aic/1.1`,
+  `aic/1.10 > aic/1.2`); bare numbers without `aic/` are invalid. Clients declare CONNECT
+  `name = "<ConnectProtocolVersion>/<instance>"` (`ConnectClientName` → currently `"aic/1/<instance>"`);
+  `ParseConnectProtocolVersion` returns the full label. Platform `natsauth` enforces `client >= min`
+  before DB lookup; `client_version` is display-only (`MinPodVersion` is removed).
+  (2) `ToolProtocol` (derived `var` = `"aic/" + major`, JS `TOOL_PROTOCOL`, C `AIC_PROTOCOL_NAME`,
+  current `"aic/1"`) is the single `Request/Response.protocol` value and NATS HMAC prefix
+  (`ToolProtocol + "\n"`, current `"aic/1\n"`) across NATS, RTC tool frames and HTTP proxy — no
+  `hosts_nats/x` or `hosts_rtc/y` envelope tags and no `NatsProtocol`/`RtcProtocol` constants.
+  Keeping a family tag lets `>=` admit newer same-major clients (e.g. `aic/1.2` at `min=aic/1.1`)
+  and still interoperate under exact `protocol` equality. `caps.tool_protocols` has this single
+  tag; `caps.mgmt.transports` uses map keys (`proxy`, `rtc`) to distinguish transport. RTC
+  DataChannel label stays `RtcChannel = "aic-tools"` (channel name, not envelope `protocol`).
+  (3) `NearbyProtocol = "aic_nearby/1"` is ONLY the outer BLE provisioning frame `protocol`
+  (`hello`/`apply`/`relay`); inner relayed `nats_request` and nested outer `response` tool
+  envelopes use `ToolProtocol`.
+- **Upgrade discovery & retry behavior (broker masks auth errors as `Authorization Violation`)**:
+  public unauthenticated `GET /api/nc/protocol` (`Cache-Control: no-store`) returns
+  `{"min_protocol_version":"aic/1"}` (full label). Clients only treat failure as version-too-old
+  when min label passes `IsProtocolVersionLabel` and local version is numerically `<` min (or an
+  explicit `protocol_upgrade_required` marker is present). Go Pod sets in-memory `protocolBlocked`
+  (stops reconnect until process restart) and writes `state.json` `last_error`; mobile JS Host sets
+  `upgrade_required: true` and stops retries until a fresh `start()` resets it (status payload
+  exposes `upgrade_required`, `credential_invalid` stays false — native iOS/Harmony shells store/
+  forward status but do NOT yet pop a dedicated `upgrade_required` native modal); ESP32 enters
+  `AIC_CLIENT_UPGRADE_REQUIRED` and sleeps 60s in a low-frequency re-probe loop.
 - **Version source of truth is `git describe`**, injected into `cfg.Version` for CLI builds and
-  passed as `mygo build -version` for desktop builds. The fallback lives in `core/cfg/config.go`;
-  `mygo.json` is only a development fallback. Pushing a `v*` tag triggers the release workflow.
+  passed as `mygo build -version` for desktop builds. Development fallbacks are `core/cfg/config.go`
+  `Version` (with `v`) and `mygo.json` `version` (without `v`), kept aligned with the CHANGELOG
+  section at release time. Pushing a single `v*` tag triggers `build.yml` (3 desktop + 5 CLI targets
+  and GitHub Release). Never pre-create the GitHub Release locally with `make release` before CI
+  runs — the CI release job aborts if a Release for that tag already exists.
+- **Device credentials (Ensure / Issue, not derived per-session keys)**: top-level Hosts get an
+  independent stable composite credential `<host_id>.<4-segment credential>` via `/api/nc/ensure`
+  (resolves/creates Host only) then `/api/nc/issue` (issues/renews stable Key; repeat Issue renews
+  TTL without rotating key_id/version/secret; only explicit Reset rotates secret). Only the JWT
+  first three segments go on wire as `auth_token` / Bearer; segment 4 stays local for HKDF. Device
+  keys are not auto-revoked on user logout; local credentials with unexpired JWT `exp` are reused.
 - **Skills are ordinary packages**: pod embeds no skill code and ships no package-specific
   branches. browser/cua/blender live in `aic-skills` as packages with their own services (browser
   drives Chrome over CDP; cua launches the official `cua-driver mcp`; blender runs the
@@ -140,7 +194,8 @@ make docker-build ; make docker-push ; make release ; make clean ; make help
 ## Docs & language
 
 - `README.md` is **Chinese** and is the repo's main, human-facing entry point; `README.en.md` is
-  the English mirror. Both open with a language switcher line and must be updated together. Keep
+  the English mirror. Both carry the language switcher line near the top and must be updated
+  together with matching sections. Keep
   editorial detail (repo map, verification workflow, invariants) in this file instead of the
   READMEs.
 - `docs/*.md` stay Chinese: they are the normative design/security docs, and the READMEs link to
@@ -150,19 +205,21 @@ make docker-build ; make docker-push ; make release ; make clean ; make help
 
 ## Commits & releases
 
-Short imperative subjects scoped to one change. To release: bump `core/cfg/config.go`'s `Version`, add
-the CHANGELOG section, then push a `v*` tag — CI builds the desktop and CLI for every platform and
-creates the GitHub Release.
+Short imperative subjects scoped to one change. Release prep: align `core/cfg/config.go`'s `Version`
+(`vX.Y.Z`), `mygo.json`'s `version` (`X.Y.Z`) and the `CHANGELOG.md` version section (breaking items
+first), update `go.mod` pins only after upstream tags exist on GitHub, run `GOWORK=off go mod tidy`
+and verify `GOWORK=off` build/vet/test (CI checks `go mod tidy -diff` and builds tag resources with
+`GOWORK=off` semantics).
 
 ## Branching & Release
 
 - `main` is the trunk (stable line); `dev` is the development branch. Day-to-day work happens on `dev`;
   `main` takes no direct commits.
 - Release flow:
-  1. Get the build and tests green on `dev` (`go build ./... && go test ./...`)
-  2. Update the CHANGELOG version section and any affected docs
-  3. Commit and push `dev`
-  4. Merge `dev` into `main`
-  5. Tag the release on `main` and publish it
-  6. Switch back to `dev`
+  1. Get the build and tests green on `dev`, and verify `GOWORK=off` independence + `go mod tidy -diff`.
+  2. Align `core/cfg/config.go` `Version`, `mygo.json` `version` and the `CHANGELOG.md` version section; update affected docs.
+  3. Commit and push `dev` (`git push origin dev:refs/heads/dev`).
+  4. Merge `dev` into `main` and push `main` (`git push origin main:refs/heads/main`).
+  5. Create an annotated `vX.Y.Z` tag on `main` and push only that tag (`git push origin refs/tags/vX.Y.Z:refs/tags/vX.Y.Z`). Never run local `make release` to pre-create the GitHub Release.
+  6. Switch back to `dev` (`git switch dev`).
 - Never force-push or delete `main` / `dev`; a published tag is never rewritten.

@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-#define AIC_NEARBY_PROTOCOL "hosts_nearby/1"
+#define AIC_NEARBY_PROTOCOL "aic_nearby/1"
 #define AIC_NEARBY_FRAME_HEADER 8
 #define AIC_NEARBY_MAX_MESSAGE 65535
 

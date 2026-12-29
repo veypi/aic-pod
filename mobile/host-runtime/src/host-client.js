@@ -1,10 +1,11 @@
-// 移动端 JS Host 客户端：与壳同生命周期（由壳启动/停止/tick），实现 hosts_nats/3 + caps v2 + presence。
+// 移动端 JS Host 客户端：与壳同生命周期（由壳启动/停止/tick），实现 AIC 工具信封 + caps v2 + presence。
 // 脚本解释器为 QuickJS WASM 沙箱（exec_lang = "js"），不跑 vsh、不跑系统命令。
 import { wsconnect as defaultWsConnect } from "@nats-io/nats-core";
 import {
-  NATS_PROTOCOL, ActionExec, ActionFS, ActionCancel,
+  TOOL_PROTOCOL, ActionExec, ActionFS, ActionCancel,
   parseDeviceCredential, capsSubject, presenceSubject, hostInboxSubject, natsSubject,
-  decodeEnvelopeBytes, natsVerify, natsRelayVerify, replyOK, replyError, connectClientName,
+  decodeEnvelopeBytes, natsVerify, natsRelayVerify, replyOK, replyError, connectClientName, isProtocolUpgradeRequired,
+  CONNECT_PROTOCOL_VERSION, protocolVersionAtLeast, isProtocolVersionLabel,
 } from "./protocol.js";
 import { deriveKTool } from "./crypto.js";
 import { FaultError, asFault, fsFault } from "./errors.js";
@@ -69,6 +70,7 @@ export class MobileHostClient {
   async start(config) {
     await this.stop();
     this.stopped = false;
+    this.upgradeRequired = false;
     this.config = this.#normalizeConfig(config);
     this.identity = parseDeviceCredential(this.config.credential);
     this.kTool = await deriveKTool(this.identity.secret, this.identity.hostID);
@@ -106,13 +108,30 @@ export class MobileHostClient {
   }
 
   async ensureConnected() {
-    if (this.stopped || (this.connected && this.nc && !this.nc.isClosed())) return;
+    if (this.stopped || this.upgradeRequired || (this.connected && this.nc && !this.nc.isClosed())) return;
     if (this.connecting) return this.connecting;
     const task = this.#connectOnce();
     this.connecting = task;
     try {
       await task;
     } catch (err) {
+      // 协议版本过低被拒是终态：NATS 会把自定义拒因抹成 Authorization Violation，
+      // 因此鉴权类失败时再查一次公开 /api/nc/protocol 比对服务端最低版本；确认过旧则
+      // 不重试，报明确升级客户端提示，由用户升级 App。
+      const message = String(err?.message || err);
+      let upgradeDetail = isProtocolUpgradeRequired(message) ? message : "";
+      if (!upgradeDetail && isCredentialFailure(message)) {
+        const minVer = await this.#fetchServerMinProtocol();
+        if (minVer && !protocolVersionAtLeast(CONNECT_PROTOCOL_VERSION, minVer)) {
+          upgradeDetail = `服务端要求协议 >= ${minVer}，当前客户端协议为 ${CONNECT_PROTOCOL_VERSION}`;
+        }
+      }
+      if (upgradeDetail) {
+        this.upgradeRequired = true;
+        if (this.connectTimer) { clearTimeout(this.connectTimer); this.connectTimer = null; }
+        this.#emitStatus("error", "客户端协议版本过旧，请升级客户端（" + upgradeDetail + "）");
+        return;
+      }
       // 所有运行期连接失败只在这里进入恢复状态机。调用方的定时器/tick 可以
       // 安全忽略返回，但不会丢掉最后一次失败或下一次退避。
       if (!this.stopped) {
@@ -122,6 +141,23 @@ export class MobileHostClient {
       }
     } finally {
       if (this.connecting === task) this.connecting = null;
+    }
+  }
+
+  async #fetchServerMinProtocol() {
+    const base = String(this.config?.serverOrigin || "").replace(/\/+$/, "");
+    if (!base || typeof fetch !== "function") return null;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    try {
+      const resp = await fetch(base + "/api/nc/protocol", { signal: ctrl.signal, cache: "no-store" });
+      if (!resp.ok) return null;
+      const body = await resp.json();
+      return isProtocolVersionLabel(body?.min_protocol_version) ? body.min_protocol_version : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -179,14 +215,14 @@ export class MobileHostClient {
       this.nc = null;
       this.sub = null;
       this.connected = false;
-      if (!this.stopped) this.#scheduleRetry("nats connection closed");
+      if (!this.stopped && !this.upgradeRequired) this.#scheduleRetry("nats connection closed");
     });
     this.#emitStatus("online");
     this.log(`mobile host online: ${id.hostID} (${cfg.deviceType})`);
   }
 
   tick() {
-    if (this.stopped) return "ok";
+    if (this.stopped || this.upgradeRequired) return "ok";
     const now = Date.now();
     if (!this.connected || !this.nc || this.nc.isClosed()) {
       if (now >= this.nextConnectAt && !this.connecting) {
@@ -225,7 +261,7 @@ export class MobileHostClient {
     const cfg = this.config;
     const actions = ["read", "write", "edit", "ls", "rg"];
     const caps = {
-      tool_protocols: [NATS_PROTOCOL],
+      tool_protocols: [TOOL_PROTOCOL],
       host_id: id.hostID,
       credential_ver: id.credVer,
       client_version: cfg.version,
@@ -323,7 +359,7 @@ export class MobileHostClient {
         const response = await this.bridge.invoke("nearby_relay", { envelope: env }, {
           timeoutMs: Math.max(500, deadlineLocal - localNow),
         });
-        if (!response || response.protocol !== NATS_PROTOCOL || response.request_id !== reqID) {
+        if (!response || response.protocol !== TOOL_PROTOCOL || response.request_id !== reqID) {
           throw new FaultError("internal", "Nearby relay returned an invalid response identity");
         }
         reply(response);
@@ -433,6 +469,7 @@ export class MobileHostClient {
       online: this.connected && !!this.nc && !this.nc.isClosed(),
       exec_lang: "js",
       active_runs: this.activeRuns.size,
+      upgrade_required: this.upgradeRequired,
     };
   }
 

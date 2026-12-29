@@ -28,7 +28,7 @@ const StateDirEnv = "AIC_STATE_DIR"
 
 // Version 客户端版本：Makefile -X github.com/veypi/aic-pod/core/cfg.Version 注入 git
 // 版本，未注入时以此兑底。发版只改本变量；desktop 版本由构建同步。
-var Version = "v0.13.4"
+var Version = "v0.14.0"
 
 // DeviceType 客户端类型（cli/desktop），启动时固定（gui 形态启动时置为 "desktop"）。
 var DeviceType = "cli"
@@ -37,8 +37,7 @@ var DeviceType = "cli"
 // ~/.aic/packages/<id>，用户无需 commands install。预编译设备程序只随 Desktop
 // 构建内嵌（core/cuares，-tags=aic_desktop）；纯 CLI 不带设备程序。
 //
-// 一处事实源：pod 启动定版（libs/host/command_preinstall.go）与 Desktop 首次
-// 运行写入的默认沙箱姿态（cli/config.go 的 config sandbox-defaults）共用本清单。
+// 一处事实源：pod 启动定版（exec/host/command_preinstall.go）与启动装配共用本清单。
 var PreinstalledCommandPackages = []string{"browser", "cua"}
 
 // Options 是 cli 与 desktop 共享的唯一配置模型（配置参数就是一个结构体，
@@ -51,9 +50,9 @@ var PreinstalledCommandPackages = []string{"browser", "cua"}
 //   - default tag：结构体默认值（无文件无 env 无 flag 时生效）
 //   - desc tag：-h 帮助文案
 //
-// 落盘位置：$HOME/.aic/config.yaml（flags.DumpCfg，原子写；Path/StateDir/
-// LogPath 同根，见 docs/architecture/overview.md 目录契约），
-// cli 与 desktop 读写同一份——任一端的修改（编辑文件 / 页面绑定）另一端启动即生效。
+// 落盘位置：分层配置文件（global_config.yaml 存本机项与当前 host 指针，
+// servers/<key>/config.yaml 存 key 与各授权域规则，见 core/cfg/layered.go），
+// cli 与 desktop 读写同一份——任一端保存后重启执行层生效。
 //
 // 解析优先级：显式 flag > 环境变量 > 配置文件（flags.LoadCfg）> default tag
 // CommandConfig 是 host 普通进程或 MCP 命令的自包含执行定义。
@@ -251,10 +250,10 @@ func (o *Options) HomeURL() string {
 	return u.String()
 }
 
-// StateDir 返回设备状态根目录：默认 $HOME/.aic（三平台统一，2026-10-01 目录两根
-// 治理：弃 os.UserConfigDir 平台分叉根）。config.yaml / aic.log / state.json /
-// browser / sessions / skills 等一切 pod 自持状态同根；对工具会话只读（不进
-// 沙箱写白名单，config.yaml 另在 deny 表），仅 sessions/{sid} 按会话授写。
+// StateDir 返回设备状态根目录：默认 $HOME/.aic（三平台统一）。global_config.yaml /
+// servers/<key>/config.yaml / aic.log / state.json / browser / sessions / packages 等
+// pod 自持状态同根；对工具会话只读（不进沙箱写白名单，global_config.yaml 与 servers
+// 另在 level 1 硬保护表），仅 sessions/{sid} 按会话授写。
 // 工具自身的持久状态（browser 数据目录等，不暴露给 AI）一律放这里，
 // 禁止落用户工作区（workdir 可能是 git 仓库）。
 //
