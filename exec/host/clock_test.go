@@ -79,7 +79,7 @@ func TestToolsVerifyUsesCalibratedClock(t *testing.T) {
 	c.hostID, c.uid, c.kTool = "host_1", "owner", "test-tool-key"
 	defer setClockOffset(0)
 
-	route, _ := protocol.NatsSubject(c.uid, c.hostID)
+	route, _ := protocol.HostToolReqSubject(c.uid, c.hostID)
 	setClockOffset((2 * time.Hour).Milliseconds())
 	makeReq := func(deadlineMS, untilMS int64) []byte {
 		r := protocol.NatsRequest{HostID: c.hostID, Subject: route, Caller: c.uid, Nonce: protocol.NewID("n_"), Deadline: deadlineMS, AuthorizationUntil: untilMS, Request: fsRequest("roots", map[string]any{})}

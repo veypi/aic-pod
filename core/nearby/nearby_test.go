@@ -153,12 +153,12 @@ func TestHTTPPlatformEnsureAndIssueWithSitePath(t *testing.T) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/prefix/api/nc/ensure":
+		case "/prefix/api/link/ensure":
 			if len(body) != 5 || body["name"] != "Band" || body["type"] != "band" || body["os"] != "rtos" || body["parent_host_id"] != "p1" {
 				t.Errorf("ensure body = %+v", body)
 			}
 			_, _ = w.Write([]byte(`{"host_id":"h1","host_ref":"0001","uid":"u1"}`))
-		case "/prefix/api/nc/issue":
+		case "/prefix/api/link/issue":
 			if len(body) != 2 || body["host_id"] != "h1" || body["ttl_seconds"] != float64(3600) {
 				t.Errorf("issue body = %+v", body)
 			}

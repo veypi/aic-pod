@@ -6,7 +6,7 @@ import (
 )
 
 func TestNatsRelayVerifyPreservesTargetAndRoute(t *testing.T) {
-	subject, _ := NatsSubject("u1", "parent")
+	subject, _ := HostToolReqSubject("u1", "parent")
 	r := NatsRequest{
 		HostID: "child", RelayHostID: "parent", Subject: subject, Caller: "u1",
 		Nonce: "nonce", Deadline: time.Now().Add(time.Minute).UnixMilli(),

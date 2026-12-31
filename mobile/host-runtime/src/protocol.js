@@ -88,19 +88,20 @@ export function natsSubject(uid, hostID) {
   if (!uid || !hostID || /[.*>\s]/.test(uid + hostID)) {
     throw new FaultError("invalid_argument", "invalid destination");
   }
-  return `u.${uid}.h.host_${hostID}.tools.req`;
+  return `u.${uid}.hdn.${hostID}.tools.req`;
 }
 
+// 工具收件订阅统一为精确 tools.req（不再用 > 通配把信令混在一起）。
 export function hostInboxSubject(uid, hostID) {
-  return `u.${uid}.h.host_${hostID}.>`;
+  return natsSubject(uid, hostID);
 }
 
-export function capsSubject(uid, hostID, credVer) {
-  return `u.${uid}.h.${hostID}.${credVer}.caps`;
+export function capsSubject(uid, hostID, _credVer) {
+  return `u.${uid}.hup.${hostID}.caps`;
 }
 
-export function presenceSubject(uid, hostID, credVer) {
-  return `u.${uid}.h.${hostID}.${credVer}.presence`;
+export function presenceSubject(uid, hostID, _credVer) {
+  return `u.${uid}.hup.${hostID}.presence`;
 }
 
 function decodeJWTPart(part) {
@@ -346,13 +347,19 @@ async function verifyNatsEnvelope(kTool, hostID, subject, env, nowMs, relay) {
   if (env.subject !== natsSubject(env.caller, hostID)) {
     throw new FaultError("unauthorized", "Caller does not match request destination");
   }
-  const payload = TOOL_PROTOCOL + "\n" + goJSONMarshal(canonicalEnvelope(env, ""));
-  const ok = await hmacVerify(kTool, env.signature, payload);
-  if (!ok) throw new FaultError("unauthorized", "Invalid request signature");
   if (!env.request || env.request.protocol !== TOOL_PROTOCOL) {
     throw new FaultError("unsupported", "Invalid request protocol");
   }
   validateToolRequest(env.request);
+  if (kTool === null || kTool === undefined) return; // 会话票据模式：免 HMAC（tools.req 仅平台可发布）
+  const payload = TOOL_PROTOCOL + "\n" + goJSONMarshal(canonicalEnvelope(env, ""));
+  const ok = await hmacVerify(kTool, env.signature, payload);
+  if (!ok) throw new FaultError("unauthorized", "Invalid request signature");
+}
+
+export async function natsVerifyUnsigned(hostID, subject, env, nowMs) {
+  if (env.signature) throw new FaultError("unauthorized", "Unexpected signature on unsigned channel");
+  return verifyNatsEnvelope(null, hostID, subject, env, nowMs, false);
 }
 
 function canonicalFault(fault) {

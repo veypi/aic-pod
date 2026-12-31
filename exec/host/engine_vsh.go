@@ -81,6 +81,9 @@ func (c *Client) buildVSHEngine(reg *commands.Registry) (*execution.Engine, erro
 	if err := c.registerOpen(reg); err != nil {
 		return nil, err
 	}
+	if err := c.registerUICommands(reg); err != nil {
+		return nil, err
+	}
 	engine, err := execution.NewEngine(execution.EngineConfig{
 		Registry: reg,
 		BaseEnv:  hostIdentityBaseEnv(),
@@ -182,7 +185,7 @@ func endpointKey(u *url.URL) string {
 
 func (c *Client) hostDiscoverable(name string) bool {
 	switch name {
-	case "commands", "bg", "grant", "ssh", "scp", "sftp", "pull", "push", "open", "html-to-markdown", "vhtml":
+	case "commands", "bg", "grant", "ssh", "scp", "sftp", "pull", "push", "open", "ui", "html-to-markdown", "vhtml":
 		return true
 	}
 	return c.cmds != nil && c.cmds.has(name)

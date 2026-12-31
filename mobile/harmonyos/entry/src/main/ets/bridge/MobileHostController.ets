@@ -318,7 +318,7 @@ export class MobileHostController {
     deviceUUID: string): Promise<EnsureHostPayload> {
     const body = buildHostEnsureBody(deviceUUID, deviceInfo.marketName || '华为手机',
       'app', 'harmonyos', '');
-    const response: ApiResponse = await this.api.post(server, '/api/nc/ensure', body, {
+    const response: ApiResponse = await this.api.post(server, '/api/link/ensure', body, {
       'Authorization': 'Bearer ' + accessToken,
       'Origin': server
     });
@@ -333,7 +333,7 @@ export class MobileHostController {
   private async postIssue(server: string, accessToken: string, hostId: string,
     ttlSeconds: number): Promise<IssueHostPayload> {
     const body = buildHostIssueBody(hostId, ttlSeconds);
-    const response: ApiResponse = await this.api.post(server, '/api/nc/issue', body, {
+    const response: ApiResponse = await this.api.post(server, '/api/link/issue', body, {
       'Authorization': 'Bearer ' + accessToken,
       'Origin': server
     });

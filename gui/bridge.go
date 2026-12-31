@@ -53,6 +53,7 @@ func hostCapabilities() map[string]bool {
 		"deeplink":      false,
 		"theme":         true,
 		"locale":        true,
+		"uiBridge":      true,
 		"accountDelete": false,
 		"nearby":        nearby.BLESupported(),
 	}
@@ -63,9 +64,17 @@ func desktopScript(p preferences, boot *tabSessionBoot) string {
 	caps, _ := json.Marshal(hostCapabilities())
 	prefs, _ := json.Marshal(p)
 	tab, _ := json.Marshal(boot)
+	var hid any
+	if appHost != nil {
+		if id := appHost.getHostID(); id != "" {
+			hid = id
+		}
+	}
+	hidJSON, _ := json.Marshal(hid)
 	s := strings.Replace(bridgeJS, "__CAPABILITIES__", string(caps), 1)
 	s = strings.Replace(s, "__PREFERENCES__", string(prefs), 1)
-	return strings.Replace(s, "__TAB_SESSION__", string(tab), 1)
+	s = strings.Replace(s, "__TAB_SESSION__", string(tab), 1)
+	return strings.Replace(s, "__HOST_ID__", string(hidJSON), 1)
 }
 
 // Host 是平台页可调用的 App 能力（window.aicHost v1 的 Go 侧，见 bridge.js）。
@@ -77,6 +86,7 @@ type Host struct {
 	prefs  preferences
 	web    *mygo.Session
 	win    *mygo.Window
+	hostID string
 	logged bool
 	emit   func(kind, value string) // 偏好变更广播（测试可注入）
 	nearby *nearbyController
@@ -100,6 +110,27 @@ func (h *Host) attach(web *mygo.Session, win *mygo.Window) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.web, h.win = web, win
+}
+
+func (h *Host) setHostID(id string) {
+	h.mu.Lock()
+	h.hostID = id
+	h.mu.Unlock()
+}
+
+func (h *Host) getHostID() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.hostID
+}
+
+func (h *Host) pushHostIDToPage(id string) {
+	win := h.window()
+	if win == nil || win.Page() == nil {
+		return
+	}
+	b, _ := json.Marshal(id)
+	_, _ = win.Page().Eval("if(window.aicHost){window.aicHost.host_id=" + string(b) + ";window.aicHost.capabilities.uiBridge=" + fmt.Sprintf("%t", id != "") + ";} return true")
 }
 
 func (h *Host) window() *mygo.Window {

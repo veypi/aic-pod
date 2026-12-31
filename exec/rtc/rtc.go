@@ -1,9 +1,10 @@
 // Package rtc transports AIC tool envelopes over authenticated, reliable WebRTC channels.
-// It has no filesystem or UI command dispatch: all business calls enter Backend.
+// It has no filesystem or UI command dispatch: all business calls enter Dispatch.
 package rtc
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 	"github.com/veypi/aic-pod/core/protocol"
@@ -19,14 +20,12 @@ const maxPeerConnections = 16
 
 type Config struct {
 	HostID string
-	// 票据验签材料（rtc direct key 派生自设备凭据）。
-	UserID            string
-	CredentialVersion uint64
-	Key               []byte
-	Now               func() time.Time // 可选时钟（测试注入）
-	Send              func(*protocol.RtcSignal)
-	// Dispatch/Disconnect 直接接业务分发与断连清理的方法值
-	// （host：HandleTool/DisconnectTools——不再有 ToolBackend 转发层）。
+	// TicketPublicKey 是平台 Ed25519 公钥（验 RtcTicket 用，不依赖设备 client_secret）。
+	UserID          string
+	TicketPublicKey ed25519.PublicKey
+	Now             func() time.Time // 可选时钟（测试注入）
+	Send            func(*protocol.RtcSignal)
+	// Dispatch/Disconnect 直接接业务分发与断连清理的方法值。
 	Dispatch   func(context.Context, protocol.Caller, protocol.Request) protocol.Response
 	Disconnect func(protocol.Caller)
 	// Streams 按 DataChannel 标签解析流转发执行体（通道开启时现查注册表，
@@ -40,6 +39,7 @@ type Service struct {
 	conn     *net.UDPConn
 	mu       sync.Mutex
 	pcs      map[string]*peer
+	out      map[string]*ToolConn // 本端主动外呼的 peer（pc id 索引）
 	consumed map[string]time.Time // 一次性 ticket 消费缓存（ticket ID → 准入过期）
 	closed   bool
 	done     chan struct{}
@@ -47,13 +47,13 @@ type Service struct {
 }
 
 func New(cfg Config) (*Service, error) {
-	if !protocol.ValidID(cfg.HostID) || !protocol.ValidID(cfg.UserID) || cfg.CredentialVersion == 0 || len(cfg.Key) != 32 {
-		return nil, fmt.Errorf("rtc: HostID, UserID, CredentialVersion and a 32-byte Key are required")
+	if !protocol.ValidID(cfg.HostID) || !protocol.ValidID(cfg.UserID) || len(cfg.TicketPublicKey) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("rtc: HostID, UserID and a valid Ed25519 TicketPublicKey are required")
 	}
 	if cfg.Dispatch == nil || cfg.Disconnect == nil || cfg.Send == nil {
 		return nil, fmt.Errorf("rtc: Dispatch, Disconnect and Send are required")
 	}
-	cfg.Key = append([]byte(nil), cfg.Key...)
+	cfg.TicketPublicKey = append(ed25519.PublicKey(nil), cfg.TicketPublicKey...)
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{Port: 0})
 	if err != nil {
 		return nil, fmt.Errorf("rtc: udp listen: %w", err)
@@ -65,7 +65,7 @@ func New(cfg Config) (*Service, error) {
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
 	}
-	s := &Service{cfg: cfg, api: webrtc.NewAPI(webrtc.WithSettingEngine(se)), conn: conn, pcs: map[string]*peer{}, consumed: map[string]time.Time{}, done: make(chan struct{}), logf: cfg.Logf}
+	s := &Service{cfg: cfg, api: webrtc.NewAPI(webrtc.WithSettingEngine(se)), conn: conn, pcs: map[string]*peer{}, out: map[string]*ToolConn{}, consumed: map[string]time.Time{}, done: make(chan struct{}), logf: cfg.Logf}
 	go s.maintain()
 	return s, nil
 }
@@ -77,11 +77,8 @@ func (s *Service) maintain() {
 		case <-s.done:
 			return
 		case <-ticker.C:
-			// 时效判定统一走 s.now()（host 装配的是平台校准时钟）；
-			// ticker 的原始时间只在时钟准确时与之一致。
 			now := s.now()
 			s.mu.Lock()
-			// 清扫一次性 ticket 消费缓存（按准入过期时间）。
 			for id, until := range s.consumed {
 				if !until.After(now) {
 					delete(s.consumed, id)
@@ -108,9 +105,14 @@ func (s *Service) Close() {
 	close(s.done)
 	peers := s.pcs
 	s.pcs = map[string]*peer{}
+	outs := s.out
+	s.out = map[string]*ToolConn{}
 	s.mu.Unlock()
 	for _, p := range peers {
 		p.close()
+	}
+	for _, t := range outs {
+		t.close(false)
 	}
 	_ = s.conn.Close()
 }
@@ -122,38 +124,63 @@ func (s *Service) drop(p *peer) {
 	s.mu.Unlock()
 	p.close()
 }
+
+// sendSignal 补齐对称信令的 From/To 后发布（宿主将信令投递到 To 的 rtc.in 主题）。
+func (s *Service) sendSignal(to string, sig *protocol.RtcSignal) {
+	sig.From = s.cfg.HostID
+	sig.To = to
+	s.cfg.Send(sig)
+}
+
 func (s *Service) HandleSignal(sig *protocol.RtcSignal) {
-	if sig == nil || !protocol.ValidID(sig.PC) {
-		return
-	}
-	if sig.Kind == protocol.RtcOffer {
-		s.offer(sig)
-		return
-	}
-	s.mu.Lock()
-	p := s.pcs[sig.PC]
-	s.mu.Unlock()
-	if p == nil {
+	if sig == nil || !protocol.ValidID(sig.PC) || sig.From == "" || (sig.To != "" && sig.To != s.cfg.HostID) {
 		return
 	}
 	switch sig.Kind {
+	case protocol.RtcOffer:
+		s.offer(sig)
+		return
 	case protocol.RtcBye:
-		s.drop(p)
+		s.mu.Lock()
+		p := s.pcs[sig.PC]
+		t := s.out[sig.PC]
+		s.mu.Unlock()
+		if p != nil {
+			s.drop(p)
+		}
+		if t != nil {
+			t.close(false)
+		}
+		return
+	case protocol.RtcAnswer:
+		s.mu.Lock()
+		t := s.out[sig.PC]
+		s.mu.Unlock()
+		if t != nil {
+			t.handleAnswer(sig)
+		}
+		return
 	case protocol.RtcCandidate:
 		if len(sig.Candidate) > 8192 {
 			return
 		}
 		var c webrtc.ICECandidateInit
-		if json.Unmarshal([]byte(sig.Candidate), &c) == nil {
+		if json.Unmarshal([]byte(sig.Candidate), &c) != nil {
+			return
+		}
+		s.mu.Lock()
+		p := s.pcs[sig.PC]
+		t := s.out[sig.PC]
+		s.mu.Unlock()
+		if p != nil {
 			_ = p.pc.AddICECandidate(c)
+		} else if t != nil {
+			_ = t.pc.AddICECandidate(c)
 		}
 	}
 }
 
-// newPeer 构造 peer。created 必须打 s.now()（host 装配平台校准时钟）：
-// expire 的未认证窗口以 s.now() 判定，混用原始 time.Now 会在系统钟大
-// 偏移的宿主机上让新 peer 立即「高龄」（win 实测 -70s，首个 maintain
-// tick 即被踢，hello 来不及完成）。
+// newPeer 构造 peer。created 必须打 s.now()（host 装配平台校准时钟）。
 func (s *Service) newPeer(id string, pc *webrtc.PeerConnection, ctx context.Context, cancel context.CancelFunc) *peer {
 	return &peer{s: s, id: id, pc: pc, ctx: ctx, cancel: cancel, created: s.now(), requests: make(chan struct{}, 32), streams: map[string]*webrtc.DataChannel{}}
 }
@@ -175,12 +202,13 @@ func (s *Service) offer(sig *protocol.RtcSignal) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	p := s.newPeer(sig.PC, pc, ctx, cancel)
+	p.callerHostID = sig.From
 	s.pcs[sig.PC] = p
 	s.mu.Unlock()
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
 		if c != nil {
 			b, _ := json.Marshal(c.ToJSON())
-			s.cfg.Send(&protocol.RtcSignal{PC: p.id, Kind: protocol.RtcCandidate, Candidate: string(b)})
+			s.sendSignal(sig.From, &protocol.RtcSignal{PC: p.id, Kind: protocol.RtcCandidate, Candidate: string(b)})
 		}
 	})
 	pc.OnConnectionStateChange(func(st webrtc.PeerConnectionState) {
@@ -202,5 +230,5 @@ func (s *Service) offer(sig *protocol.RtcSignal) {
 		s.drop(p)
 		return
 	}
-	s.cfg.Send(&protocol.RtcSignal{PC: p.id, Kind: protocol.RtcAnswer, SDP: pc.LocalDescription().SDP})
+	s.sendSignal(sig.From, &protocol.RtcSignal{PC: p.id, Kind: protocol.RtcAnswer, SDP: pc.LocalDescription().SDP})
 }

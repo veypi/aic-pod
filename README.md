@@ -40,7 +40,7 @@ aic-pod 是 AIC 平台的设备端客户端仓：通过 NATS WebSocket（以及�
 
 **升级提示与上线顺序要求**：
 
-- **为什么升级客户端要放在切后端之前**：官方 `v0.13.4` 及更早 Pod 发的是旧 CONNECT `name` 和旧信封协议值，连上新后端会被拒或验签失败。**NATS broker 会把拒因抹成 `Authorization Violation`**，所以平台提供公开免登录 `GET /api/nc/protocol` 返回 `{"min_protocol_version":"aic/1"}` 完整标签供客户端回查本地比对：确认过旧后，Go Pod 写入 `last_error` 并停止自动重连（重启进程解除），手机 JS Host 置 `upgrade_required` 停连（重新 `start()` 解除），ESP 固件进入升级状态做 60s 低频重探。
+- **为什么升级客户端要放在切后端之前**：官方 `v0.13.4` 及更早 Pod 发的是旧 CONNECT `name` 和旧信封协议值，连上新后端会被拒或验签失败。**NATS broker 会把拒因抹成 `Authorization Violation`**，所以平台提供公开免登录 `GET /api/link/protocol` 返回 `{"min_protocol_version":"aic/1"}` 完整标签供客户端回查本地比对：确认过旧后，Go Pod 写入 `last_error` 并停止自动重连（重启进程解除），手机 JS Host 置 `upgrade_required` 停连（重新 `start()` 解除），ESP 固件进入升级状态做 60s 低频重探。
 - **网页缓存也必须刷新**：Web 前端 `ui/hosts` 与 browser 技能包 UI 的工具协议检查已切到 `"aic/1"`。若浏览器或 ESA/CDN 节点缓存了旧前端 JS，会继续按旧协议调用而失败——发版部署后必须做缓存刷新测试并抽样验证边缘节点，同时提醒旧页面强刷。
 - **各端升级载体不同**：Desktop / CLI 从 GitHub Releases 或源码升级；iOS / 鸿蒙必须重装 App 且内置 `mobile-host.html` 已同步；ESP32 必须重新编译并刷入固件。没有“旧设备自动过渡”兼容层。
 

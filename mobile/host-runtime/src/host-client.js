@@ -3,7 +3,7 @@
 import { wsconnect as defaultWsConnect } from "@nats-io/nats-core";
 import {
   TOOL_PROTOCOL, ActionExec, ActionFS, ActionCancel,
-  parseDeviceCredential, capsSubject, presenceSubject, hostInboxSubject, natsSubject,
+  parseDeviceCredential, capsSubject, presenceSubject, natsSubject,
   decodeEnvelopeBytes, natsVerify, natsRelayVerify, replyOK, replyError, connectClientName, isProtocolUpgradeRequired,
   CONNECT_PROTOCOL_VERSION, protocolVersionAtLeast, isProtocolVersionLabel,
 } from "./protocol.js";
@@ -20,7 +20,7 @@ export function resolveNatsUrl(serverOrigin) {
   const u = new URL(serverOrigin);
   const proto = (u.protocol === "http:" || u.protocol === "ws:") ? "ws:" : "wss:";
   const prefix = u.pathname.replace(/\/+$/, "");
-  return `${proto}//${u.host}${prefix}/api/nc`;
+  return `${proto}//${u.host}${prefix}/api/link`;
 }
 
 function normalizeVersion(v) {
@@ -116,7 +116,7 @@ export class MobileHostClient {
       await task;
     } catch (err) {
       // 协议版本过低被拒是终态：NATS 会把自定义拒因抹成 Authorization Violation，
-      // 因此鉴权类失败时再查一次公开 /api/nc/protocol 比对服务端最低版本；确认过旧则
+      // 因此鉴权类失败时再查一次公开 /api/link/protocol 比对服务端最低版本；确认过旧则
       // 不重试，报明确升级客户端提示，由用户升级 App。
       const message = String(err?.message || err);
       let upgradeDetail = isProtocolUpgradeRequired(message) ? message : "";
@@ -150,7 +150,7 @@ export class MobileHostClient {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 5000);
     try {
-      const resp = await fetch(base + "/api/nc/protocol", { signal: ctrl.signal, cache: "no-store" });
+      const resp = await fetch(base + "/api/link/protocol", { signal: ctrl.signal, cache: "no-store" });
       if (!resp.ok) return null;
       const body = await resp.json();
       return isProtocolVersionLabel(body?.min_protocol_version) ? body.min_protocol_version : null;
@@ -195,7 +195,8 @@ export class MobileHostClient {
     if (this.stopped) { try { nc.close(); } catch {} return; }
 
     // 每次连上即重建订阅，代次内单次发布 caps；closed 回调只接管仍指向当前 nc 的连接。
-    const sub = nc.subscribe(hostInboxSubject(id.uid, id.hostID), {
+    const sub = nc.subscribe(natsSubject(id.uid, id.hostID), {
+      queue: id.hostID,
       callback: (err, msg) => {
         if (err) { this.log("host inbox error: " + String(err?.message || err)); return; }
         void this.#handleMsg(nc, msg);

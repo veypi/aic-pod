@@ -1,7 +1,12 @@
-// 已认证设备数据通道（RTC）信封，工具 protocol 与 NATS 信封统一为 ToolProtocol。
+// 已认证 host ↔ host 数据通道（WebRTC `aic_rtc/1`）信封。云端 ↔ host NATS 使用 ToolProtocol（"aic/1"）。
 package protocol
 
-const RtcChannel = "aic-tools"
+const (
+	// RtcToolProtocol 是 WebRTC 工具帧内层 Request/Response.protocol 值（host ↔ host）。
+	RtcToolProtocol = "aic_rtc/1"
+	// RtcChannel 是 WebRTC 工具 DataChannel 标签。
+	RtcChannel = "aic_rtc/1"
+)
 
 // RtcBrowserChannel 是前端宿主 Browser UI 的默认流标签（历史内置 browser
 // 清单的清单值）。生产侧已无登记方：技能包的流通道由 command hub 以
@@ -44,8 +49,8 @@ func (r RtcRequest) Validate() error {
 	}
 	if r.Tool != nil {
 		count++
-		if r.Tool.Protocol != ToolProtocol {
-			return Fail("unsupported", "Invalid device protocol")
+		if r.Tool.Protocol != RtcToolProtocol {
+			return Fail("unsupported", "Invalid RTC protocol")
 		}
 		if err := r.Tool.Validate(); err != nil {
 			return err

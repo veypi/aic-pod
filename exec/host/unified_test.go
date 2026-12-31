@@ -98,7 +98,7 @@ func signedCall(t *testing.T, c *Client, req protocol.Request, grantApproved boo
 	if req.ID == "" {
 		req.ID = protocol.NewID("r_")
 	}
-	route, _ := protocol.NatsSubject(c.uid, c.hostID)
+	route, _ := protocol.HostToolReqSubject(c.uid, c.hostID)
 	r := protocol.NatsRequest{HostID: c.hostID, Subject: route, Caller: c.uid, Origin: origin, Scope: scope, GrantApproved: grantApproved, Nonce: protocol.NewID("n_"), Deadline: time.Now().Add(time.Minute).UnixMilli(), AuthorizationUntil: time.Now().Add(2 * time.Minute).UnixMilli(), Request: req}
 	protocol.NatsSign(c.kTool, &r)
 	raw, _ := json.Marshal(r)

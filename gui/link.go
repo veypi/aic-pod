@@ -2,25 +2,78 @@ package gui
 
 import (
 	"context"
-	"strings"
+	"errors"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/veypi/aic-pod/core/cfg"
 	"github.com/veypi/aic-pod/core/creds"
-	"github.com/veypi/aic-pod/core/protocol"
 	"github.com/veypi/aic-pod/exec/host"
 	pod "github.com/veypi/aic-pod/exec/pod"
 	"github.com/veypi/vigo/logv"
 )
 
-// rederiveCooldown：凭证被判失效后重新派生的最小间隔——服务端持续拒绝时不能每分钟
-// 轮换一次凭证（每次派生都换代）。
-const rederiveCooldown = 5 * time.Minute
+// Desktop GUI 会话模式：登录态直接使用 vb_access Cookie 换平台签发的 NATS ticket，
+// 不再 Ensure/Issue 静态设备 Key。host_id 用 /api/link/ensure 复用该设备安装的常驻 host_id。
+// UI 命令（ui 根命令）经 UICommandHandler 转发到工作区 WebView 的 __aicHostCommand 执行器。
 
-// linkDone 是当前对账 goroutine 的停止信号：切换服务器时先停掉旧的，再按新会话
-// 起一个新的——旧会话继续 reconcile 会拿旧服务器的 cookie 去新服务器派生凭证。
-var linkDone chan struct{}
+type guiSessionBridge struct {
+	mu       sync.RWMutex
+	platform string
+	hostID   string
+	uid      string
+	access   string
+}
+
+var (
+	linkDone   chan struct{}
+	guiSession guiSessionBridge
+)
+
+func (g *guiSessionBridge) set(platform, hostID, uid, access string) {
+	g.mu.Lock()
+	g.platform, g.hostID, g.uid, g.access = platform, hostID, uid, access
+	g.mu.Unlock()
+}
+
+func (g *guiSessionBridge) clear() {
+	g.mu.Lock()
+	g.platform, g.hostID, g.uid, g.access = "", "", "", ""
+	g.mu.Unlock()
+}
+
+func (g *guiSessionBridge) auth() (platform, hostID, uid, access string) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.platform, g.hostID, g.uid, g.access
+}
+
+func (g *guiSessionBridge) sessionAuth() *host.SessionAuth {
+	platform, hostID, uid, _ := g.auth()
+	if hostID == "" || uid == "" || platform == "" {
+		return nil
+	}
+	return &host.SessionAuth{
+		HostID: hostID,
+		UID:    uid,
+		NatsToken: func(ctx context.Context) (string, error) {
+			p, _, _, access := g.auth()
+			if access == "" || p != cfg.Global.Host {
+				return "", errors.New("session cookie access token unavailable")
+			}
+			// 统一 vbase JWT：NATS auth_token 直接使用原生 access JWT。
+			return access, nil
+		},
+		Bearer: func(ctx context.Context) (string, error) {
+			_, _, _, access := g.auth()
+			if access == "" {
+				return "", errors.New("session access token unavailable")
+			}
+			return access, nil
+		},
+	}
+}
 
 func startLink(web *mygo.Session, trigger <-chan struct{}) {
 	stopLink()
@@ -35,22 +88,13 @@ func stopLink() {
 	}
 }
 
-// link 维护「web 会话 ↔ 设备凭证 ↔ 执行层」三者一致。页面每次导航（登录 / 登出 /
-// 换账号完成）立刻对账一次，否则每分钟一次。
 func link(web *mygo.Session, trigger <-chan struct{}, done <-chan struct{}) {
-	t := time.NewTicker(time.Minute)
+	// 5s 对账：及时把页面刷新后的新 vb_access 同步到 NATS 重连 ticket 与 HTTP Bearer 缓存。
+	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
-	var (
-		seen       bool      // 本次运行里见过登录会话
-		lastDerive time.Time // 上次派生尝试（失效重派生的冷却基准）
-	)
+	host.SetRuntimeUICommandHandler(workspaceUICommandHandler)
 	for {
-		select {
-		case <-done:
-			return
-		default:
-		}
-		seen, lastDerive = reconcile(web, seen, lastDerive)
+		reconcileSession(web)
 		select {
 		case <-done:
 			return
@@ -60,74 +104,72 @@ func link(web *mygo.Session, trigger <-chan struct{}, done <-chan struct{}) {
 	}
 }
 
-// reconcile 对账一次，返回（是否见过会话，上次派生时间）。
-func reconcile(web *mygo.Session, seen bool, lastDerive time.Time) (bool, time.Time) {
-	if cookie(web, "vb_refresh") == "" {
-		if !seen {
-			// 启动时就没登录：设备凭证独立于 web 会话，不动它（无界面绑定、只开界面
-			// 还没登录的用户不该被清凭证）。
-			return false, lastDerive
+func reconcileSession(web *mygo.Session) {
+	platform := cfg.Global.Host
+	refresh := cookie(web, "vb_refresh")
+	access := cookie(web, "vb_access")
+	if refresh == "" || access == "" {
+		_, cachedHost, cachedUID, _ := guiSession.auth()
+		if cachedHost != "" || cachedUID != "" {
+			logv.Info().Msg("web session signed out — stopping session host")
+			pod.StopHost()
+			host.SetSessionAuthProvider(nil)
+			guiSession.clear()
+			if appHost != nil {
+				appHost.setHostID("")
+				appHost.pushHostIDToPage("")
+			}
+			clearLiveTabSession()
+			clearTabSession(originOf(cfg.Global.HomeURL()))
 		}
-		// 会话在本次运行中消失 = 登出：没有会话就没有设备身份。
-		logv.Info().Msg("web session signed out — stopping the device and clearing its credential")
-		clearLiveTabSession()
-		clearTabSession(originOf(cfg.Global.HomeURL()))
+		return
+	}
+
+	uid, err := tokenUID(access)
+	if err != nil || uid == "" {
+		return
+	}
+	platformCached, hostCached, uidCached, _ := guiSession.auth()
+	if hostCached == "" || uidCached != uid || platformCached != platform {
+		// host_id 需要重新解析（换号/切服/首次登录）：停掉旧会话再 Ensure 新归属的常驻 host_id。
 		pod.StopHost()
-		if err := creds.Clear(); err != nil {
-			logv.Warn().Msgf("clear credential: %v", err)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		hostID, ensuredUID, err := creds.EnsureHostOnly(ctx, platform, access, "desktop")
+		cancel()
+		if err != nil {
+			logv.Warn().Msgf("session ensure host failed: %v", err)
+			return
 		}
-		return false, lastDerive
-	}
-	token := cookie(web, "vb_access")
-	if token == "" {
-		return true, lastDerive // access token 过期，页面会自己刷新；下一轮再来
-	}
-	// 已登录且登录窗还开着（三方授权回跳 / 密码登录后）：进工作区收尾。
-	// 放在 reconcile（link goroutine）而不是 webview 导航回调里——导航回调中做
-	// signedIn + enterWorkspace 会在 Windows WebView2 上死锁（登录转圈、设置白屏）。
-	if loginWin.Load() != nil {
-		enterWorkspace()
-	}
-	cur := creds.Current()
-	forceIssue := false
-	uid, _ := tokenUID(token)
-	if !seen {
-		logv.Info().Msgf("web session signed in (uid=%s)", uid)
-	}
-	switch {
-	case cur == "":
-	case uid != "" && credentialUID(cur) != uid:
-		logv.Info().Msg("web session switched account — re-deriving the device credential")
-		pod.StopHost()
-	case credentialInvalid():
-		if time.Since(lastDerive) < rederiveCooldown {
-			return true, lastDerive // 冷却中：不拿失效凭证反复去撞
+		if ensuredUID != "" {
+			uid = ensuredUID
 		}
-		logv.Warn().Msg("device credential rejected by the platform — re-issuing")
-		pod.StopHost()
-		forceIssue = true
-	default:
-		pod.StartHost() // 凭证就绪：执行层没起（启动时还没凭证 / 退避已放弃）就补起
-		return true, lastDerive
-	}
-	var res *creds.Result
-	var err error
-	if forceIssue {
-		res, err = creds.Refresh(context.Background(), cfg.Global.Host, token)
+		guiSession.set(platform, hostID, uid, access)
+		if appHost != nil {
+			appHost.setHostID(hostID)
+			appHost.pushHostIDToPage(hostID)
+		}
+		logv.Info().Msgf("web session host ready (host_id=%s)", hostID)
 	} else {
-		res, err = creds.Ensure(context.Background(), cfg.Global.Host, token)
+		guiSession.set(platform, hostCached, uidCached, access)
+		if appHost != nil && appHost.getHostID() != hostCached {
+			appHost.setHostID(hostCached)
+			appHost.pushHostIDToPage(hostCached)
+		}
 	}
-	if err != nil {
-		logv.Warn().Msgf("ensure/issue device credential: %v", err)
-		return true, time.Now()
+	// 确保 provider 已装且宿主已启动（已运行时 StartHost 是幂等 no-op）。
+	sess := guiSession.sessionAuth()
+	if sess == nil {
+		return
 	}
-	logv.Info().Msgf("device credential ready (host_id=%s, reused=%t)", res.HostID, res.Reused)
+	host.SetSessionAuthProvider(guiSession.sessionAuth)
 	pod.StartHost()
-	return true, time.Now()
+	// 页面若刚加载完早于 host_id 就绪，补一次页面同步。
+	if appHost != nil && appHost.window() != nil {
+		appHost.pushHostIDToPage(sess.HostID)
+	}
 }
 
 // cookie 读会话里的平台 cookie（HttpOnly，页面读不到，Go 侧可读）。
-// 名字前缀可配（JWT.CookiePrefix，默认 vb_），按后缀兜底。
 func cookie(web *mygo.Session, name string) string {
 	if cs, err := web.Cookies.List(mygo.CookieFilter{Name: name}); err == nil {
 		for _, c := range cs {
@@ -136,39 +178,18 @@ func cookie(web *mygo.Session, name string) string {
 			}
 		}
 	}
-	suffix := strings.TrimPrefix(name, "vb_")
+	suffix := ""
+	if len(name) > 3 && name[:3] == "vb_" {
+		suffix = name[3:]
+	}
 	cs, err := web.Cookies.List(mygo.CookieFilter{})
-	if err != nil {
+	if err != nil || suffix == "" {
 		return ""
 	}
 	for _, c := range cs {
-		if c.HTTPOnly && strings.HasSuffix(c.Name, suffix) {
+		if c.HTTPOnly && len(c.Name) >= len(suffix) && c.Name[len(c.Name)-len(suffix):] == suffix {
 			return c.Value
 		}
 	}
 	return ""
-}
-
-// credentialUID 取设备凭证所属账号；凭证形态非法时为空（按「不是这个账号」处理）。
-func credentialUID(key string) string {
-	c, err := protocol.ParseDeviceCredential(key)
-	if err != nil {
-		return ""
-	}
-	return c.UID
-}
-
-// credentialInvalid：平台判死了本机凭证——启动期格式/代次不符，或运行期连续鉴权拒绝。
-func credentialInvalid() bool {
-	st, ok := host.ReadState()
-	if !ok {
-		return false
-	}
-	// 持续 Authorization Violation 也算：pod 初次连接把它当暂时性（NATS 槽位未释放）
-	// 退避重试，但运行期持续鉴权拒绝就是凭证问题（与平台不匹配/被吊销）——必须
-	// 重新派生，否则旧凭证一直失效、只能用户手动删配置才能自愈（2026-12-16 踩中）。
-	// Derive 对仍有效的凭证会重用（reused=true，无害），对失效/不匹配的才派新凭证。
-	return strings.Contains(st.LastError, "invalid credential key") ||
-		strings.Contains(st.LastError, "credential expired or revoked") ||
-		strings.Contains(st.LastError, "Authorization Violation")
 }

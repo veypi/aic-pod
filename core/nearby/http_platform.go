@@ -22,7 +22,7 @@ type HTTPPlatform struct {
 
 func (p *HTTPPlatform) EnsureDevice(ctx context.Context, request EnsureRequest) (*DeviceConnection, error) {
 	var response DeviceConnection
-	if err := p.do(ctx, "/api/nc/ensure", "device ensure", request, &response); err != nil {
+	if err := p.do(ctx, "/api/link/ensure", "device ensure", request, &response); err != nil {
 		return nil, err
 	}
 	return &response, nil
@@ -30,7 +30,7 @@ func (p *HTTPPlatform) EnsureDevice(ctx context.Context, request EnsureRequest) 
 
 func (p *HTTPPlatform) IssueDeviceCredential(ctx context.Context, request IssueRequest) (*IssuedCredential, error) {
 	var response IssuedCredential
-	if err := p.do(ctx, "/api/nc/issue", "device issue", request, &response); err != nil {
+	if err := p.do(ctx, "/api/link/issue", "device issue", request, &response); err != nil {
 		return nil, err
 	}
 	return &response, nil

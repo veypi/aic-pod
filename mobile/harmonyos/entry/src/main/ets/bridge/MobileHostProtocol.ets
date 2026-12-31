@@ -207,7 +207,7 @@ export function normalizeAgentVersion(versionName: string): string {
 /** ttl_seconds=0 时客户端默认 10 年期限；不是派生模式。 */
 export const DEFAULT_HOST_ISSUE_TTL_SECONDS: number = 315360000;
 
-/** /api/nc/ensure 请求体：只创建/复用 Host，绝不携带 Credential 或 lifetime。 */
+/** /api/link/ensure 请求体：只创建/复用 Host，绝不携带 Credential 或 lifetime。 */
 export function buildHostEnsureBody(deviceUUID: string, name: string, type: string,
   os: string, parentHostID: string): Record<string, string> {
   return {
@@ -219,7 +219,7 @@ export function buildHostEnsureBody(deviceUUID: string, name: string, type: stri
   };
 }
 
-/** /api/nc/issue 请求体：仅顶级 Host 调用，ttlSeconds=0 归一为 10 年。 */
+/** /api/link/issue 请求体：仅顶级 Host 调用，ttlSeconds=0 归一为 10 年。 */
 export function buildHostIssueBody(hostID: string, ttlSeconds: number): Record<string, Object> {
   return {
     'host_id': hostID,

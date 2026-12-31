@@ -34,15 +34,15 @@ Pod 仓同时承载四类真实 Host 形态（平台均视为顶级 Host，各�
 三个线上标识各司其职，不互相替代：
 
 1. **接入版本标签 `ConnectProtocolVersion`**：完整标签字符串（当前 `"aic/1"`，未来抬最低要求可写 `"aic/1.1"`）。客户端 CONNECT `name` 线上格式为 `"<版本标签>/<instance>"`（当前 `aic/1/<host_id>`），服务端在 `natsauth` 查库前剥 `aic/` 前缀做点分数字段数值比较，要求 `client >= min`——`min="aic/1.1"` 时 `aic/1` 客户端拒连，`aic/1.1`/`aic/1.2` 放行。软件版本 `client_version` 只做展示，`MinPodVersion` 已删除。
-2. **工具信封族标签 `ToolProtocol`**：取完整版本标签的主版本段（`"aic/" + major`，当前 `"aic/1"`）。所有工具信封（NATS 内层 `Request.protocol`、RTC 工具帧、HTTP proxy）与 `Response.protocol` 都用它，NATS HMAC 前缀为 `ToolProtocol + "\n"`（当前 `"aic/1\n"`）。之所以不随小版本变，是因为 `client >= min` 会放行比 min 更新的同族客户端（如 `aic/1.2` 连 `min=aic/1.1`），信封格式与签名域在同主版本族内保持兼容才能互签。`caps.tool_protocols` 收敛为单元素列表，`caps.mgmt.transports` 用 map key（`proxy` / `rtc`）区分传输，各 transport 的 `protocol` 也是同一个 `ToolProtocol`。RTC DataChannel 标签仍是 `aic-tools`（通道名，非信封值）。旧 `hosts_nats/3`、`hosts_rtc/3` 标签与 `NatsProtocol`/`RtcProtocol` 常量已删，无兼容层。
+2. **工具信封协议标签分层**：`ToolProtocol`（`"aic/" + major`，当前 `"aic/1"`）用于 **NATS `tools.req` 与 HTTP proxy** 的 `Request.protocol`/`Response.protocol` 以及 NATS HMAC 前缀（`ToolProtocol + "\n"`）；WebRTC host ↔ host 工具通道用独立的 **`RtcToolProtocol = "aic_rtc/1"` 与 DataChannel 标签 `RtcChannel = "aic_rtc/1"`**（对应 `caps.mgmt.transports.rtc.protocol`），RTC 票据改平台 Ed25519 签名。NATS subject 统一为上行 `u.{uid}.hup.{host_id}.*`、下行 `u.{uid}.hdn.{host_id}.tools.req`（精确订阅）、RTC 信令走对端 `u.{uid}.hdn.{peer}.rtc.in`。之所以不随小版本变，是因为 `client >= min` 会放行同族更新客户端。旧 `hosts_nats/3`、`hosts_rtc/3`、`aic-tools` 与旧 `h.host_*` 主题均已删除，无兼容层。
 3. **近场 BLE 外层配置协议 `NearbyProtocol = "aic_nearby/1"`**：只用于本地 BLE 外层 `hello`/`apply`/`relay` 帧的 `protocol`（外层协议版本，平台不解析）。近场 `relay` 请求内层 `nats_request` 与外层响应里 `response` 字段装的工具 `Response` 仍使用 `ToolProtocol`；外层 `protocol` 与内层 `protocol` 不混用同一字段含义。
 
-**版本发现与升级提示闭环**：NATS broker 会把 auth callout 的自定义拒因抹成统一的 `Authorization Violation`，客户端拿不到服务端最低版本文本。因此平台提供公开免登录 `GET /api/nc/protocol`（`Cache-Control: no-store`，返回 `{"min_protocol_version":"aic/1"}` 完整标签）。客户端在鉴权失败后查询它并在本地按 `client >= min` 比对，确认过旧才进入升级提示：Go Pod 置 `protocolBlocked` 停连并写 `state.json` 的 `last_error`（重启进程解除）、移动 JS Host 置 `upgrade_required=true` 停连（重新 `start()` 解除）、ESP32 进 `AIC_CLIENT_UPGRADE_REQUIRED` 做 60s 低频退避重探。移动原生壳当前只保存/回调该状态并打日志，专门的 `upgrade_required` 原生弹窗尚未接线（见 `todo.md`）。
+**版本发现与升级提示闭环**：NATS broker 会把 auth callout 的自定义拒因抹成统一的 `Authorization Violation`，客户端拿不到服务端最低版本文本。因此平台提供公开免登录 `GET /api/link/protocol`（`Cache-Control: no-store`，返回 `{"min_protocol_version":"aic/1"}` 完整标签）。客户端在鉴权失败后查询它并在本地按 `client >= min` 比对，确认过旧才进入升级提示：Go Pod 置 `protocolBlocked` 停连并写 `state.json` 的 `last_error`（重启进程解除）、移动 JS Host 置 `upgrade_required=true` 停连（重新 `start()` 解除）、ESP32 进 `AIC_CLIENT_UPGRADE_REQUIRED` 做 60s 低频退避重探。移动原生壳当前只保存/回调该状态并打日志，专门的 `upgrade_required` 原生弹窗尚未接线（见 `todo.md`）。
 
 **设备凭证与 Ensure / Issue**：
 
 - 凭证形状为复合串 `<36位host_id>.<四段 credential>`；NATS CONNECT `auth_token` 与 HTTP Bearer 只上线凭证中 JWT 前三段，第 4 段 `client_secret` 永不上 wire，只用于本地 HKDF 派生 K_tool（工具请求签名）与 RTC 密钥材料。
-- `/api/nc/ensure` 只解析/创建 Host（返回 `{host_id, host_ref, uid}`）；`/api/nc/issue` 为顶级 Host 签发/续期**独立稳定 Key**（返回完整 composite，重复 Issue 不换 key_id/version/secret）。本地已有同 Host 且 JWT `exp` 未过期的凭证直接复用；过期、平台 Reset 或明确鉴权失败时才强制重新 Issue。
+- `/api/link/ensure` 只解析/创建 Host（返回 `{host_id, host_ref, uid}`）；`/api/link/issue` 为顶级 Host 签发/续期**独立稳定 Key**（返回完整 composite，重复 Issue 不换 key_id/version/secret）。本地已有同 Host 且 JWT `exp` 未过期的凭证直接复用；过期、平台 Reset 或明确鉴权失败时才强制重新 Issue。
 - `core/creds` 管 Go 侧设备凭证，iOS/鸿蒙壳与 ESP 在各自安全存储/NVS 持久化凭证（ESP 存 NVS）。用户登录 access token 只用于 Ensure/Issue 的授权请求，不作为长期设备凭证写配置。
 
 **近场发现与 direct 配置**：`core/nearby` 与 iOS Nearby 支持经 BLE 扫描并明确选择设备，在同一加密通道完成 `hello → ensure → issue → apply` 下发服务器地址、Wi-Fi 与设备凭证，DTO 返回给页面的配置结果不含 Credential。attached 附属配置当前明确拒绝。契约见 [../reference/nearby.md](../reference/nearby.md)。
@@ -159,7 +159,7 @@ Pod 虚拟 `curl` 在自身请求路径中执行完整 `net_policy` 快照（含
 | `exec/execution` | vsh 引擎、注册命令 `guardedRegistry`、预算/并发容量闸、前台等待、bg 任务与日志；`NewRegistry()` 提供 `jq`/`awk`/`html-to-markdown`/`vhtml` 四个核心扩展命令（`vhtml` 在 `exec/execution/vhtmlcmd`） |
 | `exec/sshx` / `exec/gitx` | 托管 SSH 族命令实现 / Pod 显式 `git` 命令的 SSH 托管传输实现 |
 | `exec/mcpx` / `exec/vtools` | MCP SDK session 管理 / 把 MCP Provider 适配为 vsh 参数化根命令 |
-| `exec/rtc` | DataChannel 标签 `aic-tools` 上的 `protocol.ToolProtocol` 工具信封传输、流通道复用与取消 |
+| `exec/rtc` | DataChannel 标签 `aic_rtc/1` 上的 `RtcToolProtocol` 工具信封传输（Ed25519 票据验签）、主动外呼 `OpenTools`/`ToolConn`、流通道复用与取消 |
 | `exec/hostfs` / `exec/fsx` | 原生 fs 请求处理、hostfs 规则/原子提交与公共文件工具 |
 | `client-bridge/` | 跨端壳共享文案 `l10n.json` 及 OPAQUE/图标等打包辅助 |
 | `mobile/` | iOS / HarmonyOS / Android 原生壳、`mobile/host-runtime` JS Host 单文件运行时与打包脚本 |

@@ -108,7 +108,7 @@ static void test_sign_and_verify_vectors(void) {
         aic_nonce_cache_init(&nonces);
         /* Valid vectors have nonce-f... which repeats across cases -> disable shared replay or fresh cache per vector */
         char expected_subject[256];
-        snprintf(expected_subject, sizeof(expected_subject), "u.%s.h.host_%s.tools.req", AIC_TEST_UID, AIC_TEST_HOST_ID);
+        snprintf(expected_subject, sizeof(expected_subject), "u.%s.hdn.%s.tools.req", AIC_TEST_UID, AIC_TEST_HOST_ID);
         int ok = aic_nats_verify_inbound(expected_subject, v->wire_json, strlen(v->wire_json),
                                          AIC_TEST_HOST_ID, AIC_TEST_UID, AIC_TEST_KTOOL,
                                          AIC_TEST_NOW_MS, &nonces, 0,

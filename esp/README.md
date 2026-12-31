@@ -28,14 +28,14 @@ esp/
 
 ## 线协议与接入契约（与 `core/protocol` 对齐）
 
-- **WSS 端点**：`<server_origin>/api/nc`（`http`→`ws`、`https`→`wss`，支持路径前缀）；TLS 挂 `esp_crt_bundle_attach` 校验服务器证书。
+- **WSS 端点**：`<server_origin>/api/link`（`http`→`ws`、`https`→`wss`，支持路径前缀）；TLS 挂 `esp_crt_bundle_attach` 校验服务器证书。
 - **CONNECT 握手与凭证**：
   - `CONNECT` 的 **`auth_token`**（不是 `token`，对应 NATS `jwt.ConnectOptions.Token` 的 `auth_token` JSON 标签）= composite 去掉 `<36位host_id>.` 前缀后的**前三段 JWT**；第 4 段 `client_secret` 永不上 wire。auth callout 的用户 nkey 由服务端生成。
-  - CONNECT `name` 由 `AIC_CONNECT_PROTOCOL_VERSION` 拼 `/<instance>` 生成（宏当前为完整标签 `"aic/1"`，线上即 `aic/1/<host_id>`；未来改为 `"aic/1.1"` 时线上为 `aic/1.1/<host_id>`）。`AIC_CONNECT_PROTOCOL_VERSION` 是**带 `aic/` 前缀的完整版本标签**，服务端剥前缀数值比较 `client >= min`（公开 `GET /api/nc/protocol` 返回完整标签 `min_protocol_version`，当前如 `"aic/1"`）——`min="aic/1.1"` 时 `"aic/1"` 旧固件进不来，`"aic/1.1"`/`"aic/1.2"` 放行。caps 上报 `client_version`（纯展示）与 `tool_protocols:["aic/1"]`（族标签 `AIC_PROTOCOL_NAME`），不上报 `agent_version`。固件在 `EV_NATS_ERR` 时按 marker 或查询端点判断：`min_protocol_version` 必须通过 `aic_protocol_version_label_valid` 且本地数值低于它才进入 `AIC_CLIENT_UPGRADE_REQUIRED`（随后 `reconnect_sleep` 60s 低频循环重探，日志打印两个完整标签）；裸数字或坏格式不误判升级。
+  - CONNECT `name` 由 `AIC_CONNECT_PROTOCOL_VERSION` 拼 `/<instance>` 生成（宏当前为完整标签 `"aic/1"`，线上即 `aic/1/<host_id>`；未来改为 `"aic/1.1"` 时线上为 `aic/1.1/<host_id>`）。`AIC_CONNECT_PROTOCOL_VERSION` 是**带 `aic/` 前缀的完整版本标签**，服务端剥前缀数值比较 `client >= min`（公开 `GET /api/link/protocol` 返回完整标签 `min_protocol_version`，当前如 `"aic/1"`）——`min="aic/1.1"` 时 `"aic/1"` 旧固件进不来，`"aic/1.1"`/`"aic/1.2"` 放行。caps 上报 `client_version`（纯展示）与 `tool_protocols:["aic/1"]`（族标签 `AIC_PROTOCOL_NAME`），不上报 `agent_version`。固件在 `EV_NATS_ERR` 时按 marker 或查询端点判断：`min_protocol_version` 必须通过 `aic_protocol_version_label_valid` 且本地数值低于它才进入 `AIC_CLIENT_UPGRADE_REQUIRED`（随后 `reconnect_sleep` 60s 低频循环重探，日志打印两个完整标签）；裸数字或坏格式不误判升级。
 - **订阅与发布白名单**：
-  - 唯一订阅：`u.{uid}.h.host_{host_id}.>`（固定 sid）
-  - caps：`u.{uid}.h.{host_id}.{ver}.caps`（`tool_protocols:["aic/1"]`、`fs.actions:[]`、`device_type:"esp32"`、`device_info:{os:"freertos",arch:"xtensa",num_cpu:2}`、`client_version` 等）
-  - presence：`u.{uid}.h.{host_id}.{ver}.presence`（默认约 20s 一次；平台按 `last_seen` 新鲜度判离线，约 40s）
+  - 唯一订阅：精确 `u.{uid}.hdn.{host_id}.tools.req`（不再使用 `>` 通配）
+  - caps：`u.{uid}.hup.{host_id}.caps`（`tool_protocols:["aic/1"]`、`fs.actions:[]`、`device_type:"esp32"`、`device_info:{os:"freertos",arch:"xtensa",num_cpu:2}`、`client_version` 等）
+  - presence：`u.{uid}.hup.{host_id}.presence`（默认约 20s 一次；平台按 `last_seen` 新鲜度判离线，约 40s；subject 不带 `credVer`）
   - 回包：`PUB <msg.reply>`（走 JWT `Resp` 响应权限；发布串行在发送锁内完成）
 - **K_tool 派生**：`HKDF-SHA256(secret=client_secret, salt=host_id, info="aic/host/tool-request/v1")` 得 32 字节 → base64url 无填充 43 字符 → 该字符串的 ASCII 字节作为 HMAC-SHA256 密钥。
 - **签名 preimage**：与 Go `json.Marshal(NatsRequest{Signature:""})` 字节级一致——按 struct 字段声明顺序、遵守 `omitempty`（`origin/scope/grant_approved/cancel_id/timeout_ms/workdir/stdin/nosandbox/wait_ms` 等可选字段）、Go 默认 HTML 转义（`<`/`>`/`&`、控制字符、U+2028/U+2029），HMAC 输入前缀 `"aic/1\n"`（`AIC_PROTOCOL_HMAC_PREFIX`）。
@@ -87,7 +87,7 @@ idf.py -p <串口设备路径> flash monitor    # 刷写会覆盖原固件，操
 启动后开启 `aic_nearby` NimBLE 配置服务，完整 GATT UUID、8 字节分片头、配对规则与安全边界见 [../docs/reference/nearby.md](../docs/reference/nearby.md)：
 
 - **身份**：设备 UUID 由 EFUSE MAC 与固定命名空间经 SHA-256 派生为 UUIDv8 并持久化校验——同芯片清 NVS 后仍恢复同一 UUID；不同芯片刷同一 factory 镜像不会共享 Host 身份。
-- **配网链路**：Desktop / iOS 页面用 `aicHost.nearby.scan` / `configure`，在同一 BLE 通道跑 `hello → /api/nc/ensure → /api/nc/issue → apply`。顶级 direct 设备拿到独立 composite credential 后保存服务器/Wi-Fi/凭证，**等最后 BLE 响应发出后延时重启**进入自己的 NATS 连接。发现通道**没有 `prove`/挑战证明**，平台授权只发生在 ensure/issue。
+- **配网链路**：Desktop / iOS 页面用 `aicHost.nearby.scan` / `configure`，在同一 BLE 通道跑 `hello → /api/link/ensure → /api/link/issue → apply`。顶级 direct 设备拿到独立 composite credential 后保存服务器/Wi-Fi/凭证，**等最后 BLE 响应发出后延时重启**进入自己的 NATS 连接。发现通道**没有 `prove`/挑战证明**，平台授权只发生在 ensure/issue。
 - **配对稳定性**：每次 BLE 连接成功后主动发 Security Request 恢复加密再接受加密写；对重复配对事件只接受不降低密钥长度/认证/Secure Connections 等级的绑定，删除冲突旧 bond 后重试。NimBLE 配置 `ble_hs_cfg.store_status_cb = ble_store_util_status_rr` 且 `CONFIG_BT_NIMBLE_MAX_BONDS=8`、`BT_NIMBLE_NVS_PERSIST=y`，避免满表拒配或重启丢绑定。
 - **配对冲突提示**：出厂清空 NVS 会删除设备侧 bond；若中心电脑仍保留旧配对导致写加密特征失败或报 `Peer removed pairing information`，先在电脑系统蓝牙设置里「忽略/忘记此设备」再重新添加。
 - 广播主包只放 flags + 128 位 Service UUID，完整名称放 Scan Response，避免超过 31 字节无法广播。

@@ -35,7 +35,7 @@ iOS/鸿蒙**工作区**桥与**隐藏 WebView JS Host 桥**不同：
 - `AicHostBridge.ets` 的 `call` switch 处理：`app_info`、`auth_state`、`auth_refresh`、`auth_sign_out`、`auth_open_login`（仍 signedIn 时先试 refresh）、`screenshot`（surface PixelMap → PNG data URL）、`account_delete`、`settings_open`、`theme_get/set`、`locale_get/set`、`page_error`、`tab_session_save`。token 不通过桥暴露给网页。
 - 桥校验同时用 JavaScriptProxy 注入 URL 白名单与实际调用 frame 的 `sameOrigin(frameURL, server)`。
 
-隐藏 JS Host 状态面带有 `upgrade_required` 布尔字段：服务端最低协议完整标签（`GET /api/nc/protocol` 的 `min_protocol_version`，如 `"aic/1.1"`）高于本机 `CONNECT_PROTOCOL_VERSION`（如 `"aic/1"`）时，JS Host 停止自动重连并发 `state:"error"` 状态（文案为中文升级提示，不含凭证错误关键词，因此不会触发鸿蒙 `credential_invalid` 重签逻辑）。当前鸿蒙 `MobileHostController.ets` 将状态存入 `lastStatusJSON`、打日志并调用 `onStatusChange` 回调，**尚未专门根据 `upgrade_required` 弹原生升级提示页/弹窗**（待办见 `docs/development/todo.md`）。完整协议命名（`ConnectProtocolVersion` / `ToolProtocol` / `aic_nearby/1`）见 [`docs/reference/hosts-tools.md`](../../docs/reference/hosts-tools.md)。
+隐藏 JS Host 状态面带有 `upgrade_required` 布尔字段：服务端最低协议完整标签（`GET /api/link/protocol` 的 `min_protocol_version`，如 `"aic/1.1"`）高于本机 `CONNECT_PROTOCOL_VERSION`（如 `"aic/1"`）时，JS Host 停止自动重连并发 `state:"error"` 状态（文案为中文升级提示，不含凭证错误关键词，因此不会触发鸿蒙 `credential_invalid` 重签逻辑）。当前鸿蒙 `MobileHostController.ets` 将状态存入 `lastStatusJSON`、打日志并调用 `onStatusChange` 回调，**尚未专门根据 `upgrade_required` 弹原生升级提示页/弹窗**（待办见 `docs/development/todo.md`）。完整协议命名（`ConnectProtocolVersion` / `ToolProtocol` / `aic_nearby/1`）见 [`docs/reference/hosts-tools.md`](../../docs/reference/hosts-tools.md)。
 
 ## 系统权限（`entry/src/main/module.json5` 实际声明）
 

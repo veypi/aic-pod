@@ -27,6 +27,7 @@ type peer struct {
 	created       time.Time
 	closed        bool
 	requests      chan struct{}
+	callerHostID  string // offer 信令来源 host_id（空表示调用方未声明宿主）
 }
 
 func (p *peer) close() {

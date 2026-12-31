@@ -8,19 +8,19 @@ import (
 	"github.com/veypi/aic-pod/core/cfg"
 )
 
-// natsPath 是服务端 NATS WebSocket 挂载路径（Router.Extend("/api/nc")）。
-const natsPath = "/api/nc"
+// natsPath 是服务端 NATS WebSocket 挂载路径（Router.Extend("/api/link")）。
+const natsPath = "/api/link"
 
 // ResolveNATSURL 由平台地址推导 NATS WebSocket 端点（唯一来源，无显式 url 配置）：
 //
 //   - 协议按 scheme 推断：https→wss、http→ws、ws/wss 原样保留；无 scheme 按 https 补全
-//   - host 可携带路径前缀（产品壳挂载场景）：前缀保留并拼接 /api/nc
+//   - host 可携带路径前缀（产品壳挂载场景）：前缀保留并拼接 /api/link
 //
 // 例：
 //
-//	https://ivec-ai.com              → wss://ivec-ai.com/api/nc
-//	http://localhost:4000            → ws://localhost:4000/api/nc
-//	http://127.0.0.1:4000/rses/aiv   → ws://127.0.0.1:4000/rses/aiv/api/nc
+//	https://ivec-ai.com              → wss://ivec-ai.com/api/link
+//	http://localhost:4000            → ws://localhost:4000/api/link
+//	http://127.0.0.1:4000/rses/aiv   → ws://127.0.0.1:4000/rses/aiv/api/link
 func ResolveNATSURL(hostURL string) string {
 	h := strings.TrimSpace(hostURL)
 	if h == "" {

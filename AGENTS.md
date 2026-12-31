@@ -153,7 +153,7 @@ make docker-build ; make docker-push ; make release ; make clean ; make help
   (`hello`/`apply`/`relay`); inner relayed `nats_request` and nested outer `response` tool
   envelopes use `ToolProtocol`.
 - **Upgrade discovery & retry behavior (broker masks auth errors as `Authorization Violation`)**:
-  public unauthenticated `GET /api/nc/protocol` (`Cache-Control: no-store`) returns
+  public unauthenticated `GET /api/link/protocol` (`Cache-Control: no-store`) returns
   `{"min_protocol_version":"aic/1"}` (full label). Clients only treat failure as version-too-old
   when min label passes `IsProtocolVersionLabel` and local version is numerically `<` min (or an
   explicit `protocol_upgrade_required` marker is present). Go Pod sets in-memory `protocolBlocked`
@@ -169,8 +169,8 @@ make docker-build ; make docker-push ; make release ; make clean ; make help
   and GitHub Release). Never pre-create the GitHub Release locally with `make release` before CI
   runs — the CI release job aborts if a Release for that tag already exists.
 - **Device credentials (Ensure / Issue, not derived per-session keys)**: top-level Hosts get an
-  independent stable composite credential `<host_id>.<4-segment credential>` via `/api/nc/ensure`
-  (resolves/creates Host only) then `/api/nc/issue` (issues/renews stable Key; repeat Issue renews
+  independent stable composite credential `<host_id>.<4-segment credential>` via `/api/link/ensure`
+  (resolves/creates Host only) then `/api/link/issue` (issues/renews stable Key; repeat Issue renews
   TTL without rotating key_id/version/secret; only explicit Reset rotates secret). Only the JWT
   first three segments go on wire as `auth_token` / Bearer; segment 4 stays local for HKDF. Device
   keys are not auto-revoked on user logout; local credentials with unexpired JWT `exp` are reused.

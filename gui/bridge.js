@@ -75,6 +75,7 @@
   window.aicHost = {
     version: 1,
     platform: "desktop",
+    host_id: __HOST_ID__,
     capabilities: __CAPABILITIES__,
     preferences: __PREFERENCES__,
     call: (method, params) => mygo.call("Host.Call", method, params === undefined ? null : params),

@@ -32,7 +32,7 @@ cmd/aic（唯一 Go main）
 
 - **读取优先级**：显式 flag > 环境变量 > 当前服务器层 > 全局层 > 结构体默认值（`vigo/flags` `ApplyCfg` 叠加）。容错读取：未知字段忽略、坏字段回退默认值、文件损坏仍能以默认值启动；读取不改写原文件，只有保存才经原子写与 `cfg.LockUpdate` 事务落盘。
 - **字段按归属分流落盘**：`cfg.Save` 把本机项与 `host` 指针写 `global_config.yaml`，把身份与授权域字段写 `servers/<key>/config.yaml`；切服务器（`cfg.SwitchServer`）只改全局指针，不把旧服务器的授权写进新服务器存档。旧单文件 `config.yaml` 有启动迁移兼容，但新写入不再以它为唯一配置源。
-- **设备凭证只在 `core/creds` 与授权配置写入面流转**，配置事务共用 `cfg.LockUpdate`。CLI/Docker 可用 `aic bind` 写入设备页获取的静态设备凭证；Desktop 登录后走 `/api/nc/ensure` 解析 Host、按需 `/api/nc/issue` 获取独立稳定 Key。用户 access token 只走请求头，不写设备配置。
+- **设备凭证只在 `core/creds` 与授权配置写入面流转**，配置事务共用 `cfg.LockUpdate`。CLI/Docker 可用 `aic bind` 写入设备页获取的静态设备凭证；Desktop 登录后走 `/api/link/ensure` 解析 Host、按需 `/api/link/issue` 获取独立稳定 Key。用户 access token 只走请求头，不写设备配置。
 
 ## 3. 生命周期与入口语义
 

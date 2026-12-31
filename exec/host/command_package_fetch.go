@@ -6,7 +6,7 @@ package host
 // 平台 /api 全树由 RequireLogin 挡住（只认 inherit 会话凭证），静态 key 天然进不去
 // （403 no permission）。设备真正持有的授权面只有两个：
 //   - /fs/cloud（fs:{user_id}:6）——文件读写面
-//   - /api/nc（nc:{host_id}:2）——工具调用面
+//   - /api/link（nc:{host_id}:2）——工具调用面
 //
 // 包目录在 UFS 物理布局里就是 /skills/{id}（aic/fs paths.go），私有包按 owner
 // 读写判定、公开包只读、非 owner 私有恒拒（aic/fs skill 门）——ACL 与技能面同口径，

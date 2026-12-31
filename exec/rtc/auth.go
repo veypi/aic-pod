@@ -28,15 +28,18 @@ func (s *Service) now() time.Time {
 	return time.Now()
 }
 
-// verifyTicket 验签并核对绑定：host/user/凭据版本/pcID/真实 DTLS 指纹。
-func (s *Service) verifyTicket(ticket, pcID, fingerprint string) (protocol.RtcTicket, error) {
-	t, err := protocol.VerifyRtcTicket(s.cfg.Key, ticket, s.now())
+// verifyTicket 验签并核对绑定：目标 host/user/pcID/真实 DTLS 指纹与信令来源 host。
+func (s *Service) verifyTicket(ticket, pcID, fingerprint, signalFrom string) (protocol.RtcTicket, error) {
+	t, err := protocol.VerifyRtcTicket(s.cfg.TicketPublicKey, ticket, s.now())
 	if err != nil {
 		return t, err
 	}
 	fp, err := protocol.NormalizeFingerprint(fingerprint)
-	if err != nil || t.HostID != s.cfg.HostID || t.UserID != s.cfg.UserID || t.CredentialVersion != s.cfg.CredentialVersion || t.PCID != pcID || t.Fingerprint != fp {
+	if err != nil || t.HostID != s.cfg.HostID || t.UserID != s.cfg.UserID || t.PCID != pcID || t.Fingerprint != fp {
 		return protocol.RtcTicket{}, protocol.Fail("unauthorized", "Direct ticket does not match this DTLS connection")
+	}
+	if t.CallerHostID != "" && signalFrom != "" && t.CallerHostID != signalFrom {
+		return protocol.RtcTicket{}, protocol.Fail("unauthorized", "Ticket caller host does not match signaling sender")
 	}
 	return t, nil
 }
@@ -58,7 +61,7 @@ func (s *Service) consumeTicket(t protocol.RtcTicket) error {
 // admit hello/open：建立 peer 租约（票据不得是续租票据；同一 peer 只认证
 // 一次——pcs 按 pcID 唯一，跨 peer 的重复 pcID 认证按构造不存在）。
 func (p *peer) admit(ticket, fingerprint string) (map[string]any, error) {
-	t, err := p.s.verifyTicket(ticket, p.id, fingerprint)
+	t, err := p.s.verifyTicket(ticket, p.id, fingerprint, p.callerHostID)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +90,7 @@ func (p *peer) admit(ticket, fingerprint string) (map[string]any, error) {
 // renew 续租：票据必须绑定本 peer 的活跃租约（connectionID/指纹一致），
 // 只延长期限不回拨。已关闭 peer 拒绝续租（不消费票据）。
 func (p *peer) renew(ticket, fingerprint string) (map[string]bool, error) {
-	t, err := p.s.verifyTicket(ticket, p.id, fingerprint)
+	t, err := p.s.verifyTicket(ticket, p.id, fingerprint, p.callerHostID)
 	if err != nil {
 		return nil, err
 	}

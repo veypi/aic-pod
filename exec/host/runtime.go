@@ -15,16 +15,63 @@ var (
 	rtMu               sync.Mutex
 	rtClient           *Client
 	runtimeNearbyRelay NearbyRelayHandler
+	sessionProvider    func() *SessionAuth
+	runtimeUIHandler   UICommandHandler
 )
+
+// SetSessionAuthProvider 注入进程内登录会话身份源（GUI 模式用 Cookie/access token 换取
+// NATS ticket，不落盘静态 Key）。非空时 `pod.StartHost` 可在无静态 `key` 下启动 host。
+func SetSessionAuthProvider(p func() *SessionAuth) {
+	rtMu.Lock()
+	defer rtMu.Unlock()
+	sessionProvider = p
+}
+
+// HasSessionAuthProvider 报告是否配置了会话身份源。
+func HasSessionAuthProvider() bool {
+	rtMu.Lock()
+	defer rtMu.Unlock()
+	return sessionProvider != nil
+}
+
+// SetRuntimeUICommandHandler 设置进程内界面命令桥（GUI 工作区 WebView 执行器）。
+func SetRuntimeUICommandHandler(h UICommandHandler) {
+	rtMu.Lock()
+	defer rtMu.Unlock()
+	runtimeUIHandler = h
+	if rtClient != nil {
+		rtClient.SetUICommandHandler(h)
+	}
+}
 
 type connectClientFunc func(Options) (*Client, error)
 
-// Start 启动静态设备会话（凭证来自 config.yaml）。
+// Start 启动 host 会话：有静态 key 走静态设备会话；无静态 key 但有会话身份源时走登录会话模式。
 func Start(o cfg.Options) error {
-	if strings.TrimSpace(o.Key) == "" {
+	if strings.TrimSpace(o.Key) != "" {
+		return StartWithKey(o, o.Key)
+	}
+	rtMu.Lock()
+	provider := sessionProvider
+	uiHandler := runtimeUIHandler
+	rtMu.Unlock()
+	if provider == nil {
 		return fmt.Errorf("key is empty — bind a device first")
 	}
-	return StartWithKey(o, o.Key)
+	session := provider()
+	if session == nil {
+		return fmt.Errorf("session auth is not available (signed out)")
+	}
+	opts, err := optionsOf(o, cfg.DeviceType, cfg.Version, func(format string, args ...any) {
+		logv.WithNoCaller.Info().Msgf(format, args...)
+	})
+	if err != nil {
+		return err
+	}
+	opts.Session = session
+	opts.UICommandHandler = uiHandler
+	opts.NearbyRelay = currentNearbyRelay()
+	return StartOptions(opts)
 }
 
 // Running 报告 host 会话是否已在运行（进程内唯一 Client 存在）。
@@ -67,6 +114,9 @@ func StartWithKey(o cfg.Options, key string) error {
 	}
 	opts.Key = key
 	opts.NearbyRelay = currentNearbyRelay()
+	rtMu.Lock()
+	opts.UICommandHandler = runtimeUIHandler
+	rtMu.Unlock()
 	return StartOptions(opts)
 }
 

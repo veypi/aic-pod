@@ -11,8 +11,9 @@ MCP 服务经统一 commands 机制与 exec/vtools 适配后注册为 vsh 根命
 | 名称 | 常量与当前线上值 | 用途 |
 | --- | --- | --- |
 | **接入协议版本标签**（服务端最低要求） | Go `protocol.ConnectProtocolVersion = "aic/1"`；JS `CONNECT_PROTOCOL_VERSION = "aic/1"`；C `AIC_CONNECT_PROTOCOL_VERSION`（`aic_nats_wire.h`，当前 `"aic/1"`） | 客户端在 NATS `CONNECT` 的 `name` 中声明自己的版本，服务端按数值门禁 `client >= min` 做准入；未来抬最低版本时改完整标签如 `"aic/1.1"` |
-| **工具信封协议标签**（主版本族） | Go `var protocol.ToolProtocol`（由 `ConnectProtocolVersion` 派生主版本族，当前 `"aic/1"`）；JS `TOOL_PROTOCOL`；C `AIC_PROTOCOL_NAME`（宏，主版本数字段与上面常量一致，由测试锁定） | `Request.protocol` / `Response.protocol` 字段值、`caps.tool_protocols` 元素、`caps.mgmt.transports.*.protocol` 值，以及 NATS 签名 HMAC 域前缀 |
-| **传输通道 / 近场配置协议名** | RTC 工具 DataChannel 标签 `RtcChannel = "aic-tools"`；近场 BLE 外层配置协议 `NearbyProtocol = "aic_nearby/1"`（`core/protocol/nearby.go`） | 前者是 SCTP DataChannel 名称（不是信封 `protocol` 值）；后者是本地 BLE `hello`/`apply`/`relay` **外层**帧的 `protocol`（平台不感知，见 [nearby.md](nearby.md)） |
+| **NATS / HTTP 工具信封协议标签**（主版本族） | Go `var protocol.ToolProtocol`（由 `ConnectProtocolVersion` 派生主版本族，当前 `"aic/1"`）；JS `TOOL_PROTOCOL`；C `AIC_PROTOCOL_NAME` | NATS `tools.req` 与 HTTP `/api/hosts/{id}/proxy` 的 `Request.protocol` / `Response.protocol`、`caps.tool_protocols` 元素、`caps.mgmt.transports.proxy.protocol`，以及 NATS 签名 HMAC 域前缀 |
+| **WebRTC 工具通道协议标签**（host ↔ host） | Go `protocol.RtcToolProtocol = "aic_rtc/1"` 与 `protocol.RtcChannel = "aic_rtc/1"`；JS `RTC_TOOL_PROTOCOL` | WebRTC 工具 DataChannel 标签（`RtcChannel`）与 `aic_rtc/1` 帧内 `Request.protocol` / `Response.protocol`、`caps.mgmt.transports.rtc.protocol` |
+| **近场配置协议名** | `NearbyProtocol = "aic_nearby/1"`（`core/protocol/nearby.go`） | 本地 BLE `hello`/`apply`/`relay` **外层**帧的 `protocol`（平台不感知，见 [nearby.md](nearby.md)） |
 
 ### 1. 版本标签语法与数值比较
 
@@ -39,31 +40,36 @@ MCP 服务经统一 commands 机制与 exec/vtools 适配后注册为 vsh 根命
 
 `ToolProtocol` 具体落点：
 
-1. **内层 `Request.protocol` 与 `Response.protocol`**：NATS、RTC `aic-tools` 工具帧、HTTP `/api/hosts/{id}/proxy` 全部同一个 `ToolProtocol` 值。注意外层 NATS `NatsRequest` 是签名包装结构（字段为 `host_id`、`relay_host_id?`、`subject`、`caller`、`origin?`、`scope?`、`authorization_until_ms`、`grant_approved?`、`nonce`、`deadline_ms`、`request`、`signature`），**本身没有顶层 `protocol` 字段**，协议值在内层 `request.protocol`（响应在顶层 `response.protocol`）。
-2. **NATS HMAC 域前缀与验签**：HMAC-SHA256 输入为 `[]byte(ToolProtocol + "\n")`（当前 `"aic/1\n"`）拼接 `json.Marshal(NatsRequest{Signature:""})` 的标准 JSON 字节（Go 默认 HTML 转义与 struct 字段顺序），base64url 无填充输出签名。`NatsVerify` 依次校验目的 host/relay 身份、时效窗（±2min 时钟容差等）、`caller` 与 subject 归属、HMAC 签名、`r.Request.Protocol == ToolProtocol`，最后调 `Request.Validate()`。RTC `RtcRequest.Validate` 校验 `Tool.Protocol == ToolProtocol`；平台 proxy 同样校验信封 `protocol == ToolProtocol`。`Request.Validate()` 自身只负责 ID/timeout/action 与载荷结构规则。
-3. **caps 收敛单值 + `transports` map 键区分传输**：`caps.tool_protocols = [ToolProtocol]`（当前 `["aic/1"]`，不再并列 NATS/RTC 两个标签）；`caps.mgmt.transports` 是一个 map，用 **key 区分传输方式**（Go Pod 开启文件服务时键 `"proxy"` 对应 `{enabled:true, protocol:ToolProtocol, commands:["fs"]}`；RTC 服务运行时另有键 `"rtc"` 对应 `{enabled:true, protocol:ToolProtocol, commands:["fs","exec"]}`），各条目的 `protocol` 字段都是同一个 `ToolProtocol`。
-4. **无兼容层**：旧常量 `NatsProtocol` / `RtcProtocol` 与线上字符串 `"hosts_nats/3"` / `"hosts_rtc/3"` 已删除（Go 源文件名 `hosts_nats.go`/`hosts_rtc.go` 只是历史文件名，不再代表协议字符串值）。旧客户端即使绕过 CONNECT 门禁（例如直连老 broker），其旧 `protocol` 值或旧 HMAC 前缀也无法通过上述验签/检查。
+1. **内层 `Request.protocol` 与 `Response.protocol` 按传输区分**：NATS `tools.req` 与 HTTP `/api/hosts/{id}/proxy` 用 `ToolProtocol`（`"aic/1"`）；WebRTC host ↔ host 工具帧（DataChannel `aic_rtc/1`）用 `RtcToolProtocol`（`"aic_rtc/1"`）。外层 NATS `NatsRequest` 本身没有顶层 `protocol` 字段，协议值在内层 `request.protocol`（响应在顶层 `response.protocol`）。
+2. **NATS 签名与验签（分静态 Key 与 Cookie/Web 两类）**：HMAC-SHA256 输入为 `[]byte(ToolProtocol + "\n")`（当前 `"aic/1\n"`）拼接 `json.Marshal(NatsRequest{Signature:""})` 的 JSON 字节。静态 Key host（DB `device_key_id` 非空）走 `NatsSign`/`NatsVerify`（校验目的身份、时效窗、HMAC 签名、`request.protocol == ToolProtocol` 与 `Request.Validate()`，信封验签绑定精确 subject `u.{uid}.hdn.{host_id}.tools.req`）；Cookie/`u2.` 票据常驻 host 与 `web_` host 无 `DeviceKeyID`，由平台免 HMAC 发送，走 `NatsVerifyUnsigned`（**拒绝非空 `signature`** 与中继 `relay_host_id`，其余目标/窗口/协议校验与签名版一致）。Web host（`web_host_agent.js`）按同一规则校验。RTC `RtcRequest.Validate` 校验 `Tool.Protocol == RtcToolProtocol`。
+3. **caps 传输声明**：`caps.tool_protocols = [ToolProtocol]`（当前 `["aic/1"]`）；`caps.mgmt.transports` map 中 `"proxy"` 对应 `{enabled:true, protocol:ToolProtocol, commands:["fs"]}`，开启 RTC 时 `"rtc"` 对应 `{enabled:true, protocol:RtcToolProtocol, commands:["fs","exec"]}`（即 `"aic_rtc/1"`）。
+4. **NATS 订阅拓扑与权限收敛（无 `host_` 前缀、无 `cred_ver`、无 inbox 通配）**：
+   - 上行 caps / presence：`u.{uid}.hup.{host_id}.caps` 与 `u.{uid}.hup.{host_id}.presence`（`CapsSubject` / `PresenceSubject`）。
+   - 下行工具请求：`u.{uid}.hdn.{host_id}.tools.req`（`HostToolReqSubject`），客户端精确订阅且带 queue group `host_id`（`nc.QueueSubscribe(subj, hostID, ...)`），不再订阅 `h.{host}.*` 或 `HostInboxSubject` 通配。
+   - WebRTC 信令：**对称收发都走收件方 `u.{uid}.hdn.{peer_host_id}.rtc.in`**（`HostRTCInSubject`）。所有 Go host 额外精确订阅自己的 `rtc.in`；发信令时在 `RtcSignal` 中填 `from`（本机 host_id）与 `to`（对端 host_id），接收端 `HandleSignal` 拒绝 `from` 为空、`to` 非本机或 `pc` 非法的信令。
+   - 客户端 JWT 权限模板统一（静态 Key 与 `u2.` 票据共用）：`Sub.Allow` = 自己的精确 `tools.req` + 精确 `rtc.in` + `u.{uid}.s.>` + `u.{uid}.aigc.>`；`Pub.Allow` = `u.{uid}.hdn.*.rtc.in` + 自己的精确 `hup` caps/presence（**不含 `tools.req`**）；`Subs = 64`。`tools.req` 只有平台 bootstrap 内部连接可发布。
+5. **凭据与身份双模式（`exec/host`）**：`Client` 支持静态 Key（`Option.Key` / `K_tool` 派生，`allowUnsigned=false` 强制 HMAC）与 Cookie 会话票据模式（`Session *SessionAuth{NatsToken, Bearer}`，`SetSessionAuthProvider` / `HasSessionAuthProvider` 支持无静态 Key 启动，`allowUnsigned=true` 走 `NatsVerifyUnsigned`）。Cookie 票据模式下客户端仍发 `hup` caps/presence、仍按平台规则维持在线（心跳路径不逐拍查 DB Key）。
 
 ### 4. 公开版本发现端点与 broker 拒因抹平问题
 
-- **公开免登录端点**：`GET <平台地址>/api/nc/protocol`（`api/nc/init.go` 注册 `vigo.SkipBefore` + `ProtocolInfo`，跟随平台地址路径前缀）。响应带 `Cache-Control: no-store`，JSON 为 `{"min_protocol_version": "<ConnectProtocolVersion>"}`（当前 `{"min_protocol_version":"aic/1"}`，未来例如 `"aic/1.1"`，是完整版本标签）。
+- **公开免登录端点**：`GET <平台地址>/api/link/protocol`（`api/link/init.go` 注册 `vigo.SkipBefore` + `ProtocolInfo`）。响应带 `Cache-Control: no-store`，JSON 为 `{"min_protocol_version":"aic/1","rtc_ticket_pubkey":"<base64url 编码的 32 字节平台 Ed25519 公钥>"}`。`min_protocol_version` 是完整版本标签；`rtc_ticket_pubkey` 供 Go host（`fetchRTCTicketPublicKey`）与 Web（`rtc_aic.js` WebCrypto importKey）本地离线验 `RtcTicket` 签名。
 - **为什么不能只靠 NATS 拒连错误文案**：实测 NATS broker 会把 auth callout 返回给客户端的自定义错误统一抹成 `nats: Authorization Violation`。因此客户端虽然从服务端收到了带 `protocol_upgrade_required` 的 auth response 逻辑，在普通客户端 `CONNECT` 报错文本里看到的仍只是笼统 `Authorization Violation`。所以客户端在鉴权类失败时回查这个公开端点拿到 `min_protocol_version`，本地比较 `ConnectProtocolVersion` 是否满足 `>=` 才可靠。
-- **兼容降级探测行为**：若旧服务端没有 `/api/nc/protocol`（HTTP 非 200 / 超时 / 返回非法标签格式），探测视为失败并回落到原有普通凭证失败重试逻辑，不会误判升级。
+- **兼容降级探测行为**：若旧服务端没有 `/api/link/protocol`（HTTP 非 200 / 超时 / 返回非法标签格式），探测视为失败并回落到原有普通凭证失败重试逻辑，不会误判升级。
 
 ### 5. 三端客户端确认协议过旧后的真实处理行为
 
 | 客户端 | 进入判定条件 | 确认过旧后的状态与重试行为 | 解除条件 |
 | --- | --- | --- | --- |
-| **Go Pod**（`exec/host/client.go` `handleAuthRejection` + `protocol_version.go`） | NATS auth error（或错误含 `protocol_upgrade_required`）进入处理：先查 `/api/nc/protocol`（4s 超时、4KiB 限长、校验合法标签）。本地不满足 `>= min` 或错误文本直接含升级 marker 即确认 | `markProtocolUpgradeRequired`：打 FATAL 日志，`state.json` 写入 `last_error`（如 `客户端协议版本过旧，请升级客户端（服务端要求协议 >= aic/1.1，当前客户端协议为 aic/1）`）；在 `lifecycleMu` 内置内存标记 `protocolBlocked=true` 并停 RTC、关连接。后续 `connect()` 见 `protocolBlocked` 直接拒绝重连（自动连接循环也停止排程） | `protocolBlocked` 是内存标记，**重启进程/客户端**后清零重新尝试（升级二进制后即可连；旧二进制重启后下次鉴权失败会再次探测锁回）。若探测接口失败且错误无 marker，回落原凭证 strikes 计数重试 |
-| **移动端 JS Host**（`mobile/host-runtime/src/host-client.js`） | `ensureConnected()` 失败时：错误含升级 marker，或属于凭证类错误（`isCredentialFailure`）时查 `GET <serverOrigin>/api/nc/protocol`（`fetch` `cache:"no-store"`，5s AbortController 超时，`isProtocolVersionLabel` 校验返回值）且本地 `CONNECT_PROTOCOL_VERSION < min` | 置 `upgradeRequired = true`，清 `connectTimer`，发 status：`state:"error"`、`upgrade_required:true`、`last_error:"客户端协议版本过旧，请升级客户端（…）"`（该中文文案不含凭证错误关键词，故 `credential_invalid=false`）。`ensureConnected`、`tick()` 与连接关闭回调全部检查 `upgradeRequired` 并停止自动重连；`status()` / `statusJSON()` 均透出 `upgrade_required` | 重新调用 `window.aicMobileHost.start(config)`（内部 `stop()` 后重置 `upgradeRequired=false`）或重启 App 重新 `start` |
-| **ESP32 固件**（`esp/components/aic_client/src/aic_client.c`） | NATS 层 `EV_NATS_ERR` 时：若 `last_err` 含 `AIC_PROTOCOL_UPGRADE_MARKER`（`"protocol_upgrade_required"`）或 `check_protocol_upgrade_required` 查询成功（HTTP GET `/api/nc/protocol` 4s 超时、body 上限 511B、JSON arena 4KiB、`min_protocol_version` 长度 `<32`、`aic_protocol_version_label_valid` 且本地不满足 `>=`） | 设置固件状态 `AIC_CLIENT_UPGRADE_REQUIRED`（消息 `"protocol too old; please upgrade client firmware"`，日志打印服务端要求版本与本机版本完整标签），随后 **`reconnect_sleep(h, 60000)`（60s）后 `continue` 循环**——即 **60 秒低频退避重探**，与 Go/JS 停止重连不同（防热循环但保留低频探测） | 刷入新固件重启后自然重新连接；若服务端门槛仍未满足，下一次失败仍进 60s 退避。普通非协议鉴权失败走 `consecutive_auth_fails`（≥3 次进 `CREDENTIAL_INVALID` 降频） |
+| **Go Pod**（`exec/host/client.go` `handleAuthRejection` + `protocol_version.go`） | NATS auth error（或错误含 `protocol_upgrade_required`）进入处理：先查 `/api/link/protocol`（4s 超时、4KiB 限长、校验合法标签）。本地不满足 `>= min` 或错误文本直接含升级 marker 即确认 | `markProtocolUpgradeRequired`：打 FATAL 日志，`state.json` 写入 `last_error`（如 `客户端协议版本过旧，请升级客户端（服务端要求协议 >= aic/1.1，当前客户端协议为 aic/1）`）；在 `lifecycleMu` 内置内存标记 `protocolBlocked=true` 并停 RTC、关连接。后续 `connect()` 见 `protocolBlocked` 直接拒绝重连（自动连接循环也停止排程） | `protocolBlocked` 是内存标记，**重启进程/客户端**后清零重新尝试（升级二进制后即可连；旧二进制重启后下次鉴权失败会再次探测锁回）。若探测接口失败且错误无 marker，回落原凭证 strikes 计数重试 |
+| **移动端 JS Host**（`mobile/host-runtime/src/host-client.js`） | `ensureConnected()` 失败时：错误含升级 marker，或属于凭证类错误（`isCredentialFailure`）时查 `GET <serverOrigin>/api/link/protocol`（`fetch` `cache:"no-store"`，5s AbortController 超时，`isProtocolVersionLabel` 校验返回值）且本地 `CONNECT_PROTOCOL_VERSION < min` | 置 `upgradeRequired = true`，清 `connectTimer`，发 status：`state:"error"`、`upgrade_required:true`、`last_error:"客户端协议版本过旧，请升级客户端（…）"`（该中文文案不含凭证错误关键词，故 `credential_invalid=false`）。`ensureConnected`、`tick()` 与连接关闭回调全部检查 `upgradeRequired` 并停止自动重连；`status()` / `statusJSON()` 均透出 `upgrade_required` | 重新调用 `window.aicMobileHost.start(config)`（内部 `stop()` 后重置 `upgradeRequired=false`）或重启 App 重新 `start` |
+| **ESP32 固件**（`esp/components/aic_client/src/aic_client.c`） | NATS 层 `EV_NATS_ERR` 时：若 `last_err` 含 `AIC_PROTOCOL_UPGRADE_MARKER`（`"protocol_upgrade_required"`）或 `check_protocol_upgrade_required` 查询成功（HTTP GET `/api/link/protocol` 4s 超时、body 上限 511B、JSON arena 4KiB、`min_protocol_version` 长度 `<32`、`aic_protocol_version_label_valid` 且本地不满足 `>=`） | 设置固件状态 `AIC_CLIENT_UPGRADE_REQUIRED`（消息 `"protocol too old; please upgrade client firmware"`，日志打印服务端要求版本与本机版本完整标签），随后 **`reconnect_sleep(h, 60000)`（60s）后 `continue` 循环**——即 **60 秒低频退避重探**，与 Go/JS 停止重连不同（防热循环但保留低频探测） | 刷入新固件重启后自然重新连接；若服务端门槛仍未满足，下一次失败仍进 60s 退避。普通非协议鉴权失败走 `consecutive_auth_fails`（≥3 次进 `CREDENTIAL_INVALID` 降频） |
 
 **移动端原生壳 UI 现状（如实边界）**：JS Host 确认过旧时已通过隐藏页原生消息通道发送 `type:"status"` 包（`status` 里带 `upgrade_required:true` 和 `last_error`），但原生壳当前处理是——iOS `MobileHostRuntime.swift` 仅保存 `lastStatus` 并打状态日志；鸿蒙 `MobileHostController.ets` 保存 `lastStatusJSON`、调用 `onStatusChange` 回调且**只在 `credential_invalid === true` 时触发凭证恢复**（升级状态不会误触强制重签设备 Key）。**两端原生界面目前尚未针对 `upgrade_required` 弹专门的升级弹窗/页面**；数据面已经就绪，原生提示展示接线已列入 `../development/todo.md`。
 
 ### 6. 破坏性升级影响面与上线顺序
 
-- 这次同时改了**信封 `protocol` 值（`hosts_nats/3`/`hosts_rtc/3` → `aic/1`）和 HMAC 前缀（`"aic/1\n"`）**、CONNECT 协议声明格式与数值门禁，**没有保留任何兼容层**。旧版 Pod、旧版手机 App、旧 ESP32 固件连上新后端都会被拒或验签失败。
-- **网页端同样受影响**：Web `ui/hosts/protocol.js`（`TOOL_PROTOCOL`）以及 browser 技能包 UI 的 RTC `protocol` 检查都已切到 `"aic/1"`。浏览器或边缘 CDN 缓存里的旧 JS 若仍在用 `hosts_rtc/3` 检查 caps 或发旧 `protocol` 值，会导致 RTC/工具调用失败。因此上线必须：① 先发新版客户端/刷好固件与 App（至少保证平台后端部署后能工作的客户端版本就绪）；② 部署后端与新版前端资源；③ **刷新并抽样验证 ESA/CDN 边缘缓存与浏览器强刷**。
+- `ToolProtocol` 主版本族机制保持 `"aic/1"` 不变（`ConnectProtocolVersion` 未 bump），但 **NATS subject 结构（`h.`/`cred_ver`/`host_` 前缀 → `hup`/`hdn`）、JWT 权限模板（`Subs=64`、无 `tools.req` 发布权）、WebRTC DataChannel 标签与协议（`aic-tools`/`aic/1` → `aic_rtc/1`/`aic_rtc/1`）、信令路由（对称 `rtc.in` + `from`/`to`）和 RTC 票据算法（HMAC 派生 `RtcDirectKey` → 平台 Ed25519）均做了不兼容变更，没有保留任何兼容层**。旧版 Pod、旧版手机 App、旧 ESP32 固件与旧缓存网页连上新后端都会因 subject 不匹配或 JWT 权限拒绝而失败。
+- **上线顺序**：① 先发新版 `aic-pod` 客户端 / 移动端包 / ESP32 固件；② 部署 `aic` 后端与新版前端资源；③ **刷新并抽样验证 ESA/CDN 边缘缓存与浏览器强刷**（所有客户端必须同批换新）。
 
 ## 入口与路由
 
@@ -71,11 +77,11 @@ MCP 服务经统一 commands 机制与 exec/vtools 适配后注册为 vsh 根命
 - UI 用 `$hosts.openTools(hostId)` 建立 RTC 连接，通过 `execCall(script, {stdin})` 调同一套 vsh 命令；JSON 参数经 stdin 传递，结果读取命令 stdout。
 - 文件 HTTP proxy 只转发原生 fs 请求，设备再次限制 scope=fs。
 
-NATS 使用签名信封 `NatsRequest`（JSON 字段 `host_id`、`relay_host_id?`、`subject`、`caller`、`origin?`、`scope?`、`authorization_until_ms`、`grant_approved?`、`nonce`、`deadline_ms`、`request`、`signature`）。其中内层 `request` 即工具 `Request{protocol, request_id, action, exec?|fs?|cancel_id?, timeout_ms?}`，外层 `request.protocol` 为统一 `ToolProtocol`（当前 `"aic/1"`，规则见上一节）；`signature` 对 `ToolProtocol + "\n"` 前缀 + 置空 `signature` 后的 Go JSON 字节做 HMAC-SHA256。响应 `Response` 含 `protocol`（`ToolProtocol`）、`request_id`、`result` 或 `error`（可同时保留错误与部分日志）。
+NATS 使用 `NatsRequest`（JSON 字段 `host_id`、`relay_host_id?`、`subject`、`caller`、`origin?`、`scope?`、`authorization_until_ms`、`grant_approved?`、`nonce`、`deadline_ms`、`request`、`signature`）。内层 `request` 即工具 `Request{protocol, request_id, action, exec?|fs?|cancel_id?, timeout_ms?}`，`action` 只有 `exec`/`fs`/`cancel` 三种（**界面命令不新增 kind、不加字段**，原生 host 的界面能力走 `ui` 根命令）。`request.protocol` 为 `ToolProtocol`（`"aic/1"`）；静态 Key host 的 `signature` 为 HMAC-SHA256（`ToolProtocol + "\n"` + 置空 `signature` 后的 Go JSON 字节），Cookie/web host 免 HMAC（`signature` 空）。响应 `Response` 含 `protocol`、`request_id`、`result` 或 `error`。
 
-RTC 工具调用使用可靠有序的 DataChannel（标签 `RtcChannel = "aic-tools"`），信封内层 `protocol` 同样为 `ToolProtocol`。每帧只允许以下一种载荷（`RtcRequest`）：
+RTC 工具调用使用可靠有序的 DataChannel（标签 `RtcChannel = "aic_rtc/1"`），帧内层 `protocol` 为 `RtcToolProtocol`（`"aic_rtc/1"`）。票据改由平台 Ed25519 私钥签名（域 `aic/host/direct-ticket/v2`，结构含 `caller_host_id?`、`session_id?`），接收方用 `/api/link/protocol` 的 `rtc_ticket_pubkey` 离线验签；票据准入 TTL 1m，租约 5m，支持 `renew` 续租。`exec/rtc` 新增主动外呼 `Service.OpenTools(ctx, DialOptions{TargetHostID, PCID, SessionID, GetTicket})` 与可复用 `ToolConn`（`Request`/`Renew`/`Close`），`exec/host` 通过 `Client.CallHost(ctx, targetHostID, req, grantApproved)` 提供统一调用入口：目标为空或等于自身 `host_id` 时本地直调 `HandleTool`（不走网络），否则复用/建立 `aic_rtc/1` 连接远端调用。每帧只允许以下一种载荷（`RtcRequest`）：
 
-- 身份验证：`{id,auth:"open"|"renew",ticket}`，票据绑定设备、用户与 DTLS 指纹。
+- 身份验证：`{id,auth:"open"|"renew",ticket}`，票据绑定被叫 host_id、发起方（可含 `caller_host_id`）与 DTLS 指纹。
 - 原生操作：`{tool:{protocol,request_id,action,exec?|fs?|cancel_id?,timeout_ms?},grant_approved?}`。审批事实只用于 exec。
 
 取消按 request_id 找到同用户、同会话的执行。MCP 命令复用执行上下文，由 Pod SDK 将取消传给服务；没有独立的 RTC MCP 分支或取消协议。
@@ -132,12 +138,13 @@ browser 与 cua 各自提供技能包自带 UI（与 AI 共享设备会话/桌�
 
 - 外层 `exec._host` 唯一选择执行端；MCP 服务命令不选择目标。
 - cloud/设备执行完整 vsh 脚本。内建、CLI、脚本、管道、重定向和 bg 使用现有执行器，原生程序经 vbox 启动。
-- page 目标的 `exec` 执行 **async JavaScript 函数体脚本**（由平台侧 page 通道按会话 `session_id` 与窗口 ID 路由到页面上下文），不走设备 vsh shell、不在 Pod 上启动本地进程；页面文件直接调用 PageFS。设备 `exec`（vsh 脚本）与 page `exec`（JS 脚本）方言不同，不要混淆。
+- 执行方言按 `caps.exec_lang` 分三种：`vsh`（默认，vsh 脚本）、`js`（移动 QuickJS WASM async JS）、`webjs`（浏览器原生 async JS，Web 临时 `web_` host 的界面执行器在浏览器主线程 `page.js` 中执行，不进 vsh、不在 Pod 启动进程）。
+- 原生常驻 host 的界面命令通过 `exec/host/ui_commands.go` 注册的根命令 **`ui`** 执行：`ui tabs`、`ui open --url <url> [--tab_id N]`、`ui close --id <id> [--all]`、`ui reload --id <id>`、`ui screenshot [--win_id id]`、`ui highlight --win_id id --selector sel`、`ui win <win_id> <command> [--input JSON]`（或 `--input '<json>'` 传完整对象）。未设置 `UICommandHandler` 时明确报错退出码 127，不静默成功。
 - exec/fs、技能搜索/读取、云端 HTTP API 都没有 MCP 副本。Cloud 当前没有 MCP 服务配置。
 - 统一命令门均为别名本身；共享服务的 cwd/env/沙箱来自设备配置，不随某次 shell 改变。配置更新或 Pod 退出时回收服务，单次取消不关闭整个服务。
 - UI 与 AI 都按原生 request_id 取消执行，Pod 内 SDK 将上下文取消传给 MCP 服务。取消不回滚副作用；响应丢失不自动重放。
 - `skills` 工具的 search/load 读取云端静态内容，fork 创建副本（均 cloud 端接线）。安装脚本、CLI 或 MCP 程序按说明执行。
-- **设备凭证 = vbase 独立静态 Key**：config `key` 存复合凭证 `<host_id>.<vbase 四段 credential>`；NATS CONNECT `auth_token` 与 HTTP Bearer 上线凭证中 JWT 前三段（`client.go` `authToken`），第 4 段 `client_secret` 只在本地作 HKDF 根（派生 K_tool 与 RTC 密钥材料），永不上 wire。Go 端 Ensure/Issue 与移动端凭证自愈见 [../architecture/overview.md](../architecture/overview.md) 与 `mobile-host.md`。
+- **设备凭证双模式**：① 静态设备 Key（`config.key` = `<host_id>.<vbase 四段 credential>`）：JWT 前三段作 NATS `auth_token` 与 HTTP Bearer，第 4 段 `client_secret` 只在本地派生 `K_tool` 作 NATS HMAC；CLI Pod 与移动端 JS Host、ESP32 走此模式。② 动态 key（原生 `type=access` access JWT，Desktop GUI 登录态）：`EnsureHostOnly` 只取常驻 `host_id` 不写静态 Key，每次连接直接把原生 `vb_access` access JWT 作为 CONNECT `auth_token`（`SessionAuth.NatsToken`，统一走 `/api/link`，无 `connect-ticket`/`u2.` 接口），Auth Callout 用 `vbaseauth.ValidateKey` 校验，工具信封免 HMAC。拉取 `/fs/cloud` 或 `/direct-tickets` 的 Bearer 在会话模式下用 `SessionAuth.Bearer`（`vb_access`）。Go 端细节见 [../architecture/overview.md](../architecture/overview.md) 与 `mobile-host.md`。
 - **pull/push**（设备端平台命令）：设备 ↔ 平台云盘走 `/fs/cloud` HTTP 面——`pull <云端路径> [本地路径]` 支持文件与目录递归拉取，`push <本地路径> <云端路径>` 当前仅推单文件（目录 v1 拒绝，测试 `TestPushFileAndDirRejected` 锁定）；HTTP Bearer 由 Pod 进程注入、不进沙箱子进程 env；非 loopback 的明文 `http://` 平台拒绝附带凭证。二者受各自 exec 命令门控制（`grant cmd pull` / `grant cmd push`）。
 - **open**（设备端虚拟命令）：`open <path>` 或 `open --stdin` 用系统默认应用打开本地文件/目录（macOS `/usr/bin/open`、Windows `rundll32 url.dll,FileProtocolHandler`、Linux `xdg-open`），不经 shell。路径先按当前 cwd 解析并检查 FS 读权限；UI 的 `$fs.openNative` 经 stdin 发送原生路径，AI 与普通 exec 使用同一命令。
 

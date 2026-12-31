@@ -68,11 +68,14 @@ func StartHost() {
 	hostMu.Lock()
 	defer hostMu.Unlock()
 	key := creds.Current()
-	if key == "" || host.Running() || hostStarting {
+	if (key == "" && !host.HasSessionAuthProvider()) || host.Running() || hostStarting {
 		return
 	}
 	o := *cfg.Global
 	o.Key = key
+	if host.HasSessionAuthProvider() {
+		o.Key = "" // 登录会话模式优先：不让 config.yaml 残留静态 Key 抢走会话分支
+	}
 	if err := host.Start(o); err != nil {
 		logv.Warn().Msgf("auto start host failed: %v (retrying with backoff)", err)
 		noteStartFailureFn(o, err, true)

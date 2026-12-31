@@ -50,7 +50,7 @@ type Hello struct {
 	DeviceInfo    *protocol.DeviceInfo `json:"device_info,omitempty"`
 }
 
-// EnsureRequest 与平台 /api/nc/ensure 的请求一一对应，只创建或复用 Host。
+// EnsureRequest 与平台 /api/link/ensure 的请求一一对应，只创建或复用 Host。
 type EnsureRequest struct {
 	DeviceUUID   string `json:"device_uuid"`
 	Name         string `json:"name"`
@@ -59,7 +59,7 @@ type EnsureRequest struct {
 	ParentHostID string `json:"parent_host_id"`
 }
 
-// DeviceConnection 是 /api/nc/ensure 的响应（不含设备 Key）。
+// DeviceConnection 是 /api/link/ensure 的响应（不含设备 Key）。
 type DeviceConnection struct {
 	HostID  string `json:"host_id"`
 	HostRef string `json:"host_ref"`
@@ -71,7 +71,7 @@ type IssueRequest struct {
 	TTLSeconds int64  `json:"ttl_seconds"`
 }
 
-// IssuedCredential 是 /api/nc/issue 的响应；Credential 为 <36位host_id>.<VBase四段>。
+// IssuedCredential 是 /api/link/issue 的响应；Credential 为 <36位host_id>.<VBase四段>。
 type IssuedCredential struct {
 	HostID     string `json:"host_id"`
 	HostRef    string `json:"host_ref"`

@@ -518,10 +518,10 @@ int aic_nats_verify_inbound(const char *msg_subject,
     if (!aic_valid_req_id(caller_s, caller_n) || !aic_valid_req_id(nonce_s, nonce_n)) {
         set_err(err_msg, err_cap, "invalid caller or nonce"); return 0;
     }
-    /* subject must equal u.{caller}.h.host_{host}.tools.req */
+    /* subject must equal u.{caller}.hdn.{host}.tools.req */
     {
         char exp_subj[512];
-        int en = snprintf(exp_subj, sizeof(exp_subj), "u.%.*s.h.host_%s.tools.req", (int)caller_n, caller_s, expected_host_id);
+        int en = snprintf(exp_subj, sizeof(exp_subj), "u.%.*s.hdn.%s.tools.req", (int)caller_n, caller_s, expected_host_id);
         if (en <= 0 || (size_t)en != subj_n || memcmp(exp_subj, subj_s, subj_n) != 0) {
             set_err(err_msg, err_cap, "caller does not match subject uid"); return 0;
         }

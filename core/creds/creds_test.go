@@ -83,7 +83,7 @@ func TestEnsureIssuesOnceThenReusesLocal(t *testing.T) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/api/nc/ensure":
+		case "/api/link/ensure":
 			for _, forbidden := range []string{"credential", "client_id", "client_name", "client_type", "client_os", "lifetime_seconds"} {
 				if _, ok := body[forbidden]; ok {
 					t.Errorf("ensure 不应包含旧字段 %s: %+v", forbidden, body)
@@ -97,7 +97,7 @@ func TestEnsureIssuesOnceThenReusesLocal(t *testing.T) {
 			}
 			uuids = append(uuids, body["device_uuid"].(string))
 			_ = json.NewEncoder(w).Encode(map[string]any{"host_id": hostID, "host_ref": "0007", "uid": testUID})
-		case "/api/nc/issue":
+		case "/api/link/issue":
 			issueCalls++
 			if body["host_id"] != hostID || body["ttl_seconds"] != float64(DefaultIssueTTLSeconds) || DefaultIssueTTLSeconds != 315360000 {
 				t.Errorf("issue body = %+v", body)
@@ -145,7 +145,7 @@ func TestRefreshForcesIssueEvenWithLocalCredential(t *testing.T) {
 	_ = Bind(key)
 	issueCalls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/nc/issue" {
+		if r.URL.Path == "/api/link/issue" {
 			issueCalls++
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -186,7 +186,7 @@ func TestEnsureReusesPreexistingLocalWithoutIssue(t *testing.T) {
 	}
 	issueCalls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/nc/issue" {
+		if r.URL.Path == "/api/link/issue" {
 			issueCalls++
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"host_id": hostID, "host_ref": "0003", "uid": testUID})
@@ -204,7 +204,7 @@ func TestEnsureIssuesWhenLocalCredentialBelongsToAnotherHost(t *testing.T) {
 	newHost, newKey := newCredential("0008")
 	_ = Bind(oldKey)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/nc/issue" {
+		if r.URL.Path == "/api/link/issue" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"host_id": newHost, "uid": testUID, "credential": newKey})
 			return
 		}
@@ -222,7 +222,7 @@ func TestEnsureRejectsMismatchedIssueCredential(t *testing.T) {
 	hostID, _ := newCredential("0005")
 	otherHost, otherKey := newCredential("0009")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/nc/issue" {
+		if r.URL.Path == "/api/link/issue" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"host_id": hostID, "uid": testUID, "credential": otherKey})
 			return
 		}
@@ -241,7 +241,7 @@ func TestEnsureRejectsMalformedNewCredential(t *testing.T) {
 	isolate(t)
 	hostID, _ := newCredential("0005")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/nc/issue" {
+		if r.URL.Path == "/api/link/issue" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"host_id": hostID, "uid": testUID, "credential": "garbage"})
 			return
 		}
@@ -272,7 +272,7 @@ func TestEnsureRequiresAccessToken(t *testing.T) {
 func TestEnsureHTTPError(t *testing.T) {
 	isolate(t)
 	hostID, _ := newCredential("0005")
-	for _, failPath := range []string{"/api/nc/ensure", "/api/nc/issue"} {
+	for _, failPath := range []string{"/api/link/ensure", "/api/link/issue"} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == failPath {
 				w.WriteHeader(http.StatusUnauthorized)

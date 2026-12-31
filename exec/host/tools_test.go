@@ -16,7 +16,7 @@ func TestNatsToolsAuthentication(t *testing.T) {
 	c := New(Options{Key: "host_1.1.secret.owner", WorkDir: t.TempDir()})
 	t.Cleanup(func() { _ = c.Close() })
 	c.hostID, c.uid, c.kTool = "host_1", "owner", "test-tool-key"
-	route, _ := protocol.NatsSubject(c.uid, c.hostID)
+	route, _ := protocol.HostToolReqSubject(c.uid, c.hostID)
 	makeReq := func() protocol.NatsRequest {
 		r := protocol.NatsRequest{HostID: c.hostID, Subject: route, Caller: c.uid, Nonce: protocol.NewID("n_"), Deadline: time.Now().Add(time.Minute).UnixMilli(), AuthorizationUntil: time.Now().Add(2 * time.Minute).UnixMilli(), Request: fsRequest("roots", map[string]any{})}
 		protocol.NatsSign(c.kTool, &r)

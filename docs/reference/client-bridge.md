@@ -16,6 +16,7 @@
 window.aicHost = {
   version: 1,
   platform: 'desktop' | 'ios' | 'harmonyos' | 'android',
+  host_id: '<常驻 host_id>',   // 可选；原生宿主常驻 Host ID（Desktop 登录后注入并随登录态更新；网页也可经桥查询）
   capabilities: { /* 能力名 -> boolean */ },
   preferences: { theme: 'auto' | 'light' | 'dark', locale: 'system' | 'zh-CN' | 'en-US' },
   call(method, params),   // 返回 Promise；业务/权限失败 reject
@@ -46,8 +47,15 @@ window.aicHost = {
 | `nearby` | `BLESupported()` | true | 未声明 | 未声明 |
 | `files` / `clipboard` / `notify` / `external` | true | false | false | false |
 | `share` / `deeplink` | false | false | false | false |
+| `uiBridge` | true（登录态常驻 host 启动后可用） | 未声明（尚未接入原生 UI 桥） | 未声明（尚未接入原生 UI 桥） | 未声明 |
 
 注意 Desktop 原生截图不在 `window.aicHost.capabilities` 里：Desktop 由独立 `window.aicDesktop.screenshot()` 调 Go 侧主窗口 `CapturePage` 提供；iOS / HarmonyOS 则由 `aicHost.call('screenshot')` 提供。调用方应按平台客户端适配层判断入口。
+
+### `host_id`、`uiBridge` 与界面命令落点（重要）
+
+- **`capabilities.uiBridge === true` 表示原生宿主自带常驻 `host_id` 并负责把界面命令桥回当前工作区 WebView**。网页侧 `computeBrowserHostId` 见此标记为真时**不注册 `web_<32hex>` 临时浏览器 host**，也不重复声明 `rtc.in` 入向监听（避免与原生 Pod 抢同一条入向 offer）；否则纯 Web 浏览器才注册临时 `web_` host。
+- **Desktop 链路**：原生 Go host 注册 vsh 根命令 `ui`（`ui tabs`、`ui open --url ... [--tab_id N]`、`ui close`、`ui reload`、`ui screenshot`、`ui highlight`、`ui win <win_id> <command>`），通过 `UICommandHandler` 在工作区 WebView 内调用 **`window.__aicHostCommand(name, args)`**。该全局函数由平台前端 `ui/assets/libs/page.js` 安装，负责在合并后的本页界面命令表上执行命令并返回 Promise 结果（MyGo `EvalContext` 会等待 Promise settle）。Desktop 的 `ui` 根命令执行端要求用户已登录（会话票据模式启动 host）；未登录/登出时 `uiHandler` 不可用会明确报错。
+- **`window.aicHost.host_id`**：Desktop `bridge.go`/`bridge.js` 在脚本模板中注入 `__HOST_ID__` 占位符，并在登录态变化（常驻 host 启动/停止）时向工作区推送更新后的 `host_id`。网页也可通过 `nc.getHostInfo()` 获取当前本地宿主 `hostId`（Web 临时 host 或原生常驻 host_id）。
 
 ## 三、`call` 方法面
 
@@ -126,7 +134,9 @@ Desktop、iOS、HarmonyOS 的工作区 WebView 等价浏览器的一个标签：
 ## 七、认证、origin 与 l10n 边界
 
 1. **Host 身份与寻址**：真实 `host.id` 是 36 位完整 ID；只有 AI `fs`/`exec` 的 `_host` 使用 4 位短引用（按会话 owner uid 解析）。`device_uuid` 只是创建/复用 Host 的参考元数据，不是秘密、不签发权限。
-2. **登录态与设备凭证分离**：原生壳是 access/refresh token 唯一所有者，Cookie 只是镜像；设备 Key 通过 `/api/nc/ensure`（解析 Host）与 `/api/nc/issue`（签发/续期独立稳定 Key）获取，见 [nearby.md](nearby.md) 与 [interaction-exec.md](../architecture/interaction-exec.md)。设备 Key 不随用户登出自动吊销，重登后优先复用本地未过期凭证。
+2. **登录态与设备凭证（Desktop 已切会话票据，移动端仍为静态 Key）**：原生壳是 access/refresh token 所有者，Cookie（HttpOnly `vb_access`）只是镜像。
+   - **Desktop**：登录态下**不再通过 `/api/link/issue` 为本机 Issue 静态 Key**；改为 `EnsureHostOnly`（`POST /api/link/ensure`）确保常驻 `host_id` 存在，每次连接直接读取进程内登录态缓存的原生 `vb_access` access JWT 作为 NATS CONNECT `auth_token`（不再经 `connect-ticket`/`u2.` 换票，工具信封免 HMAC）。登出时清除内存 `SessionAuth` provider 并停止本机 host；设备 Key 不在登出时吊销平台存量绑定。细节见 [interaction-exec.md](../architecture/interaction-exec.md) 与 `aic/docs/reference/nats.md`。
+   - **iOS / HarmonyOS / ESP32（当前实现）**：仍通过 `/api/link/ensure` + `/api/link/issue` 获取静态设备 Key（`<host_id>.<四段 credential>`），以 HMAC 签名接入新 `hdn`/`hup` subject；Cookie 票据接入原生壳仍属后续工作。
 3. **凭据不上桥**：网页不通过 `aicHost` 接收或上传长期 token/refresh token，也不调用已删除的 `auth_set_token`。`Issue` 签发的完整设备凭证只在原生网络层与安全存储间流转（原生登录绑定 Cookie 会话除外）。
 4. **只信受信任 origin 的主框架**：桥只注入并响应平台服务器完整 origin（scheme + host + port，含路径部署校验）的主框架调用；iframe 或站外页面直接发原生消息会被拒绝。跳转外部不可信页面不携带桥能力。
 5. **文案单一源**：原生壳共享文案统一来自 `client-bridge/l10n.json`（构建或运行期打包/读取），各端不维护第二份手工文案表；网页无桥时使用平台自身的语言包。

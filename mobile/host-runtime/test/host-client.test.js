@@ -77,7 +77,7 @@ async function signedEnvelope(kTool, uid, origin, request, extra = {}) {
   const now = Date.now();
   const env = {
     host_id: HOST_ID,
-    subject: `u.${uid}.h.host_${HOST_ID}.tools.req`,
+    subject: `u.${uid}.hdn.${HOST_ID}.tools.req`,
     caller: uid,
     origin,
     authorization_until_ms: now + 30 * 60 * 1000,
@@ -96,7 +96,7 @@ test("MobileHostClient end-to-end NATS signed exec/fs/caps/presence/cancel", asy
   const client = new MobileHostClient({
     bridge,
     connectFn: async (opts) => {
-      assert.equal(opts.servers[0], "wss://ivec-ai.com/api/nc");
+      assert.equal(opts.servers[0], "wss://ivec-ai.com/api/link");
       assert.equal(opts.token.split(".").length, 3);
       assert.equal(opts.name, `aic/1/${HOST_ID}`);
       return fake.nc;
@@ -116,7 +116,7 @@ test("MobileHostClient end-to-end NATS signed exec/fs/caps/presence/cancel", asy
   });
 
   assert.equal(client.connected, true);
-  assert.equal(fake.nc.subscribedSubject, `u.${UID}.h.host_${HOST_ID}.>`);
+  assert.equal(fake.nc.subscribedSubject, `u.${UID}.hdn.${HOST_ID}.tools.req`);
   const capsMsg = fake.published.find((p) => p.subject.endsWith(".caps"));
   const caps = JSON.parse(capsMsg.data);
   assert.equal(caps.exec_lang, "js");
@@ -216,7 +216,7 @@ test("protocol version gate: old client discovers server min version, reports up
   let fetchCalls = 0;
   globalThis.fetch = async (url) => {
     fetchCalls++;
-    assert.equal(String(url), "https://ivec-ai.com/api/nc/protocol");
+    assert.equal(String(url), "https://ivec-ai.com/api/link/protocol");
     return { ok: true, async json() { return { min_protocol_version: "aic/1.1" }; } };
   };
   t.after(() => { globalThis.fetch = originalFetch; });

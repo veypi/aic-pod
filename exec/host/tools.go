@@ -142,13 +142,19 @@ func (c *Client) HandleNATS(ctx context.Context, subject string, data []byte) pr
 	if err := protocol.Decode(data, &r); err != nil {
 		return protocol.Reply(protocol.ToolProtocol, "", nil, err)
 	}
-	destination, err := protocol.NatsSubject(c.uid, c.hostID)
+	destination, err := protocol.HostToolReqSubject(c.uid, c.hostID)
 	if err != nil || subject != destination {
 		return protocol.Reply(protocol.ToolProtocol, r.Request.ID, nil, protocol.Fail("unauthorized", "Wrong tool route"))
 	}
 	platformNow, localNow := clockNow(), time.Now()
 	isRelay := r.RelayHostID != ""
-	if isRelay {
+	if c.allowUnsigned {
+		// 登录会话/Web host 模式：tools.req 仅平台能发布，验信封目的地/时效/身份，不做 HMAC。
+		if isRelay {
+			return protocol.Reply(protocol.ToolProtocol, r.Request.ID, nil, protocol.Fail("unsupported", "Session host cannot act as Nearby relay"))
+		}
+		err = protocol.NatsVerifyUnsigned(c.hostID, subject, r, platformNow)
+	} else if isRelay {
 		err = protocol.NatsRelayVerify(c.kTool, c.hostID, subject, r, platformNow)
 	} else {
 		err = protocol.NatsVerify(c.kTool, c.hostID, subject, r, platformNow)

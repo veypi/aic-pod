@@ -164,10 +164,10 @@ test('新 Host 接入：Ensure/Issue 请求体、10 年默认 TTL 与本地凭�
   assert.equal(Proto.shouldReuseLocalComposite(`${hostId}.h1.${expired64}.sig.secret`, uid, hostId), false);
 });
 
-test('MobileHostController 使用 /api/nc/issue 且不再携带旧派生字段', () => {
+test('MobileHostController 使用 /api/link/issue 且不再携带旧派生字段', () => {
   const src = readFileSync(join(ETS, 'bridge/MobileHostController.ets'), 'utf8');
-  assert.ok(src.includes("'/api/nc/ensure'"));
-  assert.ok(src.includes("'/api/nc/issue'"));
+  assert.ok(src.includes("'/api/link/ensure'"));
+  assert.ok(src.includes("'/api/link/issue'"));
   assert.ok(!src.includes('lifetime_seconds'));
   assert.ok(!src.includes('reused'));
 });

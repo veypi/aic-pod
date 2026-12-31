@@ -25,7 +25,7 @@
 ## 二、原生壳职责（Swift / ArkTS）
 
 1. 持久化每安装实例唯一的 `deviceUUID`（UUID 字符串），按 `serverOrigin + uid` 在 Keychain / Asset Store 存独立设备凭证 composite（`<36位host_id>.<4段credential>`）。iOS / HarmonyOS 内嵌 JS Host 是**顶级 Host**，各自有自己的 Key 与 NATS 连接。
-2. 原生侧先调 `POST <serverOrigin>/api/nc/ensure`，按需再调 `POST <serverOrigin>/api/nc/issue`：
+2. 原生侧先调 `POST <serverOrigin>/api/link/ensure`，按需再调 `POST <serverOrigin>/api/link/issue`：
    - Header：`Authorization: Bearer <auth.accessToken()>`（用户登录 access token **只在原生网络层使用，绝不传进 WebView**）、`Origin: <serverOrigin>`、`Content-Type: application/json`。
    - Ensure Body：`{device_uuid, name, type: "app", os: "ios"|"harmonyos", parent_host_id: ""}`（只创建/复用 Host，不含 `credential`/`client_id`/`lifetime_seconds`）；响应 `{host_id, host_ref, uid}`。
    - 若本地已有 `host_id`、`uid` 均匹配且 JWT `exp` 未到期（含 60s 余量）的 composite，**直接复用本地凭证，不重复 Issue**。否则调 Issue，Body `{host_id, ttl_seconds: 315360000}`（`ttl_seconds=0` 在客户端同样归一为 10 年 315360000，不是派生模式）；Issue 响应 `{host_id, host_ref, uid, key_id, version, expires_at, credential}`，`credential` 是 `<36位host_id>.<VBase四段>`，校验归属后落安全存储。重复 Issue 不换 key_id/version/secret，只续期。
@@ -75,7 +75,7 @@ JS → 原生：
 
 **协议过旧确认与 `upgrade_required` 状态闭环**：
 
-- 触发条件：连接失败文本含 `protocol_upgrade_required` 标记，或属于凭证类连接错误时由 JS 用 `fetch(serverOrigin + "/api/nc/protocol", {cache:"no-store"})`（5s 超时）查询公开端点。仅当返回的 `min_protocol_version` 通过 `isProtocolVersionLabel`（完整 `"aic/x.y"` 标签）且本地 `protocolVersionAtLeast(CONNECT_PROTOCOL_VERSION, minVer)` 为 false 时判升级；接口 404/超时/返回裸数字或坏格式一律返回 null 并回落普通重试，不误锁升级。
+- 触发条件：连接失败文本含 `protocol_upgrade_required` 标记，或属于凭证类连接错误时由 JS 用 `fetch(serverOrigin + "/api/link/protocol", {cache:"no-store"})`（5s 超时）查询公开端点。仅当返回的 `min_protocol_version` 通过 `isProtocolVersionLabel`（完整 `"aic/x.y"` 标签）且本地 `protocolVersionAtLeast(CONNECT_PROTOCOL_VERSION, minVer)` 为 false 时判升级；接口 404/超时/返回裸数字或坏格式一律返回 null 并回落普通重试，不误锁升级。
 - 确认过旧时：置 `upgradeRequired=true`、清退避定时器，发出 `state:"error"`、`upgrade_required:true`、`last_error:"客户端协议版本过旧，请升级客户端（服务端要求协议 >= aic/1.1，当前客户端协议为 aic/1）"` 的 status（该中文文案不含凭证错误关键词，`credential_invalid` 为 false）。`ensureConnected`、`tick()` 与连接关闭回调都检查 `upgradeRequired`，**不再自动重连**；`start(config)` 重新启动时会先 `stop()` 并把 `upgradeRequired` 重置为 `false`。
 - 原生壳对 `type:"status"` 的当前处理：iOS `MobileHostRuntime.swift` 存入 `lastStatus` 并打 debug 日志（`statusJSON()` 可读出 `upgrade_required`）；鸿蒙 `MobileHostController.ets` 缓存 `lastStatusJSON`、调用 `onStatusChange` 回调，仅在 `state=="error" && credential_invalid===true` 时触发 `scheduleCredentialRecovery()`。**两端原生界面目前均未专门读取 `upgrade_required` 弹升级弹窗**——状态数据面已具备，原生可见提示展示列为待办（见 `../development/todo.md`）。
 
@@ -130,7 +130,7 @@ JS 侧 `src/fs-text.js` 在这 7 个原语上实现 `fs` 工具 `Method="text"` 
 
 ## 五、线上分发、结果与取消细节
 
-- Host 订阅 `u.{uid}.h.host_{hostID}.>`（唯一订阅，契合 host JWT `Sub.Allow`）；收到 `*.tools.req` 后按 `protocol.Decode` 等价严格字段校验 → 校准平台时钟 `NatsVerify`（HMAC 前缀 `TOOL_PROTOCOL + "\n"` 即 `"aic/1\n"`、canonical JSON 字段序 + Go `EscapeHTML` 转义对齐，并校验内层 `request.protocol === TOOL_PROTOCOL`）→ `caller == uid` → nonce 去重 → `dispatch`。回复用 `msg.respond`（nats.js 发布到 `msg.reply`，契合 ResponsePermission，无需额外 inbox 订阅权限）。
+- Host 精确订阅 `u.{uid}.hdn.{hostID}.tools.req`（queue group = `hostID`，契合统一客户端 JWT 的精确 `Sub.Allow`）；caps/presence 发在 `u.{uid}.hup.{hostID}.caps` / `.presence`（无 `cred_ver` 段）。收到请求后按 `protocol.Decode` 等价严格字段校验 → 校准平台时钟 `NatsVerify`（HMAC 前缀 `TOOL_PROTOCOL + "\n"` 即 `"aic/1\n"`、canonical JSON 字段序 + Go `EscapeHTML` 转义对齐，subject 绑定精确 `tools.req` 主题，并校验内层 `request.protocol === TOOL_PROTOCOL`）→ `caller == uid` → nonce 去重 → `dispatch`。回复用 `msg.respond`（nats.js 发布到 `msg.reply`，契合 ResponsePermission，无需额外 inbox 订阅权限）。
 - `caller.Scope == "fs"` 只允许 `fs` action；`action == "cancel"` 按 `CancelByRequest` 语义严格匹配 `cancel_id` + `uid` + 会话 `origin`。
 - 结果回 `protocol.Response`（`protocol: TOOL_PROTOCOL`（当前 `"aic/1"`）、`request_id`、`result` 或 `error`）。若请求带 `relay_host_id` 走原生 `nearby_relay` 中继，原生桥返回内层 `Response`，JS 校验其 `protocol === TOOL_PROTOCOL` 且 `request_id` 匹配后再回传（外层 BLE 信封格式见 `nearby.md`）。
   - 脚本正常/业务抛错回 `Output`：`exit_code:"0"` / `"1"`（`stderr` 携带 console 预览）。

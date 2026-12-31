@@ -86,7 +86,7 @@ npm test && npm run build
 
 **不要混淆**：日历增删改查（`calendar_*`）与电池/设备信息等原生方法属于**隐藏 WebView 的 JS Host 原生桥**（`window.aicMobileHost` ↔ `invoke.method`，见 `mobile-host.md`），不是工作区 `window.aicHost.call` 的方法。
 
-隐藏 JS Host 的 `status` / `statusJSON()` 对象带有 `upgrade_required` 字段：当服务端最低协议版本（公开 `GET /api/nc/protocol` 返回的完整标签 `min_protocol_version`）高于本机 `CONNECT_PROTOCOL_VERSION`（如 min `"aic/1.1"` > 本机 `"aic/1"`）且确认过旧时，JS Host 发 `state:"error"`、`upgrade_required:true` 状态并停止自动重连（重新 `start()` 重置）。iOS 壳当前在 `MobileHostRuntime.swift` 中仅保存 `lastStatus` 与打日志，尚未弹专门的 `upgrade_required` 原生升级提示（待办见 `docs/development/todo.md`）。协议与常量唯一说明见 [`docs/reference/hosts-tools.md`](../../docs/reference/hosts-tools.md) 与 [`docs/reference/mobile-host.md`](../../docs/reference/mobile-host.md)。
+隐藏 JS Host 的 `status` / `statusJSON()` 对象带有 `upgrade_required` 字段：当服务端最低协议版本（公开 `GET /api/link/protocol` 返回的完整标签 `min_protocol_version`）高于本机 `CONNECT_PROTOCOL_VERSION`（如 min `"aic/1.1"` > 本机 `"aic/1"`）且确认过旧时，JS Host 发 `state:"error"`、`upgrade_required:true` 状态并停止自动重连（重新 `start()` 重置）。iOS 壳当前在 `MobileHostRuntime.swift` 中仅保存 `lastStatus` 与打日志，尚未弹专门的 `upgrade_required` 原生升级提示（待办见 `docs/development/todo.md`）。协议与常量唯一说明见 [`docs/reference/hosts-tools.md`](../../docs/reference/hosts-tools.md) 与 [`docs/reference/mobile-host.md`](../../docs/reference/mobile-host.md)。
 
 ## Watch 附属端（`IvecWatch/`）
 

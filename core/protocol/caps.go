@@ -4,8 +4,9 @@ package protocol
 // 服务端以最近一次为准；host 离线即不可用，不依据过期 caps 转发。
 // 脚本解释器方言（caps.exec_lang）：缺省/空 = vsh（存量 Pod/Desktop 零迁移）。
 const (
-	ExecLangVSH = "vsh"
-	ExecLangJS  = "js"
+	ExecLangVSH   = "vsh"
+	ExecLangJS    = "js"
+	ExecLangWebJS = "webjs"
 )
 
 type Caps struct {
@@ -17,19 +18,23 @@ type Caps struct {
 	DeviceType    string      `json:"device_type,omitempty"`
 	Hostname      string      `json:"hostname,omitempty"`
 	DeviceInfo    *DeviceInfo `json:"device_info,omitempty"`
-	// ExecLang 声明 exec.script 的解释器方言（"vsh" / "js"），仅作调用方脚本格式提示与预检分支。
+	// ExecLang 声明 exec.script 的解释器方言（"vsh" / "js" / "webjs"），仅作调用方脚本格式提示与预检分支。
 	ExecLang string `json:"exec_lang,omitempty"`
 	FS       FSCaps `json:"fs"`
 	// Mgmt 分别声明已启动的 RTC / proxy 及开放命令；不包含凭据。
 	Mgmt *MgmtCaps `json:"mgmt,omitempty"`
 }
 
-// EffectiveExecLang 返回规范化方言：只有显式 "js" 才走 JS 分支，其余一律 vsh。
+// EffectiveExecLang 返回规范化方言：显式 "js" / "webjs" 原样返回，其余一律 vsh。
 func (c Caps) EffectiveExecLang() string {
-	if c.ExecLang == ExecLangJS {
+	switch c.ExecLang {
+	case ExecLangJS:
 		return ExecLangJS
+	case ExecLangWebJS:
+		return ExecLangWebJS
+	default:
+		return ExecLangVSH
 	}
-	return ExecLangVSH
 }
 
 // TransportCaps declares one running command transport without credentials.

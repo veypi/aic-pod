@@ -6,7 +6,7 @@
 > - **外层 BLE 配置通道帧**的 `protocol` 字段恒为 `NearbyProtocol = "aic_nearby/1"`（`core/protocol/nearby.go`，iOS 常量 `nearbyProtocolVersion`，ESP 宏 `AIC_NEARBY_PROTOCOL`）。这是本地配网/中继传输协议，平台后端不解析它。
 > - **内层工具请求与响应信封**（`relay` 里的 `nats_request` 与回包内层 `response`）的 `protocol` 字段恒为工具信封标签 **`ToolProtocol`（`"aic/1"`）**（规则与签名前缀见 [hosts-tools.md](hosts-tools.md)），签名只覆盖内层 `NatsRequest`，外层改名不影响内层已签名包。
 
-顶级 Host 身份与凭证规则：先 `/api/nc/ensure` 解析/创建 Host，再按需 `/api/nc/issue` 获取**独立稳定 Key**。**attached（附属设备）当前未开放**：`Configure` 在打开通道前对 attached 模式直接返回 `unavailable`，平台也不接受附属 ready presence；本文提到的 Relay 仅为内部预留骨架。
+顶级 Host 身份与凭证规则：先 `/api/link/ensure` 解析/创建 Host，再按需 `/api/link/issue` 获取**独立稳定 Key**。**attached（附属设备）当前未开放**：`Configure` 在打开通道前对 attached 模式直接返回 `unavailable`，平台也不接受附属 ready presence；本文提到的 Relay 仅为内部预留骨架。
 
 ## 1. 统一客户端能力
 
@@ -15,7 +15,7 @@
 - `Transport`：同一物理通道提供 `Scan` 与 `Open`。
 - `Channel`：已打开通道上的 JSON `Exchange` 与 `Close`。
 - `Service.Configure`：direct 模式固定执行 `hello → ensure → issue（按需）→ apply`；每个外层请求的 `protocol` 都是 `NearbyProtocol`（`"aic_nearby/1"`），并校验 `hello` 与 `apply` 回包外层 `protocol` 也等于该值（Go 与 iOS Swift 均已校验）。
-- `HTTPPlatform`：用原生侧登录 access token 调 `/api/nc/ensure` 与 `/api/nc/issue`：
+- `HTTPPlatform`：用原生侧登录 access token 调 `/api/link/ensure` 与 `/api/link/issue`：
   - `ensure` Body `{device_uuid, name, type, os, parent_host_id}` → 响应 `{host_id, host_ref, uid}`（不含凭证）。
   - `issue` Body `{host_id, ttl_seconds}`（`ttl_seconds=0` 客户端默认归一为 `315360000` 秒 = 10 年）→ 返回 `{host_id, host_ref, uid, key_id, version, expires_at, credential}`；`credential` 为 `<36位host_id>.<四段 credential>` composite。重复 Issue 只续期，不换 key_id/version/secret（期限只延长不缩短）。
 - `Relay`：内部预留的 attached 中继骨架；当前 direct `Configure` 不把通道挂入 Relay，也不生成附属 ready presence。
@@ -65,7 +65,7 @@ byte 8..    payload
 约束：
 
 - 消息长度 1–65535 字节；只接受同一 `message_id`、从 `offset` 0 开始严格连续的分片。乱序、越界、总长变化或超容量立即重置并拒绝；响应复用请求的 `message_id`。
-- **没有 `prove` / 设备挑战证明**：发现通道不承担平台授权，登录用户在 `/api/nc/ensure` + `/api/nc/issue` 的签钥授权才是唯一平台授权点。
+- **没有 `prove` / 设备挑战证明**：发现通道不承担平台授权，登录用户在 `/api/link/ensure` + `/api/link/issue` 的签钥授权才是唯一平台授权点。
 
 ## 3. Desktop（macOS / Windows / Linux）
 

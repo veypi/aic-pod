@@ -1,10 +1,9 @@
 package rtc
 
-// peer 租约白盒测试（§6 验收面）：ticket 重放/续租/过期/指纹与 pcID 绑定。
-// 旧 hostauth.Access 的对应覆盖随删包迁移至此。
-
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"testing"
 	"time"
 
@@ -12,21 +11,23 @@ import (
 	"github.com/veypi/aic-pod/core/protocol"
 )
 
-func authTestService(t *testing.T) (*Service, []byte) {
+func authTestService(t *testing.T) (*Service, ed25519.PrivateKey) {
 	t.Helper()
-	key, err := protocol.RtcDirectKey("secret", "host_1")
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
+	pub := priv.Public().(ed25519.PublicKey)
 	svc := &Service{
-		cfg: Config{HostID: "host_1", UserID: "owner", CredentialVersion: 1, Key: key,
+		cfg: Config{HostID: "host_1", UserID: "owner", TicketPublicKey: pub,
 			Dispatch:   func(context.Context, protocol.Caller, protocol.Request) protocol.Response { return protocol.Response{} },
 			Disconnect: func(protocol.Caller) {},
 			Send:       func(*protocol.RtcSignal) {}},
 		pcs:      map[string]*peer{},
+		out:      map[string]*ToolConn{},
 		consumed: map[string]time.Time{},
 	}
-	return svc, key
+	return svc, priv
 }
 
 func authTestPeer(svc *Service, id string) *peer {
@@ -39,7 +40,7 @@ func authTestPeer(svc *Service, id string) *peer {
 
 const testFingerprint = "sha-256 00:01:02:03:04:05:06:07:08:09:0A:0B:0C:0D:0E:0F:10:11:12:13:14:15:16:17:18:19:1A:1B:1C:1D:1E:1F"
 
-func sign(t *testing.T, key []byte, ticket protocol.RtcTicket) string {
+func sign(t *testing.T, key ed25519.PrivateKey, ticket protocol.RtcTicket) string {
 	t.Helper()
 	raw, err := protocol.SignRtcTicket(key, ticket, time.Now())
 	if err != nil {
@@ -51,7 +52,8 @@ func sign(t *testing.T, key []byte, ticket protocol.RtcTicket) string {
 func TestPeerAdmitAndReplay(t *testing.T) {
 	svc, key := authTestService(t)
 	p1 := authTestPeer(svc, "pc_1")
-	ticket := sign(t, key, protocol.RtcTicket{HostID: "host_1", UserID: "owner", CredentialVersion: 1, PCID: "pc_1", Fingerprint: testFingerprint, SessionID: "s1"})
+	p1.callerHostID = "host_caller"
+	ticket := sign(t, key, protocol.RtcTicket{HostID: "host_1", CallerHostID: "host_caller", UserID: "owner", PCID: "pc_1", Fingerprint: testFingerprint, SessionID: "s1"})
 	value, err := p1.admit(ticket, testFingerprint)
 	if err != nil {
 		t.Fatal(err)
@@ -78,18 +80,18 @@ func TestPeerAdmitAndReplay(t *testing.T) {
 func TestPeerAdmitBindingChecks(t *testing.T) {
 	svc, key := authTestService(t)
 	// pcID 绑定：票据指向别的 pc 拒绝。
-	wrongPC := sign(t, key, protocol.RtcTicket{HostID: "host_1", UserID: "owner", CredentialVersion: 1, PCID: "pc_other", Fingerprint: testFingerprint})
+	wrongPC := sign(t, key, protocol.RtcTicket{HostID: "host_1", UserID: "owner", PCID: "pc_other", Fingerprint: testFingerprint})
 	if _, err := authTestPeer(svc, "pc_1").admit(wrongPC, testFingerprint); err == nil {
 		t.Fatal("ticket for another pc admitted")
 	}
 	// 指纹不符拒绝。
-	ticket := sign(t, key, protocol.RtcTicket{HostID: "host_1", UserID: "owner", CredentialVersion: 1, PCID: "pc_1", Fingerprint: testFingerprint})
+	ticket := sign(t, key, protocol.RtcTicket{HostID: "host_1", UserID: "owner", PCID: "pc_1", Fingerprint: testFingerprint})
 	otherFP := "sha-256 FF:01:02:03:04:05:06:07:08:09:0A:0B:0C:0D:0E:0F:10:11:12:13:14:15:16:17:18:19:1A:1B:1C:1D:1E:1F"
 	if _, err := authTestPeer(svc, "pc_1").admit(ticket, otherFP); err == nil {
 		t.Fatal("fingerprint mismatch admitted")
 	}
 	// 续租票据不能开连接。
-	renewal := sign(t, key, protocol.RtcTicket{HostID: "host_1", UserID: "owner", CredentialVersion: 1, PCID: "pc_1", Fingerprint: testFingerprint, ConnectionID: "conn_x"})
+	renewal := sign(t, key, protocol.RtcTicket{HostID: "host_1", UserID: "owner", PCID: "pc_1", Fingerprint: testFingerprint, ConnectionID: "conn_x"})
 	if _, err := authTestPeer(svc, "pc_1").admit(renewal, testFingerprint); err == nil {
 		t.Fatal("renewal ticket opened a connection")
 	}
@@ -97,12 +99,19 @@ func TestPeerAdmitBindingChecks(t *testing.T) {
 	if _, err := authTestPeer(svc, "pc_1").renew(renewal, testFingerprint); err == nil {
 		t.Fatal("renew without active lease admitted")
 	}
+	// 票据声明的 caller_host_id 与信令来源不一致拒绝。
+	mismatchCaller := sign(t, key, protocol.RtcTicket{HostID: "host_1", CallerHostID: "host_other", UserID: "owner", PCID: "pc_c", Fingerprint: testFingerprint})
+	pm := authTestPeer(svc, "pc_c")
+	pm.callerHostID = "host_signal"
+	if _, err := pm.admit(mismatchCaller, testFingerprint); err == nil {
+		t.Fatal("caller host mismatch admitted")
+	}
 }
 
 func TestPeerRenewExtendsLease(t *testing.T) {
 	svc, key := authTestService(t)
 	p := authTestPeer(svc, "pc_1")
-	ticket := sign(t, key, protocol.RtcTicket{HostID: "host_1", UserID: "owner", CredentialVersion: 1, PCID: "pc_1", Fingerprint: testFingerprint})
+	ticket := sign(t, key, protocol.RtcTicket{HostID: "host_1", UserID: "owner", PCID: "pc_1", Fingerprint: testFingerprint})
 	value, err := p.admit(ticket, testFingerprint)
 	if err != nil {
 		t.Fatal(err)
@@ -113,7 +122,7 @@ func TestPeerRenewExtendsLease(t *testing.T) {
 	p.lease.until = time.Now().Add(time.Minute)
 	p.mu.Unlock()
 	before := p.currentLease().until
-	renewal := sign(t, key, protocol.RtcTicket{HostID: "host_1", UserID: "owner", CredentialVersion: 1, PCID: "pc_1", Fingerprint: testFingerprint, ConnectionID: connID})
+	renewal := sign(t, key, protocol.RtcTicket{HostID: "host_1", UserID: "owner", PCID: "pc_1", Fingerprint: testFingerprint, ConnectionID: connID})
 	if _, err := p.renew(renewal, testFingerprint); err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +134,7 @@ func TestPeerRenewExtendsLease(t *testing.T) {
 		t.Fatal("renewal replay admitted")
 	}
 	// 绑定别的 connectionID 的续租拒绝。
-	alien := sign(t, key, protocol.RtcTicket{HostID: "host_1", UserID: "owner", CredentialVersion: 1, PCID: "pc_1", Fingerprint: testFingerprint, ConnectionID: "conn_other"})
+	alien := sign(t, key, protocol.RtcTicket{HostID: "host_1", UserID: "owner", PCID: "pc_1", Fingerprint: testFingerprint, ConnectionID: "conn_other"})
 	if _, err := p.renew(alien, testFingerprint); err == nil {
 		t.Fatal("renewal for another connection admitted")
 	}
@@ -142,7 +151,7 @@ func TestPeerRenewExtendsLease(t *testing.T) {
 func TestPeerLeaseExpiry(t *testing.T) {
 	svc, key := authTestService(t)
 	p := authTestPeer(svc, "pc_1")
-	ticket := sign(t, key, protocol.RtcTicket{HostID: "host_1", UserID: "owner", CredentialVersion: 1, PCID: "pc_1", Fingerprint: testFingerprint})
+	ticket := sign(t, key, protocol.RtcTicket{HostID: "host_1", UserID: "owner", PCID: "pc_1", Fingerprint: testFingerprint})
 	if _, err := p.admit(ticket, testFingerprint); err != nil {
 		t.Fatal(err)
 	}
@@ -171,10 +180,6 @@ func TestPeerLeaseExpiry(t *testing.T) {
 	}
 }
 
-// TestPeerUnauthenticatedWindowUsesCalibratedClock 锁定 peer.created 打校准
-// 钟（§6 回归）：宿主机系统钟大偏移时（win 实测 -70s），若 created 混用
-// 原始 time.Now，新 peer 龄期立即 >30s，首个 maintain tick 即在 hello
-// 完成前踢掉未认证 peer。
 func TestPeerUnauthenticatedWindowUsesCalibratedClock(t *testing.T) {
 	svc, _ := authTestService(t)
 	svc.cfg.Now = func() time.Time { return time.Now().Add(70 * time.Second) }
@@ -184,18 +189,11 @@ func TestPeerUnauthenticatedWindowUsesCalibratedClock(t *testing.T) {
 	}
 	p := svc.newPeer("pc_skew", pc, context.Background(), func() {})
 	svc.pcs[p.id] = p
-	// created 必须跟随校准钟（与原始钟差 ~70s）。
-	if d := time.Since(p.created); d < time.Hour {
-		// time.Since 用原始钟：created 打校准钟时表现为「-70s」的未来时刻。
-	} else {
-		t.Fatalf("created follows raw clock: %v", d)
-	}
-	// 校准钟下刚创建：30s 窗口内不得被踢（混钟时此处龄期即 ~70s）。
+	// created 打校准钟（比原始 time.Now 晚 70s），expire 用同一校准钟。
 	p.expire(svc.now())
 	if svc.pcs[p.id] == nil {
 		t.Fatal("unauthenticated peer dropped inside auth window (mixed clock)")
 	}
-	// 超过窗口才踢。
 	p.expire(svc.now().Add(31 * time.Second))
 	if svc.pcs[p.id] != nil {
 		t.Fatal("stale unauthenticated peer not dropped")
