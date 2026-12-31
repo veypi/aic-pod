@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { webview } from '@kit.ArkWeb';
+import { preferences } from '@kit.ArkData';
 import { image } from '@kit.ImageKit';
 import { util } from '@kit.ArkTS';
 import { AuthManager } from '../shared/AuthManager';
@@ -15,6 +16,7 @@ import {
   requireTheme
 } from '../shared/Preferences';
 import { bridgeScript } from './BridgeScript';
+import { buildWorkspaceUIInvokeScript, parseMobileUIResultParams } from './MobileHostProtocol';
 
 interface BridgeRequest {
   id: string;
@@ -40,6 +42,81 @@ interface JavaScriptProxyPermission {
 export class HostEventBus {
   static emit: (event: string, payload: string) => void = (_event: string, _payload: string): void => {};
   static applyPreferences: (preferences: string) => void = (_preferences: string): void => {};
+}
+
+interface PendingUIReturn {
+  resolve: (value: string) => void;
+  reject: (err: Error) => void;
+  timer: number;
+}
+
+/** 原生 host（MobileHostController）→ 工作区 WebView 的统一 UI 桥：经 aicHost.ui.exec / aicHost.ui.tabs 执行并回调结果。 */
+export class WorkspaceUI {
+  static controller: webview.WebviewController | null = null;
+  static hostID: string = '';
+  private static pending: Map<string, PendingUIReturn> = new Map<string, PendingUIReturn>();
+  private static seq: number = 0;
+
+  static attach(c: webview.WebviewController): void {
+    WorkspaceUI.controller = c;
+  }
+
+  /** Ensure 拿到 host_id 后同时更新下次注入快照与当前已加载工作区页的 window.aicHost.host_id。 */
+  static updateHostID(id: string): void {
+    WorkspaceUI.hostID = id;
+    const c = WorkspaceUI.controller;
+    if (c !== null && id.length > 0) {
+      c.runJavaScript('if (window.aicHost) window.aicHost.host_id = ' + JSON.stringify(id) + ';')
+        .catch((): void => {});
+    }
+  }
+
+  static detach(c: webview.WebviewController): void {
+    if (WorkspaceUI.controller === c) {
+      WorkspaceUI.controller = null;
+    }
+  }
+
+  static completeFromParams(params: Record<string, Object>): void {
+    const d = parseMobileUIResultParams(params);
+    const callId = typeof params['call_id'] === 'string' ? String(params['call_id']) : '';
+    const p = WorkspaceUI.pending.get(callId);
+    if (!p) {
+      return;
+    }
+    WorkspaceUI.pending.delete(callId);
+    clearTimeout(p.timer);
+    if (d.ok) {
+      p.resolve(d.valueJSON);
+    } else {
+      p.reject(new Error(d.message || 'workspace UI command failed'));
+    }
+  }
+
+  static invoke(tabID: number, script: string | null): Promise<string> {
+    const c = WorkspaceUI.controller;
+    if (c === null) {
+      return Promise.reject(new Error('Workspace WebView is not ready'));
+    }
+    const callID = 'wu_' + (++WorkspaceUI.seq).toString(36) + '_' + Date.now().toString(36);
+    return new Promise<string>((resolve: (v: string) => void, reject: (e: Error) => void) => {
+      const timerId: number = setTimeout((): void => {
+        WorkspaceUI.pending.delete(callID);
+        reject(new Error('workspace UI call timed out'));
+      }, 180000);
+      const entry: PendingUIReturn = { resolve: resolve, reject: reject, timer: timerId };
+      WorkspaceUI.pending.set(callID, entry);
+      const js = buildWorkspaceUIInvokeScript(callID, tabID, script);
+      c.runJavaScript(js).catch((err: Object) => {
+        const cur = WorkspaceUI.pending.get(callID);
+        if (cur !== undefined) {
+          WorkspaceUI.pending.delete(callID);
+          clearTimeout(cur.timer);
+          reject(new Error(err instanceof Error ? err.message : 'workspace eval failed'));
+        }
+      });
+    });
+  }
 }
 
 export class AicHostBridge {
@@ -95,7 +172,14 @@ export class AicHostBridge {
   }
 
   script(): string {
-    return bridgeScript(this.currentPreferences(), this.sessionBootstrap);
+    if (WorkspaceUI.hostID.length === 0 && this.context !== null) {
+      try {
+        const store = preferences.getPreferencesSync(this.context, { name: 'ivec_ai_mobile_host' });
+        WorkspaceUI.hostID = String(store.getSync('host_id', '') ?? '');
+      } catch (_) {
+      }
+    }
+    return bridgeScript(this.currentPreferences(), this.sessionBootstrap, WorkspaceUI.hostID);
   }
 
   emit(event: string, payload: Object): void {
@@ -145,6 +229,9 @@ export class AicHostBridge {
     }
     const params = request.params ?? {};
     switch (request.method) {
+      case 'mobile_ui_result':
+        WorkspaceUI.completeFromParams(params);
+        return JSON.stringify({ 'ok': true });
       case 'app_info':
         return JSON.stringify({
           'version': '0.1.0',

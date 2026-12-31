@@ -9,6 +9,7 @@ import { ApiClient, ApiResponse } from '../shared/ApiClient';
 import { AuthManager } from '../shared/AuthManager';
 import { normalizeServer } from '../shared/Models';
 import { MobileFsBridge } from './MobileFsBridge';
+import { WorkspaceUI } from './AicHostBridge';
 import { MobileNativeMethods } from './MobileNativeMethods';
 import {
   DEFAULT_HOST_ISSUE_TTL_SECONDS,
@@ -239,6 +240,13 @@ export class MobileHostController {
       if (ensured.hostId.length === 0 || ensured.uid.length === 0 || ensured.uid !== uid) {
         throw new Error('ensure returned an invalid host identity');
       }
+      WorkspaceUI.updateHostID(ensured.hostId);
+      try {
+        const store = preferences.getPreferencesSync(this.context, { name: PREFS_NAME });
+        store.putSync('host_id', ensured.hostId);
+        await store.flush();
+      } catch (_) {
+      }
 
       let chosenComposite = '';
       if (!forceIssue && shouldReuseLocalComposite(localComposite, uid, ensured.hostId)) {
@@ -450,6 +458,20 @@ export class MobileHostController {
         throw new MobileHostError('unavailable', 'Time endpoint returned invalid response');
       }
       return { 'server_ms': nowMs };
+    }
+    if (method === 'ui_tabs') {
+      const tabId = Number(params['tab_id'] ?? 0);
+      const valueJSON = await WorkspaceUI.invoke(tabId, null);
+      return { 'value_json': valueJSON };
+    }
+    if (method === 'ui_script') {
+      const tabId = Number(params['tab_id'] ?? 0);
+      const script = String(params['script'] ?? '');
+      if (script.trim().length === 0) {
+        throw new MobileHostError('invalid_argument', 'ui_script requires non-empty script');
+      }
+      const valueJSON = await WorkspaceUI.invoke(tabId, script);
+      return { 'value_json': valueJSON };
     }
     if (method.startsWith('fs_')) {
       return this.fsBridge.invoke(method, params);

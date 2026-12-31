@@ -7,6 +7,7 @@ const (
 	ExecLangVSH   = "vsh"
 	ExecLangJS    = "js"
 	ExecLangWebJS = "webjs"
+	ExecLangCmd   = "cmd"
 )
 
 type Caps struct {
@@ -18,20 +19,24 @@ type Caps struct {
 	DeviceType    string      `json:"device_type,omitempty"`
 	Hostname      string      `json:"hostname,omitempty"`
 	DeviceInfo    *DeviceInfo `json:"device_info,omitempty"`
-	// ExecLang 声明 exec.script 的解释器方言（"vsh" / "js" / "webjs"），仅作调用方脚本格式提示与预检分支。
+	// ExecLang 声明 exec.script 的方言（"vsh" / "js" / "webjs" / "cmd" 单命令行分发），仅作脚本格式提示与预检分支。
 	ExecLang string `json:"exec_lang,omitempty"`
+	// UIBridge 声明本 host 支持统一界面控制（tabs 查询页面/窗口、ui 在指定 tab 执行 UI JS）。
+	UIBridge bool `json:"ui_bridge,omitempty"`
 	FS       FSCaps `json:"fs"`
 	// Mgmt 分别声明已启动的 RTC / proxy 及开放命令；不包含凭据。
 	Mgmt *MgmtCaps `json:"mgmt,omitempty"`
 }
 
-// EffectiveExecLang 返回规范化方言：显式 "js" / "webjs" 原样返回，其余一律 vsh。
+// EffectiveExecLang 返回规范化方言：显式 "js" / "webjs" / "cmd" 原样返回，其余一律 vsh。
 func (c Caps) EffectiveExecLang() string {
 	switch c.ExecLang {
 	case ExecLangJS:
 		return ExecLangJS
 	case ExecLangWebJS:
 		return ExecLangWebJS
+	case ExecLangCmd:
+		return ExecLangCmd
 	default:
 		return ExecLangVSH
 	}

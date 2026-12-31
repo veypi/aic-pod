@@ -16,7 +16,7 @@ import (
 
 // Desktop GUI 会话模式：登录态直接使用 vb_access Cookie 换平台签发的 NATS ticket，
 // 不再 Ensure/Issue 静态设备 Key。host_id 用 /api/link/ensure 复用该设备安装的常驻 host_id。
-// UI 命令（ui 根命令）经 UICommandHandler 转发到工作区 WebView 的 __aicHostCommand 执行器。
+// UI 命令（tabs / ui 根命令）经 UICommandHandler 调工作区 WebView 上注册的 window.aicHost.ui.tabs / exec。
 
 type guiSessionBridge struct {
 	mu       sync.RWMutex

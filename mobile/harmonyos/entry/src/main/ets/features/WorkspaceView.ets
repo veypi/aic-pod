@@ -1,6 +1,6 @@
 import { common, Permissions } from '@kit.AbilityKit';
 import { webview } from '@kit.ArkWeb';
-import { AicHostBridge, HostEventBus } from '../bridge/AicHostBridge';
+import { AicHostBridge, HostEventBus, WorkspaceUI } from '../bridge/AicHostBridge';
 import { AuthManager } from '../shared/AuthManager';
 import { sameOrigin, sitePath, WORKSPACE_PATH } from '../shared/Models';
 import { relativeTabURL } from '../shared/TabSession';
@@ -48,6 +48,7 @@ export struct WorkspaceView {
   }
 
   aboutToAppear(): void {
+    WorkspaceUI.attach(this.controller);
     this.currentURL = this.targetURL();
     const host: PreferencesHost = {
       preferences: (): ShellPreferences => ({ theme: this.theme, locale: this.locale }),
@@ -69,6 +70,7 @@ export struct WorkspaceView {
   }
 
   aboutToDisappear(): void {
+    WorkspaceUI.detach(this.controller);
     this.clearLoadTimer();
     HostEventBus.emit = (_event: string, _payload: string): void => {};
     HostEventBus.applyPreferences = (_preferences: string): void => {};

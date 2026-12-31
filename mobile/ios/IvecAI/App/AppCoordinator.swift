@@ -46,6 +46,16 @@ final class AppCoordinator: ObservableObject {
         mobileHost.runtime.setNearbyAttached { [weak self] in
             self?.nearbyService?.attachedPresence() ?? []
         }
+        mobileHost.onHostIDResolved = { hostID in
+            AicHostBridge.nativeHostID = hostID
+        }
+        mobileHost.runtime.setUIBridgeHandlers(tabs: { [weak self] tabID in
+            guard let self else { throw MobileHostFault.unavailable("app coordinator released") }
+            return try await self.evalWorkspaceJS(MobileHostUI.workspaceTabsBody(tabID: tabID))
+        }, script: { [weak self] tabID, script in
+            guard let self else { throw MobileHostFault.unavailable("app coordinator released") }
+            return try await self.evalWorkspaceJS(MobileHostUI.workspaceScriptBody(tabID: tabID, script: script))
+        });
         bridge.trustedServer = config.server
         bridge.handler = { [weak self] method, params in
             guard let self else { return [:] }
@@ -67,6 +77,24 @@ final class AppCoordinator: ObservableObject {
         mobileHost.startObserving()
         auth.restore()
         watch.start()
+    }
+
+    /// 在工作区 WebView 页面世界（.page）执行 async 函数体并等待结果（arguments 恒传空字典，参数内联为字面量）。
+    private func evalWorkspaceJS(_ body: String) async throws -> String {
+        guard let webView = bridge.webView else {
+            throw MobileHostFault.unavailable("workspace WebView is not ready")
+        }
+        do {
+            let value = try await webView.callAsyncJavaScript(body, arguments: [:], in: nil, contentWorld: .page)
+            guard let s = value as? String else {
+                throw MobileHostFault.internalError("workspace UI bridge returned non-string result")
+            }
+            return s
+        } catch let fault as MobileHostFault {
+            throw fault
+        } catch {
+            throw MobileHostFault.unavailable("workspace UI bridge error: \(error.localizedDescription)")
+        }
     }
 
     /// 平台地址变化：换服务器即换登录档案。

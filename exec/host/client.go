@@ -430,6 +430,7 @@ func (c *Client) buildCaps() *protocol.Caps {
 		Mgmt:          c.buildMgmt(),
 		ToolProtocols: []string{protocol.ToolProtocol},
 		FS:            protocol.FSCaps{Actions: &actions},
+		UIBridge:      c.getUIHandler() != nil,
 	}
 }
 

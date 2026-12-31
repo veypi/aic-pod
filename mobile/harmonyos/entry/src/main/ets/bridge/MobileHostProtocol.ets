@@ -207,6 +207,58 @@ export function normalizeAgentVersion(versionName: string): string {
 /** ttl_seconds=0 时客户端默认 10 年期限；不是派生模式。 */
 export const DEFAULT_HOST_ISSUE_TTL_SECONDS: number = 315360000;
 
+/** 工作区 UI 桥方法名（必须与 AicHostBridge 方法正则 ^[a-z_]+$ 一致）。 */
+export const WORKSPACE_UI_RESULT_METHOD: string = 'mobile_ui_result';
+
+export interface MobileUIResultData {
+  ok: boolean;
+  valueJSON: string;
+  message: string;
+}
+
+/** 解析工作区 WebView 回传的 UI 脚本结果 params（纯函数，可在 Node 直接测）。 */
+export function parseMobileUIResultParams(params: Record<string, Object>): MobileUIResultData {
+  return {
+    ok: params['ok'] === true,
+    valueJSON: typeof params['value_json'] === 'string' ? String(params['value_json']) : '',
+    message: typeof params['message'] === 'string' ? String(params['message']) : ''
+  };
+}
+
+/**
+ * 构造在工作区 WebView 内执行的桥调用脚本：script === null 时查 aicHost.ui.tabs(tabID)，
+ * 否则执行 aicHost.ui.exec(tabID, script)。结果经现成的 aicHostNative.post 通道回传，不依赖 ArkWeb runJavaScript 的 Promise 返回值。
+ */
+export function buildWorkspaceUIInvokeScript(callID: string, tabID: number, script: string | null): string {
+  if (!Number.isInteger(tabID) || tabID < 0) {
+    throw new MobileHostError('invalid_argument', 'tab_id must be a non-negative integer');
+  }
+  if (callID.trim().length === 0) {
+    throw new MobileHostError('invalid_argument', 'callID is required');
+  }
+  const idLit = JSON.stringify(callID);
+  const methodLit = JSON.stringify(WORKSPACE_UI_RESULT_METHOD);
+  const branch = script === null
+    ? `var u = globalThis.aicHost && globalThis.aicHost.ui; if (!u || typeof u.tabs !== 'function') throw new Error('window.aicHost.ui.tabs is not ready'); return u.tabs(${tabID});`
+    : `var u = globalThis.aicHost && globalThis.aicHost.ui; if (!u || typeof u.exec !== 'function') throw new Error('window.aicHost.ui.exec is not ready'); return u.exec(${tabID}, ${JSON.stringify(script)});`;
+  return `(function() {
+  var cid = ${idLit};
+  function done(params) {
+    try {
+      window.aicHostNative.post(JSON.stringify({ id: cid, method: ${methodLit}, params: params }));
+    } catch (_) {}
+  }
+  Promise.resolve().then(function() {
+    ${branch}
+  }).then(function(v) {
+    var valJSON = JSON.stringify(v === undefined ? null : v);
+    done({ call_id: cid, ok: true, value_json: valJSON, message: '' });
+  }, function(e) {
+    done({ call_id: cid, ok: false, value_json: '', message: String(e && e.message ? e.message : e) });
+  });
+})()`;
+}
+
 /** /api/link/ensure 请求体：只创建/复用 Host，绝不携带 Credential 或 lifetime。 */
 export function buildHostEnsureBody(deviceUUID: string, name: string, type: string,
   os: string, parentHostID: string): Record<string, string> {

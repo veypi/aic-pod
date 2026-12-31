@@ -22,6 +22,32 @@ function loadPure(relPath) {
 const FsPath = await loadPure('shared/MobileFsPath.ets');
 const Proto = await loadPure('bridge/MobileHostProtocol.ets');
 
+test('工作区 UI 桥脚本构造与结果解析：tabs/script 分支、安全转义、错误字段、参数校验', () => {
+  const tabsJS = Proto.buildWorkspaceUIInvokeScript('u_1', 3, null);
+  assert.ok(tabsJS.includes('aicHost.ui') && tabsJS.includes('u.tabs(3)'));
+  assert.ok(tabsJS.includes(Proto.WORKSPACE_UI_RESULT_METHOD));
+
+  const scr = "return { s: '引号\"和换行\\n' };";
+  const scrJS = Proto.buildWorkspaceUIInvokeScript('u_2', 2, scr);
+  assert.ok(scrJS.includes('u.exec(2,') && scrJS.includes(JSON.stringify(scr)));
+
+  // 语法层面可在 Node 里编译（不执行，避免触碰 window）
+  new Function(tabsJS);
+  new Function(scrJS);
+
+  const okData = Proto.parseMobileUIResultParams({ 'ok': true, 'value_json': '[1,2]', 'message': '' });
+  assert.deepEqual(okData, { ok: true, valueJSON: '[1,2]', message: '' });
+  const badData = Proto.parseMobileUIResultParams({ 'ok': false, 'message': 'tab 9 is not open' });
+  assert.equal(badData.ok, false);
+  assert.equal(badData.message, 'tab 9 is not open');
+
+  assert.throws(() => Proto.buildWorkspaceUIInvokeScript('u_3', -1, 'return 1'), Proto.MobileHostError);
+  assert.throws(() => Proto.buildWorkspaceUIInvokeScript('', 0, 'return 1'), Proto.MobileHostError);
+
+  const bridgeSrc = readFileSync(join(ETS, 'bridge/BridgeScript.ets'), 'utf8');
+  assert.ok(bridgeSrc.includes('uiBridge: true') && bridgeSrc.includes('host_id: ${hostIDLit}'));
+});
+
 test('逻辑路径规范化：折叠点段与重复斜杠，根保持 /', () => {
   assert.equal(FsPath.normalizeLogicalPath('/'), '/');
   assert.equal(FsPath.normalizeLogicalPath('/a//b/./c.txt'), '/a/b/c.txt');

@@ -138,8 +138,9 @@ browser 与 cua 各自提供技能包自带 UI（与 AI 共享设备会话/桌�
 
 - 外层 `exec._host` 唯一选择执行端；MCP 服务命令不选择目标。
 - cloud/设备执行完整 vsh 脚本。内建、CLI、脚本、管道、重定向和 bg 使用现有执行器，原生程序经 vbox 启动。
-- 执行方言按 `caps.exec_lang` 分三种：`vsh`（默认，vsh 脚本）、`js`（移动 QuickJS WASM async JS）、`webjs`（浏览器原生 async JS，Web 临时 `web_` host 的界面执行器在浏览器主线程 `page.js` 中执行，不进 vsh、不在 Pod 启动进程）。
-- 原生常驻 host 的界面命令通过 `exec/host/ui_commands.go` 注册的根命令 **`ui`** 执行：`ui tabs`、`ui open --url <url> [--tab_id N]`、`ui close --id <id> [--all]`、`ui reload --id <id>`、`ui screenshot [--win_id id]`、`ui highlight --win_id id --selector sel`、`ui win <win_id> <command> [--input JSON]`（或 `--input '<json>'` 传完整对象）。未设置 `UICommandHandler` 时明确报错退出码 127，不静默成功。
+- 执行方言按 `caps.exec_lang` 分四种：`vsh`（默认，vsh 脚本）、`js`（移动 QuickJS WASM async JS）、`webjs`（浏览器原生 async JS，Web 临时 `web_` host 的界面执行器在浏览器主线程 `page.js` 中执行，不进 vsh、不在 Pod 启动进程）、`cmd`（嵌入式 ESP32 单命令行分发器，脚本为单条 `命令 [--flags]`，`commands` 查命令、`--help` 查参数，不支持管道或多行脚本）。
+- `caps.ui_bridge: true` 表示该 host 支持统一 `tabs`/`ui` 界面控制，`host_list` `caps` 列显示 `ui` token；`caps.fs.actions: []` 明确不支持 `fs`（`nil`/未声明才是全集），`host_list` 不会为它显示 `fs`。桌面 `go_host` 有 `UICommandHandler` 时上报 `ui_bridge: true`；移动 JS Host 上报 `ui_bridge: true` 并在 `exec[js]` 沙箱里提供全局 `tabs`/`ui`；ESP32 为 `exec_lang="cmd"`、无 `fs`、无 UI 桥。
+- 原生常驻 host 的界面控制通过 `exec/host/ui_commands.go` 注册的两个根命令：**`tabs [--tab_id N]`**（无参返回全部 tab 及窗口列表 `[{tab_id,title,url,active,windows}]`，指定 `--tab_id` 只返回该 tab 的窗口数组 `[{id,title,url,mode,minimized}]`）与 **`ui`**（在指定 tab 执行 UI JavaScript 脚本，参数仅 `--tab_id N`（默认 0）与 `--script '...'` / `--script -`（stdin）/ `--input '{"tab_id":N,"script":"..."}'`）。`ui` 不设子命令白名单，不把 `open`/`win` 等页面命令映射成 vsh flag；脚本在目标 tab 页面内使用页面自身的命令表执行。未设置 `UICommandHandler` 时明确报错退出码 127，不静默成功。
 - exec/fs、技能搜索/读取、云端 HTTP API 都没有 MCP 副本。Cloud 当前没有 MCP 服务配置。
 - 统一命令门均为别名本身；共享服务的 cwd/env/沙箱来自设备配置，不随某次 shell 改变。配置更新或 Pod 退出时回收服务，单次取消不关闭整个服务。
 - UI 与 AI 都按原生 request_id 取消执行，Pod 内 SDK 将上下文取消传给 MCP 服务。取消不回滚副作用；响应丢失不自动重放。

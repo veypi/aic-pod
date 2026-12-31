@@ -270,6 +270,7 @@ export class MobileHostClient {
       hostname: cfg.hostname,
       device_info: { os: cfg.deviceType, arch: cfg.arch, num_cpu: cfg.numCpu },
       exec_lang: "js",
+      ui_bridge: cfg.uiBridge !== false,
       fs: { actions: this.fsEnabled ? actions : [] },
     };
     nc.publish(capsSubject(id.uid, id.hostID, id.credVer), JSON.stringify(caps));

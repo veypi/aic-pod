@@ -49,6 +49,12 @@ final class MobileHostRuntime: NSObject, ObservableObject {
         capabilities.nearbyAttached = provider
     }
 
+    func setUIBridgeHandlers(tabs: @escaping (Int) async throws -> String,
+                             script: @escaping (Int, String) async throws -> String) {
+        capabilities.uiTabsRunner = tabs
+        capabilities.uiScriptRunner = script
+    }
+
     deinit {
         timer?.invalidate()
     }

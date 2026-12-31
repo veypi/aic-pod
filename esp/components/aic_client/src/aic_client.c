@@ -230,6 +230,7 @@ static int build_caps(aic_client_handle_t h, char *buf, size_t cap) {
     aic_jw_int64(&w, (int64_t)h->cred.ver);
     aic_jw_kv_str(&w, &f, "client_version", h->client_version, strlen(h->client_version));
     aic_jw_kv_str(&w, &f, "device_type", h->device_type, strlen(h->device_type));
+    aic_jw_kv_str(&w, &f, "exec_lang", "cmd", 3); /* 单命令行分发（非 vsh shell）：commands 发现，禁管道 */
     aic_jw_kv_str(&w, &f, "hostname", h->device_name, strlen(h->device_name));
     aic_jw_field_prefix(&w, &f, "device_info");
     JW_LIT(&w, "{\"os\":\"freertos\",\"arch\":\"xtensa\",\"num_cpu\":2}");

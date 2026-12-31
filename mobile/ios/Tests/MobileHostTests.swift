@@ -36,12 +36,63 @@ enum MobileHostTests {
         }
     }
 
-    static func main() throws {
+    static func main() async throws {
         try testPathsAndCredentials()
         try testEnvelope()
         try testFileStore()
         testModelIdentifier()
+        try await testMobileUI()
         print("MobileHostTests passed (\(count) checks)")
+    }
+
+    private static func expectAsyncFault(_ code: String, _ message: String, _ body: () async throws -> Void) async {
+        count += 1
+        do {
+            try await body()
+            preconditionFailure("FAILED: \(message) expected fault \(code), succeeded")
+        } catch let fault as MobileHostFault {
+            if fault.code != code {
+                preconditionFailure("FAILED: \(message) expected \(code), got \(fault.code) (\(fault.message))")
+            }
+        } catch {
+            preconditionFailure("FAILED: \(message) expected MobileHostFault, got \(error)")
+        }
+    }
+
+    private static func testMobileUI() async throws {
+        let tabsJS = try MobileHostUI.workspaceTabsBody(tabID: 3)
+        expect(tabsJS.contains("aicHost.ui") && tabsJS.contains("u.tabs(3)") && tabsJS.contains("JSON.stringify"), "tabs body awaits aicHost.ui.tabs and stringifies")
+        let scriptSrc = "return { s: '引号\"和换行\\n' };"
+        let scriptJS = try MobileHostUI.workspaceScriptBody(tabID: 2, script: scriptSrc)
+        expect(scriptJS.contains("u.exec(2, ") && scriptJS.contains(MobileHostEnvelope.jsStringLiteral(scriptSrc)), "script JS embeds escaped script literal")
+        expectFault("invalid_argument", "empty ui script") { try MobileHostUI.workspaceScriptBody(tabID: 0, script: "  ") }
+        expectFault("invalid_argument", "negative tab_id") { try MobileHostUI.workspaceTabsBody(tabID: -1) }
+
+        var seenTabID = 0
+        let tabsResult = try await MobileHostUI.handle(method: "ui_tabs", params: ["tab_id": 4], tabsRunner: { tid in
+            seenTabID = tid
+            let data = try! JSONSerialization.data(withJSONObject: [["tab_id": tid]])
+            return String(data: data, encoding: .utf8)!
+        }, scriptRunner: nil)
+        expect(seenTabID == 4, "ui_tabs forwards tab_id")
+        expect(tabsResult["value_json"] as? String != nil && (tabsResult["value_json"] as? String ?? "").contains("tab_id"), "ui_tabs returns value_json string matching sandbox contract")
+
+        let scriptResult = try await MobileHostUI.handle(method: "ui_script", params: ["tab_id": 0, "script": "return 1"], tabsRunner: nil, scriptRunner: { tid, scr in
+            return "out:\(tid):\(scr)"
+        })
+        let rawVJ = scriptResult["value_json"] as? String ?? ""
+        let decodedContent = (try? JSONSerialization.jsonObject(with: Data(rawVJ.utf8), options: [.fragmentsAllowed])) as? String
+        expect(decodedContent == "out:0:return 1", "ui_script returns value_json JSON string")
+
+        await expectAsyncFault("invalid_argument", "ui_script missing script") {
+            _ = try await MobileHostUI.handle(method: "ui_script", params: [:], tabsRunner: nil, scriptRunner: { _, _ in "" })
+        }
+        await expectAsyncFault("unsupported", "ui_tabs without runner") {
+            _ = try await MobileHostUI.handle(method: "ui_tabs", params: [:], tabsRunner: nil, scriptRunner: nil)
+        }
+        await expectAsyncFault("internal", "ui_tabs invalid json") {
+            _ = try await MobileHostUI.handle(method: "ui_tabs", params: [:], tabsRunner: { _ in "not json" }, scriptRunner: nil)
+        }
     }
 
     private static func testModelIdentifier() {

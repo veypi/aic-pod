@@ -13,6 +13,7 @@
 - caps 声明：
   - `tool_protocols: ["aic/1"]`（即 `TOOL_PROTOCOL`，不启用 RTC 直连）
   - `exec_lang: "js"`（`protocol.Caps.ExecLang` 可选字段，缺省/空 = `"vsh"`）
+  - `ui_bridge: true`（`uiBridge` 配置可关，默认开）：声明本移动 Host 支持统一 `tabs`/`ui` 界面控制，`host_list` 显示 `ui` token
   - `device_type: "ios"` 或 `"harmonyos"`，`client_version` 为 App 自报版本（原样入库展示，平台不校验格式）
   - `fs.actions: ["read","write","edit","ls","rg"]`（启用 fs 时）
   - **不声明 `Mgmt`**（不开启 `/api/hosts/{id}/proxy` HTTP 文件代理；AI `exec`/`fs` 走标准 NATS 签名信封，protocol 为 `"aic/1"`）
@@ -119,12 +120,22 @@ JS → 原生：
 
 JS 侧 `src/fs-text.js` 在这 7 个原语上实现 `fs` 工具 `Method="text"` 的 `read/write/edit/ls/rg` 五动作（`read` 1 基行号 `N\t`、128KB 上限与 `total_lines/range`；`write`/`edit` 返回 `{ok, ...}` JSON 文本且 `edit` 部分成功保留并写回；`ls` `{cwd,dir,items,truncated}`；`rg` `{files:[...]}` 支持列举与内容搜索/glob/smart-case/context/limit）。常见图片返回 `attrs.image_data` data URI。`fs` 错误以 `Response.error` Fault 返回（`effect:"none"`）。
 
+### 4. 统一界面控制桥（`ui_tabs` / `ui_script`）
+
+由壳原生侧接到**工作区 WebView**执行，不在隐藏 Host WebView 里跑页面命令：
+
+- `ui_tabs` `{tab_id?: number}`：调工作区页面注册的 `window.aicHost.ui.tabs(tab_id || 0)` 回调；返回 `{value_json}`（`value_json` 为结果 JSON 字符串）。`tab_id` 为 `0`/缺省返回全部 tab 及各 tab 内容窗口 `[{tab_id,title,url,active,windows}]`（已过滤 `w_dock` 等顶栏组件）；`tab_id > 0` 只返回该 tab 的窗口数组 `[{id,title,url,mode,minimized}]`；tab 不存在由 worker 报 `not_found`。
+- `ui_script` `{tab_id: number, script: string}`：调工作区页面注册的 `window.aicHost.ui.exec(tab_id, script)` 回调（底层经工作区 `web_host.js` worker 按 `tab_id` 路由到目标 tab，路由唯一权威）；返回 `{value_json}`（`JSON.stringify(content)`）。`script` 为空返回 `invalid_argument`。
+- 原生回传通道：iOS 用 `AppCoordinator.bridge.webView.callAsyncJavaScript`（`arguments: [:]`，`contentWorld: .page`，`tabID`/`script` 以完整 JSON 字面量内联，原生 `async` 版直接 `try await` 结果；鸿蒙用 `WorkspaceUI` 回调）；鸿蒙用 `WorkspaceUI`（`AicHostBridge.ets`）在工作区 WebView 执行桥脚本，脚本通过页面已有的 `window.aicHostNative.post` 发 `mobile_ui_result` 方法回调原生结果（纯逻辑构造与解析在 `MobileHostProtocol.ets`）。
+- 工作区页面注入的 `window.aicHost` 带 `host_id` 与 `capabilities.uiBridge: true`：工作区不再注册 `web_` 临时 host（`computeBrowserHostId` 见 `uiBridge=true` 即返回空），只保留移动常驻 host_id。
+
 ## 四、注入 QuickJS 沙箱的全局面
 
 脚本为 async 函数体，支持顶层 `return`；返回字符串直接作 `content`，其它值 `JSON.stringify`（`undefined` 输出空串）。结果上限 64 KiB（截断标 `attrs.truncated="true"`）。
 
 - 常量：`AIC_USERID`、`AIC_SESSIONID`、`AIC_STDIN`
-- `commands()` → `[{name, desc}]`（设备函数发现面）
+- `commands()` → `[{name, desc}]`（设备函数与 `tabs`/`ui` 命令发现面，包含下述全部条目）
+- 统一 UI 全局函数（与 Web `webjs` 同形）：`tabs(tab_id?)`（`ui_tabs` 的 `value_json` 解析结果）、`ui(tab_id, script)`（`ui_script` 的 `content` 字符串；空脚本抛 `code="invalid_argument"`）
 - `phone.info()`、`phone.battery()`、`phone.calendars()`（返回数组）、`phone.calendarEvents(params)`（返回数组）、`phone.calendarCreate(params)`、`phone.calendarUpdate(params)`、`phone.calendarDelete(params)` — 原生桥错误抛 `Error(message)` 并带 `e.code`。
 - 文件管理由 AI `fs` 工具完成，不在 `phone` 下重复暴露。
 
