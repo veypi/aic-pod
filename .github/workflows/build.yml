@@ -233,6 +233,22 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+      - name: Normalize desktop asset names
+        # mygo 默认把版本号拼进 dmg/deb/rpm/tar.gz 文件名；版本已在 Release tag 路径里，
+        # 统一改成不带版本号的固定名，保证 releases/latest/download/<name> 跨版本有效。
+        run: |
+          set -e
+          cd artifacts
+          shopt -s nullglob
+          for f in ivec-ai-*-arm64.dmg; do mv -- "$f" ivec-ai-darwin-arm64.dmg; done
+          for f in ivec-ai_*_amd64.deb; do mv -- "$f" ivec-ai-linux-amd64.deb; done
+          for f in ivec-ai-*-x86_64.rpm; do mv -- "$f" ivec-ai-linux-amd64.rpm; done
+          for f in ivec-ai-*-linux-amd64.tar.gz; do mv -- "$f" ivec-ai-linux-amd64.tar.gz; done
+          # 兜底：mygo 原生输出 "ivec ai.exe"，统一固定为无空格的 ivec.ai.exe
+          if [ -f "ivec ai.exe" ]; then mv -- "ivec ai.exe" ivec.ai.exe; fi
+          for f in ivec-ai-darwin-arm64.dmg ivec.ai.exe ivec-ai-linux-amd64.tar.gz ivec-ai-linux-amd64.deb ivec-ai-linux-amd64.rpm; do
+            test -f "$f"
+          done
       - name: Generate checksums
         run: (cd artifacts && sha256sum * > sha256sums.txt)
       - name: Publish Release

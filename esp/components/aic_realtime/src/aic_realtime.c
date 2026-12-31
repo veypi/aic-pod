@@ -145,6 +145,13 @@ static void *xmem(size_t n) {
 static void set_state(aic_realtime_handle_t h, aic_rt_state_t st, const char *detail) {
     h->state = st;
     ESP_LOGI(TAG, "state -> %d (%s)", (int)st, detail ? detail : "");
+    if (st == AIC_RT_STATE_RECONNECTING) {
+        ESP_LOGW(TAG, "heap on reconnect: internal_free=%u internal_max=%u dma_free=%u dma_max=%u",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA));
+    }
     if (h->on_state) h->on_state(st, detail, h->user);
 }
 

@@ -22,11 +22,10 @@ extern const lv_font_t lv_font_cjk_14;
 #define COL_MUTED       0x64748B
 #define COL_WHITE       0xF8FAFC
 
-/* 360x360 圆屏垂直排布：头像(156px)→名字→字幕→底部「开始对话」胶囊按钮。 */
+/* 360x360 圆屏垂直排布：头像(156px)→名字→下方唯一槽位（文字或对话按钮互斥二选一）。 */
 #define HALO_Y_OFS      (-52)  /* avatar vertical center offset: center y=128, spans 50..206 */
 #define NAME_Y_OFS      40     /* center y=220 */
-#define SUB_Y_OFS       72     /* center y=252, box 190x34 */
-#define TALK_BTN_Y_OFS  118    /* center y=298, button 152x40 -> spans y=278..318 */
+#define SLOT_Y_OFS      86     /* shared text/button center y=266 */
 #define HALO_SIZE       336    /* outermost screen-perimeter halo ring diameter */
 
 static lv_obj_t *s_scr;
@@ -38,7 +37,6 @@ static lv_obj_t *s_arc_a;
 static lv_obj_t *s_arc_b;
 static lv_obj_t *s_hold_arc;
 static lv_obj_t *s_avatar_img;
-static lv_obj_t *s_avatar_ph;
 static lv_obj_t *s_name_lbl;
 static lv_obj_t *s_sub_lbl;
 static lv_obj_t *s_talk_btn;
@@ -83,6 +81,7 @@ static bool s_hold_fired = false;
 static bool s_swallow = false;
 static lv_indev_t *s_indev = NULL;
 static lv_point_t s_pt0 = {0, 0};
+static lv_point_t s_sub_pt0 = {0, 0};
 static uint32_t s_pt_ms = 0;
 
 static void (*s_action_cb)(ui_action_t act, int arg, void *user) = NULL;
@@ -90,6 +89,7 @@ static void *s_action_user = NULL;
 
 static void ui_show_view_impl(ui_view_t v);
 static void emit_action(ui_action_t act, int arg);
+static void refresh_talk_slot(void);
 
 static void apply_talk_button_style(void) {
     if (!s_talk_btn || !s_talk_btn_lbl) return;
@@ -100,6 +100,35 @@ static void apply_talk_button_style(void) {
     lv_obj_set_style_bg_color(s_talk_btn, lv_color_hex(bg), 0);
     lv_obj_set_style_bg_color(s_talk_btn, lv_color_hex(bg_press), LV_PART_MAIN | LV_STATE_PRESSED);
     lv_obj_set_style_border_color(s_talk_btn, lv_color_hex(border), 0);
+}
+
+/* 名字下方槽位互斥：有状态/字幕文字时只显示文字，否则只显示「开始/结束对话」按钮。 */
+static void refresh_talk_slot(void) {
+    if (!s_sub_lbl || !s_talk_btn) return;
+    if (s_sub_kind != 0 || s_status_buf[0] != '\0') {
+        lv_obj_remove_flag(s_sub_lbl, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_talk_btn, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_sub_lbl, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(s_talk_btn, LV_OBJ_FLAG_HIDDEN);
+        apply_talk_button_style();
+    }
+}
+
+static void on_sub_event(lv_event_t *e) {
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        emit_action(UI_ACT_USER_ACTIVE, 0);
+        if (s_indev) lv_indev_get_point(s_indev, &s_sub_pt0);
+    } else if (code == LV_EVENT_CLICKED && s_conv_active) {
+        lv_point_t p = s_sub_pt0;
+        if (s_indev) lv_indev_get_point(s_indev, &p);
+        int dx = p.x - s_sub_pt0.x, dy = p.y - s_sub_pt0.y;
+        if (dx < 0) dx = -dx;
+        if (dy < 0) dy = -dy;
+        /* 字幕区域轻点也可结束当前对话；位移大视为滑动手势忽略。 */
+        if (dx < 25 && dy < 25) emit_action(UI_ACT_TAP, 0);
+    }
 }
 
 static void on_talk_btn_event(lv_event_t *e) {
@@ -170,9 +199,27 @@ static lv_obj_t *make_halo_arc(lv_obj_t *parent, bool show_track) {
 
 /* ---- Internal (lock-held or LVGL task) render helpers ---- */
 
+/* 单行字幕跟随语音：只保留当前宽度内能完整放下的最新尾部，前面旧字直接滚掉。 */
+#define SUB_LINE_MAX_W  228
+
 static void render_subtitle(const char *txt, uint32_t color) {
-    lv_label_set_text(s_sub_lbl, txt ? txt : "");
+    const char *p = txt ? txt : "";
+    size_t n = strlen(p);
+    /* 先收敛到最后 84 字节（约 28 个汉字），再按像素宽度裁到单行刚好放下。 */
+    if (n > 84) {
+        p = txt + n - 84;
+        while (*p && ((unsigned char)*p & 0xC0) == 0x80) p++;
+    }
+    lv_point_t sz = {0, 0};
+    while (*p) {
+        lv_text_get_size(&sz, p, &lv_font_cjk_16, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (sz.x <= SUB_LINE_MAX_W) break;
+        p++;
+        while (*p && ((unsigned char)*p & 0xC0) == 0x80) p++;
+    }
+    lv_label_set_text(s_sub_lbl, p);
     lv_obj_set_style_text_color(s_sub_lbl, lv_color_hex(color), 0);
+    refresh_talk_slot();
 }
 
 static void status_color_for_phase(uint32_t *out) {
@@ -408,22 +455,22 @@ int ui_init(void) {
     lv_obj_set_style_bg_opa(s_avatar_img, LV_OPA_TRANSP, 0);
     lv_obj_remove_flag(s_avatar_img, LV_OBJ_FLAG_CLICKABLE);
 
-    s_avatar_ph = make_label(s_main_view, &lv_font_cjk_16, 0x38BDF8, LV_ALIGN_CENTER, 0, HALO_Y_OFS);
-    lv_label_set_text(s_avatar_ph, "伊可");
-
     s_name_lbl = make_label(s_main_view, &lv_font_cjk_16, COL_WHITE, LV_ALIGN_CENTER, 0, NAME_Y_OFS);
     lv_label_set_text(s_name_lbl, "伊可");
 
-    s_sub_lbl = make_label(s_main_view, &lv_font_cjk_16, 0x7DD3FC, LV_ALIGN_CENTER, 0, SUB_Y_OFS);
-    lv_obj_set_width(s_sub_lbl, 190);
-    lv_obj_set_height(s_sub_lbl, 34);
-    lv_label_set_long_mode(s_sub_lbl, LV_LABEL_LONG_MODE_WRAP);
+    s_sub_lbl = make_label(s_main_view, &lv_font_cjk_16, 0x7DD3FC, LV_ALIGN_CENTER, 0, SLOT_Y_OFS);
+    lv_obj_set_width(s_sub_lbl, SUB_LINE_MAX_W);
+    lv_obj_set_height(s_sub_lbl, 22);
+    lv_label_set_long_mode(s_sub_lbl, LV_LABEL_LONG_MODE_CLIP);
     lv_label_set_text(s_sub_lbl, s_status_buf);
+    lv_obj_add_flag(s_sub_lbl, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_sub_lbl, on_sub_event, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_sub_lbl, on_sub_event, LV_EVENT_CLICKED, NULL);
 
     /* 下方专属「开始对话」胶囊按钮：只有点击它才切换对话，全屏其它区域不触发。 */
     s_talk_btn = lv_btn_create(s_main_view);
     lv_obj_set_size(s_talk_btn, 152, 40);
-    lv_obj_align(s_talk_btn, LV_ALIGN_CENTER, 0, TALK_BTN_Y_OFS);
+    lv_obj_align(s_talk_btn, LV_ALIGN_CENTER, 0, SLOT_Y_OFS);
     lv_obj_remove_flag(s_talk_btn, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(s_talk_btn, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_radius(s_talk_btn, 20, 0);
@@ -439,6 +486,7 @@ int ui_init(void) {
 
     s_talk_btn_lbl = make_label(s_talk_btn, &lv_font_cjk_16, COL_WHITE, LV_ALIGN_CENTER, 0, 0);
     apply_talk_button_style();
+    refresh_talk_slot();
 
     s_icon_left = make_label(s_main_view, &lv_font_montserrat_14, 0x34D399, LV_ALIGN_TOP_MID, -26, 28);
     lv_obj_add_flag(s_icon_left, LV_OBJ_FLAG_HIDDEN);
@@ -516,7 +564,6 @@ void ui_set_agent_name(const char *name) {
     if (esp_lv_adapter_lock(-1) != ESP_OK) return;
     lv_label_set_text(s_name_lbl, name);
     lv_label_set_text(s_clock_name, name);
-    lv_label_set_text(s_avatar_ph, name);
     esp_lv_adapter_unlock();
 }
 
@@ -525,7 +572,6 @@ void ui_set_agent(const char *name, const uint16_t *pixels565) {
     if (name && name[0]) {
         lv_label_set_text(s_name_lbl, name);
         lv_label_set_text(s_clock_name, name);
-        lv_label_set_text(s_avatar_ph, name);
     }
     if (pixels565 && s_avatar_px) {
         memcpy(s_avatar_px, pixels565, UI_AVATAR_PX * UI_AVATAR_PX * sizeof(uint16_t));
@@ -540,7 +586,6 @@ void ui_set_agent(const char *name, const uint16_t *pixels565) {
         lv_image_cache_drop(&s_avatar_dsc);
         lv_image_set_src(s_avatar_img, &s_avatar_dsc);
         lv_obj_invalidate(s_avatar_img);
-        lv_obj_add_flag(s_avatar_ph, LV_OBJ_FLAG_HIDDEN);
     }
     esp_lv_adapter_unlock();
 }
@@ -573,6 +618,7 @@ void ui_set_conversation_active(bool active) {
         s_conv_active = active;
         apply_talk_button_style();
     }
+    refresh_talk_slot();
     esp_lv_adapter_unlock();
 }
 
@@ -612,7 +658,7 @@ void ui_append_assist(const char *delta) {
     }
     strncat(s_assist_acc, delta, sizeof(s_assist_acc) - cur - 1);
 
-    /* Keep tail that fits 2 lines of 16px text inside width 232 (~14 CJK chars/line). */
+    /* Keep tail buffer; render_subtitle trims to one visible pixel-width line. */
     snprintf(s_sub_buf, sizeof(s_sub_buf), "%s", s_assist_acc);
     size_t n = strlen(s_sub_buf);
     if (n > 84) {

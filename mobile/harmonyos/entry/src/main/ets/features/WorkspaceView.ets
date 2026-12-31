@@ -1,15 +1,17 @@
-import { common } from '@kit.AbilityKit';
+import { common, Permissions } from '@kit.AbilityKit';
 import { webview } from '@kit.ArkWeb';
 import { AicHostBridge, HostEventBus } from '../bridge/AicHostBridge';
 import { AuthManager } from '../shared/AuthManager';
 import { sameOrigin, sitePath, WORKSPACE_PATH } from '../shared/Models';
 import { relativeTabURL } from '../shared/TabSession';
 import { ShellPreferences, PreferencesHost } from '../shared/Preferences';
-import { openExternal } from '../shared/System';
+import { MIC_PERMISSION, hasAppPermissions, openExternal, requestAppPermissions } from '../shared/System';
 import { L10n } from '../shared/L10n';
 
 // 加载超时：到这个时间还没加载完，就按「连不上服务器」处理，不让遮罩永久挂着。
 const LOAD_TIMEOUT_MS: number = 20000;
+// ArkWeb ProtectedResourceType.AUDIO_CAPTURE 的值；摄像头未声明，网页请求一律不放行。
+const WEB_AUDIO_CAPTURE: string = 'TYPE_AUDIO_CAPTURE';
 
 @Component
 export struct WorkspaceView {
@@ -88,6 +90,42 @@ export struct WorkspaceView {
     }, LOAD_TIMEOUT_MS);
   }
 
+  // 只给受信任平台 origin 放行麦克风；非本站或摄像头资源一律拒绝。
+  // App 级麦克风权限尚未授予时先走系统授权申请，再决定 grant/deny。
+  private handleWebPermissionRequest(request: PermissionRequest): void {
+    const resources: Array<string> = request.getAccessibleResource();
+    const audioResources: Array<string> = [];
+    for (const item of resources) {
+      if (item === WEB_AUDIO_CAPTURE) {
+        audioResources.push(item);
+      }
+    }
+    const finish = (granted: boolean): void => {
+      try {
+        if (granted) {
+          request.grant(audioResources);
+        } else {
+          request.deny();
+        }
+      } catch (_) {
+      }
+    };
+    if (audioResources.length === 0 || !sameOrigin(request.getOrigin(), this.server)) {
+      finish(false);
+      return;
+    }
+    if (hasAppPermissions([MIC_PERMISSION])) {
+      finish(true);
+      return;
+    }
+    const perms: Permissions[] = [MIC_PERMISSION];
+    requestAppPermissions(this.context, perms).then((granted: boolean) => {
+      finish(granted);
+    }).catch((): void => {
+      finish(false);
+    });
+  }
+
   private clearLoadTimer(): void {
     if (this.loadTimer !== -1) {
       clearTimeout(this.loadTimer);
@@ -119,6 +157,9 @@ export struct WorkspaceView {
         .javaScriptAccess(true)
         .domStorageAccess(true)
         .fileAccess(false)
+        .onPermissionRequest((event) => {
+          this.handleWebPermissionRequest(event.request);
+        })
         // 文档开始就注入：网页首帧读到的是设备当前偏好快照，不依赖页面加载完成后的补注。
         // 文档开始注入只匹配当前受信任平台 origin；其它页面不获得 aicHost。
         .javaScriptOnDocumentStart([{ script: this.bridge.script(), scriptRules: [sitePath(this.server, '*')] }])

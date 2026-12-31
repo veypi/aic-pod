@@ -125,7 +125,7 @@ Pod 仓同时承载四类真实 Host 形态（平台均视为顶级 Host，各�
 
 ### 6.2 curl
 
-Pod 虚拟 `curl` 在自身请求路径中执行完整 `net_policy` 快照（含显式上游代理策略），不依赖 vbox 平台网络后端，也不替物理 `curl` 做网络隔离。
+Pod 虚拟 `curl` 在自身请求路径中执行完整 `net_policy` 快照（含显式上游代理策略），不依赖 vbox 平台网络后端，也不替物理 `curl` 做网络隔离。host 虚拟 `curl` 对同 origin 且路径命中 `/skills/cloud/`、`/fs/cloud/` 的请求自动附带设备 Bearer（前 3 段 JWT），因此可直接 `curl -o x /fs/cloud/u/{uid}/x`；其余平台路径与跨 origin 请求不注入。物理 `/usr/bin/curl` 不经过此注入。
 
 ### 6.3 git（`exec/gitx`）
 

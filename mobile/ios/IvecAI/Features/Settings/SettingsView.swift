@@ -29,6 +29,7 @@ struct SettingsView: View {
                 serviceSection
                 appearanceSection
                 accountSection
+                permissionSection
                 privacySection
                 aboutSection
             }
@@ -46,8 +47,12 @@ struct SettingsView: View {
             .sheet(item: $legalLink) { link in
                 LegalDocumentSheet(url: link.url)
             }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+                model.refreshPermissions()
+            }
             .task {
                 await model.loadLegalLinks()
+                await model.requestUndeterminedPermissionsOnce()
             }
         }
     }
@@ -122,6 +127,54 @@ struct SettingsView: View {
         } header: {
             Text(config.t("settings.account"))
         }
+    }
+
+    private var permissionSection: some View {
+        Section {
+            ForEach(ShellPermissionKind.allCases) { kind in
+                HStack(spacing: 10) {
+                    Text(config.t(kind.titleKey))
+                    Spacer()
+                    Text(permissionStatusText(kind))
+                        .font(.subheadline)
+                        .foregroundStyle(permissionStatusColor(kind))
+                    if model.permissionStatus(kind) != .granted {
+                        Button(permissionActionTitle(kind)) {
+                            if model.permissionStatus(kind) == .undetermined {
+                                Task { await model.requestPermission(kind) }
+                            } else {
+                                model.openPermissionSettings()
+                            }
+                        }
+                        .font(.subheadline)
+                        .buttonStyle(.bordered)
+                        .disabled(model.permissionBusy)
+                    }
+                }
+            }
+            Text(config.t("settings.perm_hint_mobile"))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } header: {
+            Text(config.t("settings.permissions"))
+        }
+    }
+
+    private func permissionStatusText(_ kind: ShellPermissionKind) -> String {
+        switch model.permissionStatus(kind) {
+        case .granted: return config.t("settings.perm_granted")
+        case .undetermined, .denied: return config.t("settings.perm_denied")
+        }
+    }
+
+    private func permissionStatusColor(_ kind: ShellPermissionKind) -> Color {
+        model.permissionStatus(kind) == .granted ? .green : Color.secondary
+    }
+
+    private func permissionActionTitle(_ kind: ShellPermissionKind) -> String {
+        model.permissionStatus(kind) == .undetermined
+            ? config.t("settings.perm_request")
+            : config.t("settings.perm_open_settings")
     }
 
     private var privacySection: some View {

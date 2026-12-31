@@ -5,6 +5,14 @@
 构建产物版本统一从 `git describe` 注入，桌面使用 `mygo build -version`。
 更早版本见 GitHub Releases。
 
+## 未发布
+
+- **设置页新增系统权限自检与申请分组（Desktop macOS / iOS / 鸿蒙）**：Desktop 在「运行」后新增「系统权限」（仅 macOS），复用 MyGo `permissionflow`（purego，不依赖 cgo）检查/申请辅助功能、屏幕录制与麦克风，窗口重新激活时自动刷新，并附 ⌘Q 重启提示；iOS 设置新增麦克风、蓝牙（只读 `CBManager.authorization`）、日历（只认 `fullAccess`）检查，未决定权限进页顺序申请一次，拒绝后「去设置」；鸿蒙 `module.json5` 补 `ohos.permission.MICROPHONE`（normal / user_grant，含 reason 与 inuse 场景）与 `string.json` 理由文案，设置新增麦克风与日历权限行，工作区 ArkWeb 新增 `onPermissionRequest`——仅对受信任平台 origin 放行 `TYPE_AUDIO_CAPTURE`（先确保 App 级麦克风权限已授予），其余资源或非本站 origin 一律 `deny()`。三端文案统一加在 `client-bridge/l10n.json` 并同步鸿蒙 `rawfile/l10n.json`。**需重新构建 Desktop、重装 iOS / 鸿蒙后生效；鸿蒙上架隐私问卷需补勾麦克风权限用途；手机端权限弹窗与鸿蒙设置跳转 Want 仍需真机验收。**
+
+- **host 虚拟 `curl` 对 `/fs/cloud/` 自动注入设备 Bearer**：host `NetClient` 的平台身份注入前缀在共享默认 `/skills/cloud/` 之外追加 `/fs/cloud/`（不改 cloud 默认注入面），同 origin 的 `/fs/cloud/u/{uid}/...` 可直接 `curl` 下载/上传而无需手动带凭证；`pull`/`push` 保留（目录递归、与 page 同名同参契约、包安装底层 `cloudFS` 复用）。
+
+- **ESP 待机界面去冗余文案与语音重连修复（2026-12-30）**：① 名字下方合并为**同一槽位文字/按钮互斥**（中心 y=266，`refresh_talk_slot` 在每次 `render_subtitle` 与对话开关状态变化时刷新）：有状态/字幕文字只显示文字并隐藏按钮，无文字只显示「开始对话/结束对话」按钮（删全部「点下方按钮开始对话」，在线待机不再常驻「请说话」而直接显示「结束对话」）；字幕文字支持轻点结束对话（位移 <25px 防误滑）。字幕为**单行跟随模式**（`LV_LABEL_LONG_MODE_CLIP` 高 22，`render_subtitle` 用 `lv_text_get_size` 按 228px 像素宽度只保留最新尾部，旧字滚出不截断新内容）。同时删除头像文字占位 `s_avatar_ph`（不再出现双「伊可」）。② 关闭 `CONFIG_MBEDTLS_HARDWARE_AES` 改用软件 AES：硬件 GCM DMA 每次加解密都申请 `MALLOC_CAP_DMA` 描述符缓冲，在内部 SRAM/DMA 堆被 WiFi、BLE、LVGL 内部缓冲挤压时（`dma_max` 仅 ~1.3–2KB）反复触发 `esp-aes: Failed to allocate memory`，导致 `POST /api/ai/realtime` 写失败与语音 WSS 握手 `ESP_ERR_MBEDTLS_SSL_WRITE/READ_FAILED` 循环重连（头像 HTTPS 同样失败）；软件 AES 不走 GDMA 且 240MHz 下速度相当，真机连 `https://ivec-ai.com` 实测一次建会话/握手成功并稳定 `ONLINE`。另在 `aic_realtime` 进入重连态时补打内部/DMA 堆剩余与最大连续块日志。**需刷入新 ESP 固件后生效。**
+
 ## v0.14.1（2026-12-29）
 
 - **修复 Windows/Linux Desktop tagged 测试地址格式假设并保护手动试跑不建 Release**：`v0.14.0` tag CI 的 `desktop (mygo-windows-amd64)` 与 `desktop (mygo-linux-amd64)` 在第 12 步 `go test -tags=aic_desktop ./core/cuares ./core/nearby ./gui` 失败（`TestBLEOpenResetsOnlyWithoutLiveChannels` 与 `TestBLEOpenZeroDeviceExplainsStalePairingRecovery`），导致 GitHub Release job 未执行（`v0.14.0` tag 保留不改写，正式 Release 由本版本产出）。根因：测试把 `DiscoveryID` 硬编码为 macOS UUID 格式，而 tinygo 在 Windows/Linux 的 `bluetooth.Address` 是 MAC 地址（`ParseMAC` 只接受冒号分隔数字/大写十六进制），UUID 被解析成零 MAC 后在 `Open` 入口报 `invalid nearby BLE discovery_id`，未走到被测的连接/reset 分支。现改为 `testBLEDiscoveryID()` 按平台给出合法格式（macOS UUID / 非 mac `"02:11:33:44:55:66"`），并在本机 macOS、Linux amd64 容器实跑测试二进制验证通过。另修 `.github/workflows/build.yml` `release` job 条件补 `startsWith(github.ref, 'refs/tags/')`，使非 tag 的 `workflow_dispatch` 分支试跑只跑测试与构建、不触发建 Release。

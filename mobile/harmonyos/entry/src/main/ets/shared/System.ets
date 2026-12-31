@@ -1,5 +1,9 @@
-import { common, ConfigurationConstant } from '@kit.AbilityKit';
+import { abilityAccessCtrl, bundleManager, common, ConfigurationConstant, Permissions } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
+
+export const MIC_PERMISSION: Permissions = 'ohos.permission.MICROPHONE';
+export const CALENDAR_READ_PERMISSION: Permissions = 'ohos.permission.READ_CALENDAR';
+export const CALENDAR_WRITE_PERMISSION: Permissions = 'ohos.permission.WRITE_CALENDAR';
 
 export async function openExternal(context: common.UIAbilityContext, url: string): Promise<void> {
   if (!url.startsWith('https://') && !url.startsWith('http://') && !url.startsWith('mailto:')) {
@@ -9,6 +13,45 @@ export async function openExternal(context: common.UIAbilityContext, url: string
     action: 'ohos.want.action.viewData',
     uri: url,
     entities: ['entity.system.browsable']
+  });
+}
+
+export function hasAppPermissions(perms: Permissions[]): boolean {
+  const at = abilityAccessCtrl.createAtManager();
+  const tokenId = bundleManager.getBundleInfoForSelfSync(0).appInfo.accessTokenId;
+  const granted = abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+  for (const perm of perms) {
+    if (at.checkAccessTokenSync(tokenId, perm) !== granted) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// 只向系统请求当前未授予的权限；用户拒绝或系统拒绝再次弹窗时返回当前实际授权结果，不抛错打断界面。
+export async function requestAppPermissions(context: common.UIAbilityContext, perms: Permissions[]): Promise<boolean> {
+  if (hasAppPermissions(perms)) {
+    return true;
+  }
+  try {
+    const at = abilityAccessCtrl.createAtManager();
+    await at.requestPermissionsFromUser(context, perms);
+  } catch (_) {
+    // 已拒绝过/系统限制重复弹窗时静默回落到实际状态，由界面提供「去设置」出口。
+  }
+  return hasAppPermissions(perms);
+}
+
+/// 打开系统设置里本应用的详情页（权限开关页）。
+export async function openAppPermissionSettings(context: common.UIAbilityContext): Promise<void> {
+  const bundleName = bundleManager.getBundleInfoForSelfSync(0).name;
+  await context.startAbility({
+    bundleName: 'com.huawei.hmos.settings',
+    abilityName: 'com.huawei.hmos.settings.MainAbility',
+    uri: 'application_info_entry',
+    parameters: {
+      pushParams: bundleName
+    }
   });
 }
 

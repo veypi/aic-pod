@@ -351,6 +351,9 @@ func settingsView() {
 					settingsField(t("settings.home_path"), homePath, t("settings.home_path_ph"))
 				})
 			})
+			if permRows := settingsPermissionRows(c, t, failure); len(permRows) > 0 {
+				settingsSection(t("settings.permissions"), permRows...)
+			}
 			settingsSection(t("settings.grants"), func() {
 				ui.Column().Style(settingsBody).Children(func() {
 					ui.Text(t("settings.grants_hint")).Style(settingsHint)

@@ -45,6 +45,12 @@ func hostCanonical(p string) string {
 	return protocol.NormalizeHostPath(filepath.ToSlash(p))
 }
 
+// hostPlatformAuthPrefixes 是 host 虚拟 curl 的平台身份注入前缀：在共享默认
+// （/skills/cloud/）之上追加 /fs/cloud/。只作用于 host，不改 cloud 默认注入面。
+func hostPlatformAuthPrefixes() []string {
+	return append(append([]string(nil), execution.DefaultPlatformAuthPrefixes...), "/fs/cloud/")
+}
+
 func (c *Client) buildVSHEngine(reg *commands.Registry) (*execution.Engine, error) {
 	c.ssh = sshx.New(sshx.Deps{
 		Processes: c.procs,
@@ -102,7 +108,7 @@ func (c *Client) buildVSHEngine(reg *commands.Registry) (*execution.Engine, erro
 			},
 			Platform: &execution.PlatformHTTPConfig{
 				BaseURL:      c.options().Host,
-				AuthPrefixes: execution.DefaultPlatformAuthPrefixes,
+				AuthPrefixes: hostPlatformAuthPrefixes(),
 				Inject: func(ctx context.Context, req *http.Request) error {
 					token, err := c.bearerToken(ctx)
 					if err != nil {

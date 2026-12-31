@@ -125,7 +125,8 @@ mygo-darwin-arm64: mygo-resources-darwin-arm64
 mygo-windows-amd64: mygo-resources-windows-amd64
 	@rm -f $(MAIN_DIR)/rsrc_*.syso
 	GOFLAGS=-tags=aic_desktop go tool mygo build -platform windows/amd64 -version "$(VERSION)" -sign "$(MYGO_SIGN)" $(MYGO_NOTARIZE_FLAG) -skip-installer
-	@echo "→ $(BIN_DIR)/windows-amd64/ivec ai.exe"
+	@mv -f "$(BIN_DIR)/windows-amd64/ivec ai.exe" "$(BIN_DIR)/windows-amd64/ivec.ai.exe"
+	@echo "→ $(BIN_DIR)/windows-amd64/ivec.ai.exe"
 
 mygo-linux-amd64: mygo-resources-linux-amd64
 	GOFLAGS=-tags=aic_desktop go tool mygo build -platform linux/amd64 -version "$(VERSION)" -sign "$(MYGO_SIGN)" $(MYGO_NOTARIZE_FLAG)
@@ -166,10 +167,16 @@ run-docker-test:
 # ==============================================================================
 
 release: cli-all skill-bin-all mygo-all
+	@set -e; cd $(BIN_DIR); \
+	for f in ivec-ai-*-arm64.dmg; do if [ -e "$$f" ]; then mv "$$f" ivec-ai-darwin-arm64.dmg; fi; done; \
+	for f in ivec-ai_*_amd64.deb; do if [ -e "$$f" ]; then mv "$$f" ivec-ai-linux-amd64.deb; fi; done; \
+	for f in ivec-ai-*-x86_64.rpm; do if [ -e "$$f" ]; then mv "$$f" ivec-ai-linux-amd64.rpm; fi; done; \
+	for f in ivec-ai-*-linux-amd64.tar.gz; do if [ -e "$$f" ]; then mv "$$f" ivec-ai-linux-amd64.tar.gz; fi; done
 	gh release create $(VERSION) --title "$(VERSION)" --generate-notes \
 		$(BIN_DIR)/aic-cli-* \
-		$(BIN_DIR)/darwin-arm64/*.dmg $(BIN_DIR)/windows-amd64/*.exe \
-		$(BIN_DIR)/linux-amd64/*.tar.gz $(BIN_DIR)/linux-amd64/*.deb $(BIN_DIR)/linux-amd64/*.rpm
+		$(BIN_DIR)/darwin-arm64/ivec-ai-darwin-arm64.dmg $(BIN_DIR)/windows-amd64/ivec.ai.exe \
+		$(BIN_DIR)/linux-amd64/ivec-ai-linux-amd64.tar.gz \
+		$(BIN_DIR)/linux-amd64/ivec-ai-linux-amd64.deb $(BIN_DIR)/linux-amd64/ivec-ai-linux-amd64.rpm
 	@echo "→ GitHub release $(VERSION) created"
 
 clean:

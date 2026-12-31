@@ -171,3 +171,22 @@ test('MobileHostController 使用 /api/nc/issue 且不再携带旧派生字段',
   assert.ok(!src.includes('lifetime_seconds'));
   assert.ok(!src.includes('reused'));
 });
+
+test('鸿蒙麦克风权限声明、ArkWeb 最小放行与设置页权限分组契约', () => {
+  const moduleJson = readFileSync(resolve(ETS, '../module.json5'), 'utf8');
+  assert.ok(moduleJson.includes('"name": "ohos.permission.MICROPHONE"'));
+  assert.ok(moduleJson.includes('$string:permission_reason_microphone'));
+  const strings = JSON.parse(readFileSync(resolve(ETS, '../resources/base/element/string.json'), 'utf8'));
+  const micReason = strings.string.find((item) => item.name === 'permission_reason_microphone');
+  assert.ok(micReason && micReason.value.length > 0);
+
+  const ws = readFileSync(join(ETS, 'features/WorkspaceView.ets'), 'utf8');
+  assert.ok(ws.includes('.onPermissionRequest('));
+  assert.ok(ws.includes('TYPE_AUDIO_CAPTURE'));
+  assert.ok(!ws.includes("'TYPE_VIDEO_CAPTURE'"), '摄像头未声明，代码不得放行 VIDEO_CAPTURE');
+  assert.ok(ws.includes('sameOrigin(request.getOrigin(), this.server)'));
+
+  const settings = readFileSync(join(ETS, 'features/SettingsView.ets'), 'utf8');
+  assert.ok(settings.includes("SectionTitle('settings.permissions')"));
+  assert.ok(settings.includes('openAppPermissionSettings'));
+});

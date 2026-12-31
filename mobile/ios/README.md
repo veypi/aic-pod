@@ -121,5 +121,6 @@ bash scripts/test-apple-signin.sh         # Apple 登录控制器生命周期与
 - `NSBluetoothAlwaysUsageDescription`：发现附近设备并通过同一 BLE 通道完成网络配置与设备密钥写入（`Features/Nearby`）。
 - `NSCalendarsUsageDescription` 与 `NSCalendarsFullAccessUsageDescription`：内嵌 JS Host 的 `phone.calendars` / 日程查询与增删改查能力在用户授权后使用日历。
 - `PrivacyInfo.xcprivacy`：声明 required reason API（`CA92.1`）；不采集 IDFA，未声明通讯录或定位权限（如后续新增功能需同步更新 plist、`PrivacyInfo` 与 App Store 隐私问卷）。
+- 原生设置页「系统权限」分组展示并申请这三项权限：麦克风/日历未决定（`undetermined`）时进入页面自动按序请求一次系统授权，蓝牙用只读 `CBManager.authorization` 查询、未决定时由临时 `CBCentralManager` 触发系统弹窗（不启动扫描、请求完即释放）；被拒后按钮变「去设置」跳 App 系统设置页，App 回前台自动刷新状态。
 - 文案单一源 `client-bridge/l10n.json`（构建打进 App 资源）；只用标准 HTTPS 加密，`ITSAppUsesNonExemptEncryption = false`。
 - 工程文件由脚本生成，不手工改 `project.pbxproj`；私钥/证书/Profile 一律放 gitignore 的 `signing/`，不入库。

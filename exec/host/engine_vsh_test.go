@@ -1,8 +1,14 @@
 package host
 
 import (
+	"context"
 	"net/url"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/veypi/aic-pod/exec/execution"
 )
 
 func TestIsConfiguredPlaintextPlatform(t *testing.T) {
@@ -33,5 +39,48 @@ func TestIsConfiguredPlaintextPlatform(t *testing.T) {
 				t.Fatalf("isConfiguredPlaintextPlatform(%q, %q) = %v, want %v", tc.target, tc.host, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestHostCurlInjectsAuthForCloudFS(t *testing.T) {
+	c, fake, _ := setupPullPush(t, nil)
+	e, err := c.engine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := c.bearerToken(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(script string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		r, err := e.Exec(ctx, execution.ExecRequest{
+			SessionKey: "curl-auth-test", Script: script,
+			WorkDir: hostCanonical(c.options().WorkDir),
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", script, err)
+		}
+		if r.ExitCode != 0 {
+			t.Fatalf("%s: exit=%d stderr=%s", script, r.ExitCode, r.Stderr)
+		}
+	}
+
+	run("curl -sS -o got.txt /fs/cloud/u/u1/file.txt")
+	got, err := os.ReadFile(filepath.Join(c.options().WorkDir, "got.txt"))
+	if err != nil || string(got) != "hello" {
+		t.Fatalf("downloaded file = %q, err=%v", got, err)
+	}
+	if fake.lastAuth != "Bearer "+tok {
+		t.Fatalf("/fs/cloud Authorization = %q, want Bearer device token", fake.lastAuth)
+	}
+
+	fake.lastAuth = ""
+	run("curl -sS -o other.txt /api/other")
+	if fake.lastAuth != "" {
+		t.Fatalf("non-prefix platform path leaked Authorization: %q", fake.lastAuth)
 	}
 }

@@ -110,7 +110,7 @@ show_cfg
 ## UI/UX、手势与交互规则（当前固件）
 
 - **视觉「深渊光环」**：纯黑 `#05080F` 底；最外层约 336px `lv_arc` 状态光环（40ms LVGL 定时器驱动，待机呼吸、聆听随麦电平、思考旋转弧、说话随输出电平、静音暗灰、异常琥珀）；中央约 156px 圆头像（libwebp 缩放解码 + 预乘 alpha 与圆形抗锯齿遮罩合成底色，避免透明像素残色发白/发粉）；16 槽 PSRAM 头像缓存池按版本化 `ico` URL 缓存预拉。中文字体主用 `lv_font_cjk_16`、时钟小名用 `lv_font_cjk_14`、大数字用 `montserrat_48`。
-- **专属对话按钮（唯一对话开关）**：头像/名字下方固定 `152×40` 胶囊按钮（`ui_set_conversation_active` 同步文案：「开始对话」/「结束对话」）。开机或切 Agent 后处于待机，不自动建会话/连语音 WS；点击该按钮进入对话，再点退出（关 WS 并调 `DELETE /api/ai/sessions/{id}` 释放云端会话）。**全屏背景轻点不触发对话**，避免横滑切头像或竖滑调音量误判。
+- **专属对话按钮（唯一对话开关）**：头像/名字下方固定 `152×40` 胶囊按钮（`ui_set_conversation_active` 同步文案：「开始对话」/「结束对话」）。开机或切 Agent 后处于待机，不自动建会话/连语音 WS；点击该按钮进入对话，再点退出（关 WS 并调 `DELETE /api/ai/sessions/{id}` 释放云端会话）。**全屏背景轻点不触发对话**，避免横滑切头像或竖滑调音量误判。**名字下方同一槽位文字/按钮互斥二选一**（`refresh_talk_slot` 统一控制）：无状态/字幕文字时只显示「开始/结束对话」按钮（待机不再显示「点下方按钮开始对话」，在线待机也不常驻「请说话」，而是直接显示「结束对话」）；有连接状态、听音状态、转写/回复字幕或异常文字时只显示文字、隐藏按钮，文字槽位轻点（位移 <25px）同样可结束当前对话。**文字固定单行（`LV_LABEL_LONG_MODE_CLIP`），按 `lv_text_get_size` 像素宽度只保留最新尾部跟随播放滚动**（旧字从前面滚出，后续内容不被截断）。头像未加载时不再显示文字占位，避免与 Agent 名字重复。
 - **自动退出与表盘**：连续 5 分钟无真实用户语音输入（以 `user.speech.started`/`user.transcript.final` 计时，环境底噪与助手说话不续期）自动退出对话回待机；30s 无操作降背光到约 20%（触摸/语音恢复）；3 分钟无操作且 NATS 在线才切时钟页（UTC+8 基于 `/api/time` 偏移，触摸回主界面）。
 - **其它手势**（基于按下/抬起起点与位移阈值，不依赖 `LV_USE_GESTURE_RECOGNITION`）：左半区上下滑调音量 ±10、右半区上下滑调亮度 ±15（下限 10%，1s 左右防抖经 NVS 单写者落盘）；左右横滑循环切换 Agent 列表项并持久化 `rt_agent`；长按约 2s 请求软关机——插 USB 充电时提示先拔 USB 不做假断电，电池供电时拉高 GPIO47 保持 5.5s 触发硬断电（软关机超时未生效则恢复主界面并提示，绝不挂死 housekeeping）。
 - **空配置启动引导**：空 NVS 启动立即显示「请打开 ivec.ai / 设备页添加并连接」，不卡在启动动画或等 IP 事件；未配置点击不进入语音，未在线不自动跳时钟页。
@@ -121,6 +121,7 @@ show_cfg
 
 - `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=2048`：>2KB 普通分配优先 PSRAM。
 - `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y`（关闭 `MBEDTLS_INTERNAL_MEM_ALLOC`）+ `CONFIG_MBEDTLS_DYNAMIC_BUFFER=y`：否则每条 TLS 在内部 SRAM 占约 20KB+ 缓冲，BLE + 多路 WSS 并发会把内部 RAM 耗尽。
+- **关闭 `MBEDTLS_HARDWARE_AES`（用软件 AES）**：硬件 AES 的 GCM DMA 每次加解密都要在 `MALLOC_CAP_DMA`（内部 SRAM）申请 DMA 描述符与对齐缓冲；WiFi/BLE/LVGL 内部缓冲叠加后内部 DMA 连续块只剩 ~1.5–2KB，NATS、语音 HTTPS/WSS、头像 HTTPS 并发时报 `esp-aes: Failed to allocate memory` 并陷入「建会话/WS 握手失败 → 重连」循环（连接成功后重试还会逐步挤碎内部堆，伴随 `wifi:m f null`）。ESP32-S3 在 240MHz 下软件 AES 速度与硬件 AES 相当，且完全不占 DMA 堆（2026-12-30 真机验证：改软件 AES 后语音一次握手成功并稳定 ONLINE）。
 - **栈分配分工**：纯网络/音频外设/后台 housekeeping 循环任务可用 PSRAM 栈（`MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT`）；**会擦写 flash/NVS 或调用 `vTaskDelete(NULL)` 自删的任务必须保持内部 RAM 栈**，PSRAM 栈任务退出走「挂起后由父生命周期回收/删除」。
 - **WebSocket 任务栈**：开启 `CONFIG_ESP_WS_CLIENT_TASK_STACK_IN_EXT_RAM=y`（同时放两个 WSS 任务时省去约 16KB 内部栈，否则云端并发建连可能 `Error create websocket task`）。LVGL worker 栈放 PSRAM 且约 16KB（`adapter_cfg.task_stack_size`）；头像解码任务钉在 CPU1，减少对 Wi-Fi/LVGL 所在 CPU0 的抢占。
 - **PSRAM 栈与 BLE 互斥资源**：NimBLE host 缓冲放外部 RAM（`CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y`）但任务 TCB 留内部 RAM；NATS supervisor 与 Realtime manager/callback 用 PSRAM 栈，Realtime 的 EventGroup/信号量/队列使用静态 PSRAM 存储与控制块；执行 flash/NVS 的 NATS worker 保持内部栈。Nearby 配置后的延时重启用内部栈 `housekeeping_task` 完成，不临时创建新栈任务。

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/veypi/vigo/flags"
@@ -284,6 +285,8 @@ type ServerInfo struct {
 }
 
 // ListServers 列出连过的服务器（servers/ 下每个存档的 host 字段，按地址排序）。
+// 同一地址按当前 ServerKey 去重：历史上 key 规则改过（如补 _http 后缀），老目录可能
+// 与新目录并存，优先保留规范目录条目，孤儿目录不重复展示也不擅自删除。
 func ListServers() ([]ServerInfo, error) {
 	dir, err := StateDir()
 	if err != nil {
@@ -296,7 +299,11 @@ func ListServers() ([]ServerInfo, error) {
 		}
 		return nil, err
 	}
-	var out []ServerInfo
+	type item struct {
+		info      ServerInfo
+		canonical bool
+	}
+	byKey := map[string]item{}
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -305,9 +312,23 @@ func ListServers() ([]ServerInfo, error) {
 		if host == "" {
 			continue
 		}
-		out = append(out, ServerInfo{Key: e.Name(), Host: host})
+		canonicalKey := ServerKey(host)
+		canonical := e.Name() == canonicalKey
+		dedup := canonicalKey
+		if dedup == "" {
+			dedup = host
+		}
+		if prev, ok := byKey[dedup]; ok && prev.canonical == canonical {
+			continue
+		}
+		byKey[dedup] = item{info: ServerInfo{Key: e.Name(), Host: host}, canonical: canonical}
 	}
-	// 目录名序即地址序（key 由 host 派生），稳定即可。
+	out := make([]ServerInfo, 0, len(byKey))
+	for _, v := range byKey {
+		out = append(out, v.info)
+	}
+	// 目录名不一定按地址字典序（scheme 后缀、hash 后缀），显式按地址排序。
+	sort.Slice(out, func(i, j int) bool { return out[i].Host < out[j].Host })
 	return out, nil
 }
 

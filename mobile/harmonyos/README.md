@@ -23,7 +23,7 @@ HarmonyOS 原生壳（Stage + ArkTS / ArkUI / ArkWeb，API 26）。工作区复�
 
 - 首启协议勾选、登录页协议确认；密码（OPAQUE WASM 本地计算，不发明文）、邮箱/短信验证码、`redirect` 第三方授权、**华为账号原生登录**（Account Kit `exchange`：nonce → ID Token → 服务端验签，支持新用户 `temp_token` 绑定态与取消）。
 - 原生认证管理器持有 access/refresh token，校验 token 类型与 refresh/access 归属一致；singleflight 刷新并镜像 ArkWeb Cookie，原生请求统一带同源 `Origin`；切服/登出/注销按认证代次丢弃过期响应。
-- 设置：最近服务器切换（保留各自档案）、主题（`auto/light/dark`）、语言（`system/zh-CN/en-US`）、当前账户与登出、隐私与关于；设备级偏好与网页双向同步，documentStart 同步注入 `window.aicHost.preferences`。
+- 设置：最近服务器切换（保留各自档案）、主题（`auto/light/dark`）、语言（`system/zh-CN/en-US`）、当前账户与登出、系统权限（麦克风/日历状态检查与申请、跳系统设置）、隐私与关于；设备级偏好与网页双向同步，documentStart 同步注入 `window.aicHost.preferences`。
 - 工作区 ArkWeb 容器、主框架错误与重试覆盖层、标签会话恢复（`tab_session_save`）、站外链接交系统浏览器。
 - 内嵌 JS Host（契约见 `mobile-host.md`）：原生 `MobileHostController` 管理隐藏 ArkWeb 生命周期、Ensure/Issue 独立凭证与强制 Issue 自愈、15s `tick()` presence；原生 `invoke` 方法实现 `device_info`、`battery`、`server_time`（对时）与 5 项日历方法，受管文件 7 原语由 `MobileFsBridge` 提供。
 
@@ -39,13 +39,14 @@ iOS/鸿蒙**工作区**桥与**隐藏 WebView JS Host 桥**不同：
 
 ## 系统权限（`entry/src/main/module.json5` 实际声明）
 
-当前 `requestPermissions` 只有三项：
+当前 `requestPermissions` 有四项：
 
 1. `ohos.permission.INTERNET`
 2. `ohos.permission.READ_CALENDAR`（附 reason 与 in-use 场景，运行时由日历能力通过 `abilityAccessCtrl` 请求授权）
 3. `ohos.permission.WRITE_CALENDAR`（同上）
+4. `ohos.permission.MICROPHONE`（附 reason 与 in-use 场景；工作区 ArkWeb `onPermissionRequest` 只对受信任平台 origin 放行 `TYPE_AUDIO_CAPTURE` 并在 App 级权限未授予时先走系统申请，摄像头未声明不放行）
 
-`module.json5` **目前没有声明麦克风或蓝牙权限**：若后续在鸿蒙工作区开放语音或 Nearby 蓝牙，必须同轮补 `requestPermissions`、隐私理由文案与上架隐私问卷，不要在文档里写成已声明。
+设置页「系统权限」分组展示麦克风与日历授权状态：进入页面会对未授予权限发起一次系统申请，拒绝后不再自动重试，提供「申请」与「去设置」（跳系统设置应用详情页）；应用回前台时自动刷新状态。上架前需在 AGC 隐私问卷同步勾选麦克风权限用途。**蓝牙权限仍未声明**：若后续开放 Nearby 蓝牙，必须同轮补 `requestPermissions`、隐私理由文案与上架隐私问卷。
 
 ## 目录与构建
 

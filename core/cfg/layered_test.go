@@ -181,3 +181,41 @@ func TestListServers(t *testing.T) {
 		t.Fatalf("unexpected hosts: %v", hosts)
 	}
 }
+
+func TestListServersDedupesByCanonicalKey(t *testing.T) {
+	isolateConfigDir(t)
+	stateDir, err := StateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 模拟 ServerKey 规则演进后留下的同地址新旧双目录（老目录无 _http 后缀）。
+	dirs := []string{"192.168.31.3_4002", "192.168.31.3_4002_http", "192.168.31.3_4000", "192.168.31.3_4000_http"}
+	for _, name := range dirs {
+		d := filepath.Join(stateDir, "servers", name)
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		host := "http://192.168.31.3:4000"
+		if strings.Contains(name, "4002") {
+			host = "http://192.168.31.3:4002"
+		}
+		if err := os.WriteFile(filepath.Join(d, "config.yaml"), []byte("host: "+host+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := ListServers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("expected 2 deduped servers, got %v", list)
+	}
+	if list[0].Host != "http://192.168.31.3:4000" || list[1].Host != "http://192.168.31.3:4002" {
+		t.Fatalf("expected hosts sorted by address, got %v", list)
+	}
+	for _, sv := range list {
+		if sv.Key != ServerKey(sv.Host) {
+			t.Fatalf("expected canonical dir key for %s, got %s", sv.Host, sv.Key)
+		}
+	}
+}
