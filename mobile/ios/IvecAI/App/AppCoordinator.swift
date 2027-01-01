@@ -51,10 +51,13 @@ final class AppCoordinator: ObservableObject {
         mobileHost.runtime.setUIBridgeHandlers(tabs: { [weak self] tabID in
             guard let self else { throw MobileHostFault.unavailable("app coordinator released") }
             return try await self.evalWorkspaceJS(MobileHostUI.workspaceTabsBody(tabID: tabID))
-        }, script: { [weak self] tabID, script in
+        }, script: { [weak self] tabID, script, ctx in
             guard let self else { throw MobileHostFault.unavailable("app coordinator released") }
-            return try await self.evalWorkspaceJS(MobileHostUI.workspaceScriptBody(tabID: tabID, script: script))
-        });
+            return try await self.evalWorkspaceJS(MobileHostUI.workspaceScriptBody(tabID: tabID, script: script, ctx: ctx))
+        })
+        mobileHost.runtime.onBridgeEvent = { [weak self] payload in
+            self?.bridge.emit("host.notify", payload)
+        }
         bridge.trustedServer = config.server
         bridge.handler = { [weak self] method, params in
             guard let self else { return [:] }
@@ -236,6 +239,8 @@ final class AppCoordinator: ObservableObject {
         case "page_error":
             pageError = params["message"] as? String
             return ["ok": true]
+        case "host_sub", "host_unsub", "host_pub", "host_request", "host_status":
+            return try await mobileHost.runtime.callBridge(method: method, params: params)
         case "tab_session_save":
             // 壳内标签会话（注入脚本直接上报）：只在已登录时保存，归属取原生当前 uid。
             if auth.isSignedIn, let uid = auth.state.user?.id {

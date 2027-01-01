@@ -28,8 +28,9 @@ test('工作区 UI 桥脚本构造与结果解析：tabs/script 分支、安全�
   assert.ok(tabsJS.includes(Proto.WORKSPACE_UI_RESULT_METHOD));
 
   const scr = "return { s: '引号\"和换行\\n' };";
-  const scrJS = Proto.buildWorkspaceUIInvokeScript('u_2', 2, scr);
-  assert.ok(scrJS.includes('u.exec(2,') && scrJS.includes(JSON.stringify(scr)));
+  const uiCtx = { userId: 'u1', sessionId: 's1', agentId: 'a1' };
+  const scrJS = Proto.buildWorkspaceUIInvokeScript('u_2', 2, scr, uiCtx);
+  assert.ok(scrJS.includes('u.exec(2,') && scrJS.includes(JSON.stringify(scr)) && scrJS.includes(JSON.stringify(uiCtx)));
 
   // 语法层面可在 Node 里编译（不执行，避免触碰 window）
   new Function(tabsJS);

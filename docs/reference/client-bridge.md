@@ -53,7 +53,7 @@ window.aicHost = {
 ### `host_id`、`uiBridge` 与界面命令落点（重要）
 
 - **`capabilities.uiBridge === true` 表示原生宿主自带常驻 `host_id` 并负责把界面命令桥回当前工作区 WebView**。网页侧 `computeBrowserHostId` 见此标记为真时**不注册 `web_<32hex>` 临时浏览器 host**，也不重复声明 `rtc.in` 入向监听（避免与原生 Pod 抢同一条入向 offer）；否则纯 Web 浏览器才注册临时 `web_` host。
-- **Desktop 链路**：原生 Go host 注册 vsh 根命令 `tabs` 和 `ui`（`tabs` 查 tab；`ui [--tab_id N] (--script '...' | --script - | --input JSON)` 执行 UI JS 脚本），通过 `UICommandHandler(ctx, UICommandRequest{Op, TabID, Script})` 在工作区 WebView 内调用统一桥 **`window.aicHost.ui.tabs(tabId)` / `window.aicHost.ui.exec(tabId, script)`**。回调表 `window.aicHost.ui = { tabs, exec }` 由平台前端 `ui/assets/libs/host_runtime.js` 注册，底层统一发给 SharedWorker（`web_host.js`）按 `tab_id` 路由到目标 tab 执行页面脚本（MyGo `EvalContext` 等待 Promise settle）。Desktop 的 `ui` 根命令执行端要求用户已登录（会话票据模式启动 host）；未登录/登出时 `uiHandler` 不可用会明确报错。
+- **Desktop 链路**：原生 Go host 注册 vsh 根命令 `tabs` 和 `ui`（`tabs` 查 tab；`ui [--tab_id N] (--script '...' | --script - | --input JSON)` 执行 UI JS 脚本），通过 `UICommandHandler(ctx, UICommandRequest{Op, TabID, Script})` 在工作区 WebView 内调用统一桥 **`window.aicHost.ui.tabs(tabId)` / `window.aicHost.ui.exec(tabId, script)`**。回调表 `window.aicHost.ui = { tabs, exec }` 由平台前端 `ui/assets/libs/host_runtime.js` 注册，原生壳下 `nc.listTabs`/`nc.runUI` 直接在工作区 WebView 本地执行（原生壳不再加载 `web_host.js` SharedWorker，网页 `nc` 的通知订阅经 `$client` `host_sub` 等宿主桥交给原生 host 执行；MyGo `EvalContext` 等待 Promise settle）。Desktop 的 `ui` 根命令执行端要求用户已登录（会话票据模式启动 host）；未登录/登出时 `uiHandler` 不可用会明确报错。
 - **`window.aicHost.host_id`**：Desktop `bridge.go`/`bridge.js` 在脚本模板中注入 `__HOST_ID__` 占位符，并在登录态变化（常驻 host 启动/停止）时向工作区推送更新后的 `host_id`。网页也可通过 `nc.getHostInfo()` 获取当前本地宿主 `hostId`（Web 临时 host 或原生常驻 host_id）。
 
 ## 三、`call` 方法面

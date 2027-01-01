@@ -121,13 +121,17 @@ func (h *Host) getHostID() string {
 	return h.hostID
 }
 
+func hostIDPageScript(id string) string {
+	b, _ := json.Marshal(id)
+	return "if(window.aicHost){window.aicHost.host_id=" + string(b) + ";} return true"
+}
+
 func (h *Host) pushHostIDToPage(id string) {
 	win := h.window()
 	if win == nil || win.Page() == nil {
 		return
 	}
-	b, _ := json.Marshal(id)
-	_, _ = win.Page().Eval("if(window.aicHost){window.aicHost.host_id=" + string(b) + ";window.aicHost.capabilities.uiBridge=" + fmt.Sprintf("%t", id != "") + ";} return true")
+	_, _ = win.Page().Eval(hostIDPageScript(id))
 }
 
 func (h *Host) window() *mygo.Window {
@@ -172,6 +176,8 @@ func (h *Host) Call(method string, params json.RawMessage) (result any, err erro
 		return h.hostStreamSend(params)
 	case "host_stream_close":
 		return h.hostStreamClose(params)
+	case "host_sub", "host_unsub", "host_pub", "host_request", "host_status":
+		return hostBridgeCall(method, params)
 	case "app_info":
 		origin, _ := platform()
 		nearbyOrigin, _ := nearbyServerOrigin(origin) // 仅作页面可编辑的初始建议，不作强制入口。

@@ -224,13 +224,14 @@ func (c *Client) CallHost(ctx context.Context, targetHostID string, req protocol
 		r := c.HandleTool(ctx, caller, req)
 		return &r, nil
 	}
+	key := remoteToolConnKey(targetHostID, execution.SessionFromContext(ctx), execution.AgentFromContext(ctx))
 	conn, err := c.getOrOpenRemoteConn(ctx, targetHostID)
 	if err != nil {
 		return nil, err
 	}
 	resp, err := conn.Request(ctx, req)
 	if err != nil && conn.Closed() {
-		c.evictRemoteConn(targetHostID, conn)
+		c.evictRemoteConn(key, conn)
 	}
 	return resp, err
 }
@@ -260,20 +261,32 @@ type remoteToolConn struct {
 	conn *rtc.ToolConn
 }
 
+// remoteToolConnKey 按目标与调用方会话/Agent 隔离连接缓存：票据租约绑定的 session/agent
+// 决定被叫侧 caller.Origin/AgentID（工作目录、AIC_* 与 session grant 归属），不同会话不得共用。
+func remoteToolConnKey(targetHostID, sessionID, agentID string) string {
+	return targetHostID + "\x00" + sessionID + "\x00" + agentID
+}
+
+type pendingRemoteConn struct {
+	done chan struct{}
+	conn *rtc.ToolConn
+	err  error
+}
+
 func (c *Client) clearRemoteConns(svc *rtc.Service) {
 	c.rtcConnsMu.Lock()
-	for target, entry := range c.rtcConns {
+	for key, entry := range c.rtcConns {
 		if entry.svc == svc {
-			delete(c.rtcConns, target)
+			delete(c.rtcConns, key)
 		}
 	}
 	c.rtcConnsMu.Unlock()
 }
 
-func (c *Client) evictRemoteConn(targetHostID string, conn *rtc.ToolConn) {
+func (c *Client) evictRemoteConn(key string, conn *rtc.ToolConn) {
 	c.rtcConnsMu.Lock()
-	if entry, ok := c.rtcConns[targetHostID]; ok && entry.conn == conn {
-		delete(c.rtcConns, targetHostID)
+	if entry, ok := c.rtcConns[key]; ok && entry.conn == conn {
+		delete(c.rtcConns, key)
 	}
 	c.rtcConnsMu.Unlock()
 }
@@ -283,59 +296,90 @@ func (c *Client) getOrOpenRemoteConn(ctx context.Context, targetHostID string) (
 	if err != nil {
 		return nil, err
 	}
-	c.rtcConnsMu.Lock()
-	cached := c.rtcConns[targetHostID]
-	c.rtcConnsMu.Unlock()
-	if cached.conn != nil && cached.svc == svc && !cached.conn.Closed() {
-		return cached.conn, nil
-	}
 	sessionID := execution.SessionFromContext(ctx)
 	agentID := execution.AgentFromContext(ctx)
+	key := remoteToolConnKey(targetHostID, sessionID, agentID)
 	platformHost := strings.TrimRight(c.options().Host, "/")
-	opened, err := svc.OpenTools(ctx, rtc.DialOptions{
-		TargetHostID: targetHostID,
-		SessionID:    sessionID,
-		GetTicket: func(gctx context.Context, pcID, fp, connID string) (string, error) {
-			tok, err := c.bearerToken(gctx)
-			if err != nil {
-				return "", err
-			}
-			body, _ := json.Marshal(directTicketBody(pcID, fp, connID, sessionID, agentID, c.hostID))
-			req, err := http.NewRequestWithContext(gctx, http.MethodPost, platformHost+"/api/hosts/"+targetHostID+"/direct-tickets", bytes.NewReader(body))
-			if err != nil {
-				return "", err
-			}
-			req.Header.Set("Authorization", "Bearer "+tok)
-			req.Header.Set("Content-Type", "application/json")
-			resp, err := http.DefaultClient.Do(req)
-			if err != nil {
-				return "", err
-			}
-			defer resp.Body.Close()
-			if resp.StatusCode/100 != 2 {
-				b, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-				return "", fmt.Errorf("direct-tickets HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
-			}
-			var out struct {
-				Ticket string `json:"ticket"`
-			}
-			if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-				return "", err
-			}
-			return out.Ticket, nil
-		},
+	return c.getOrOpenRemoteConnWith(ctx, svc, key, func(openCtx context.Context) (*rtc.ToolConn, error) {
+		return svc.OpenTools(openCtx, rtc.DialOptions{
+			TargetHostID: targetHostID,
+			SessionID:    sessionID,
+			GetTicket: func(gctx context.Context, pcID, fp, connID string) (string, error) {
+				tok, err := c.bearerToken(gctx)
+				if err != nil {
+					return "", err
+				}
+				body, _ := json.Marshal(directTicketBody(pcID, fp, connID, sessionID, agentID, c.hostID))
+				req, err := http.NewRequestWithContext(gctx, http.MethodPost, platformHost+"/api/hosts/"+targetHostID+"/direct-tickets", bytes.NewReader(body))
+				if err != nil {
+					return "", err
+				}
+				req.Header.Set("Authorization", "Bearer "+tok)
+				req.Header.Set("Content-Type", "application/json")
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					return "", err
+				}
+				defer resp.Body.Close()
+				if resp.StatusCode/100 != 2 {
+					b, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+					return "", fmt.Errorf("direct-tickets HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+				}
+				var out struct {
+					Ticket string `json:"ticket"`
+				}
+				if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+					return "", err
+				}
+				return out.Ticket, nil
+			},
+		})
 	})
-	if err != nil {
-		return nil, err
-	}
+}
+
+// getOrOpenRemoteConnWith 按 key 复用已认证连接；并发同 key 冷启动用 in-flight 占位合并为一次拨号。
+func (c *Client) getOrOpenRemoteConnWith(ctx context.Context, svc *rtc.Service, key string, open func(context.Context) (*rtc.ToolConn, error)) (*rtc.ToolConn, error) {
 	c.rtcConnsMu.Lock()
+	if cached := c.rtcConns[key]; cached.conn != nil && cached.svc == svc && !cached.conn.Closed() {
+		c.rtcConnsMu.Unlock()
+		return cached.conn, nil
+	}
+	if pending, ok := c.rtcOpening[key]; ok {
+		c.rtcConnsMu.Unlock()
+		select {
+		case <-pending.done:
+			return pending.conn, pending.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if c.rtcConns == nil {
 		c.rtcConns = map[string]remoteToolConn{}
 	}
-	if old := c.rtcConns[targetHostID].conn; old != nil && old != opened {
-		_ = old.Close()
+	if c.rtcOpening == nil {
+		c.rtcOpening = map[string]*pendingRemoteConn{}
 	}
-	c.rtcConns[targetHostID] = remoteToolConn{svc: svc, conn: opened}
+	pending := &pendingRemoteConn{done: make(chan struct{})}
+	c.rtcOpening[key] = pending
 	c.rtcConnsMu.Unlock()
-	return opened, nil
+
+	opened, err := open(ctx)
+	c.rtcMu.RLock()
+	sameSvc := c.rtcSvc == svc
+	c.rtcMu.RUnlock()
+
+	c.rtcConnsMu.Lock()
+	delete(c.rtcOpening, key)
+	if err == nil {
+		if sameSvc && !opened.Closed() {
+			c.rtcConns[key] = remoteToolConn{svc: svc, conn: opened}
+		} else {
+			opened = nil
+			err = protocol.Fail("unreachable", "RTC service changed while opening connection")
+		}
+	}
+	pending.conn, pending.err = opened, err
+	c.rtcConnsMu.Unlock()
+	close(pending.done)
+	return opened, err
 }

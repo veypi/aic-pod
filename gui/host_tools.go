@@ -27,16 +27,23 @@ type hostStreamPayload struct {
 }
 
 type hostStreamHandle struct {
+	ctx    context.Context
 	cancel context.CancelFunc
 	input  chan []byte
-	once   sync.Once
 }
 
+// close 只取消 ctx，不关闭 input：发送方 select ctx.Done 退出，读侧（relay / RTC OpenStream）也随 ctx 退出。
 func (s *hostStreamHandle) close() {
-	s.once.Do(func() {
-		s.cancel()
-		close(s.input)
-	})
+	s.cancel()
+}
+
+func (s *hostStreamHandle) send(data []byte) bool {
+	select {
+	case s.input <- data:
+		return true
+	case <-s.ctx.Done():
+		return false
+	}
 }
 
 type hostToolStreamTable struct {
@@ -75,19 +82,25 @@ type hostExecParams struct {
 }
 
 // hostToolExec 由 Host.Call("host_tool_exec") 调用：返回 {result} 或 {fault}，由页面侧组装 execCall 语义。
+const hostToolMaxTimeoutMS int64 = 1800000 // 30min
+
+func clampHostToolTimeout(timeoutMS int64) int64 {
+	if timeoutMS <= 0 {
+		return 30000
+	}
+	if timeoutMS > hostToolMaxTimeoutMS {
+		return hostToolMaxTimeoutMS
+	}
+	return timeoutMS
+}
+
 func hostToolExec(target string, params hostExecParams) (map[string]any, error) {
 	client := host.CurrentClient()
 	if client == nil {
 		return map[string]any{"fault": protocol.Fail("unavailable", "本机 Host 尚未连接（请先登录并确认本机已上线）")}, nil
 	}
-	timeoutMS := params.TimeoutMS
-	if timeoutMS <= 0 {
-		timeoutMS = 30000
-	}
+	timeoutMS := clampHostToolTimeout(params.TimeoutMS)
 	waitMS := timeoutMS
-	if waitMS > 1800000 {
-		waitMS = 1800000
-	}
 	req := protocol.Request{
 		Protocol:  protocol.ToolProtocol,
 		ID:        protocol.NewID("r_"),
@@ -136,10 +149,7 @@ func hostFSCall(p hostFSParams) (map[string]any, error) {
 	if err != nil {
 		return map[string]any{"fault": protocol.AsFault(err)}, nil
 	}
-	timeoutMS := p.TimeoutMS
-	if timeoutMS <= 0 {
-		timeoutMS = 30000
-	}
+	timeoutMS := clampHostToolTimeout(p.TimeoutMS)
 	req := protocol.Request{
 		Protocol:  protocol.ToolProtocol,
 		ID:        protocol.NewID("r_"),
@@ -183,7 +193,7 @@ func (h *Host) hostStreamOpen(params json.RawMessage) (map[string]any, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	input := make(chan []byte, 256)
-	handle := &hostStreamHandle{cancel: cancel, input: input}
+	handle := &hostStreamHandle{ctx: ctx, cancel: cancel, input: input}
 	id := protocol.NewID("st_")
 	if h.toolStreams == nil {
 		h.toolStreams = newHostToolStreamTable()
@@ -236,12 +246,10 @@ func (h *Host) hostStreamSend(params json.RawMessage) (map[string]any, error) {
 		handle.close()
 		return map[string]any{"ok": false}, nil
 	}
-	select {
-	case handle.input <- append([]byte(nil), p.Data...):
+	if handle.send(append([]byte(nil), p.Data...)) {
 		return map[string]any{"ok": true}, nil
-	case <-time.After(2 * time.Second):
-		return map[string]any{"ok": false}, nil
 	}
+	return map[string]any{"ok": false}, nil
 }
 
 func (h *Host) hostStreamClose(params json.RawMessage) (map[string]any, error) {

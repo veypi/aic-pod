@@ -50,6 +50,35 @@ const api = {
     if (current) current.tick();
     return "ok";
   },
+  bridgeInvoke(callId, method, paramsJSON) {
+    void (async () => {
+      let ok = true;
+      let result = {};
+      let error = "";
+      try {
+        const params = typeof paramsJSON === "string" ? JSON.parse(paramsJSON || "{}") : (paramsJSON || {});
+        if (!current) throw new Error("mobile host is not running");
+        if (method === "host_status") result = current.bridgeStatus();
+        else if (method === "host_sub") result = await current.bridgeSub(String(params.sub_id || ""), String(params.suffix || ""));
+        else if (method === "host_unsub") result = await current.bridgeUnsub(String(params.sub_id || ""));
+        else if (method === "host_pub") result = await current.bridgePub(String(params.suffix || ""), String(params.data || ""));
+        else if (method === "host_request") result = await current.bridgeRequest(String(params.suffix || ""), String(params.data || ""), Number(params.timeout_ms || 0));
+        else throw new Error("unsupported host bridge method: " + method);
+      } catch (err) {
+        ok = false;
+        error = String(err?.message || err);
+      }
+      try {
+        nativeBridge?.poster({
+          type: "invoke",
+          id: "hb_res_" + String(callId),
+          method: "host_bridge_result",
+          params: { call_id: String(callId), ok, result, error },
+        });
+      } catch { /* native bridge gone */ }
+    })();
+    return "ok";
+  },
   statusJSON() {
     const s = current ? current.status() : lastStatus;
     return JSON.stringify({ ...lastStatus, ...s });

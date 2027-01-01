@@ -125,7 +125,7 @@ JS 侧 `src/fs-text.js` 在这 7 个原语上实现 `fs` 工具 `Method="text"` 
 由壳原生侧接到**工作区 WebView**执行，不在隐藏 Host WebView 里跑页面命令：
 
 - `ui_tabs` `{tab_id?: number}`：调工作区页面注册的 `window.aicHost.ui.tabs(tab_id || 0)` 回调；返回 `{value_json}`（`value_json` 为结果 JSON 字符串）。`tab_id` 为 `0`/缺省返回全部 tab 及各 tab 内容窗口 `[{tab_id,title,url,active,windows}]`（已过滤 `w_dock` 等顶栏组件）；`tab_id > 0` 只返回该 tab 的窗口数组 `[{id,title,url,mode,minimized}]`；tab 不存在由 worker 报 `not_found`。
-- `ui_script` `{tab_id: number, script: string}`：调工作区页面注册的 `window.aicHost.ui.exec(tab_id, script)` 回调（底层经工作区 `web_host.js` worker 按 `tab_id` 路由到目标 tab，路由唯一权威）；返回 `{value_json}`（`JSON.stringify(content)`）。`script` 为空返回 `invalid_argument`。
+- `ui_script` `{tab_id: number, script: string, user_id?: string, session_id?: string, agent_id?: string}`（`user_id`/`session_id`/`agent_id` 由 QuickJS 沙箱 `ui()` 自动附当前沙箱身份）：调工作区页面注册的 `window.aicHost.ui.exec(tab_id, script, {userId, sessionId, agentId})` 回调（原生壳页面本地经 `runUIScriptLocal` 执行，不再经 `web_host.js` worker 路由；原生壳仅一个工作区 WebView，`tab_id` 取 `0`/`1`）；返回 `{value_json}`（`JSON.stringify(content)`）。`script` 为空返回 `invalid_argument`。
 - 原生回传通道：iOS 用 `AppCoordinator.bridge.webView.callAsyncJavaScript`（`arguments: [:]`，`contentWorld: .page`，`tabID`/`script` 以完整 JSON 字面量内联，原生 `async` 版直接 `try await` 结果；鸿蒙用 `WorkspaceUI` 回调）；鸿蒙用 `WorkspaceUI`（`AicHostBridge.ets`）在工作区 WebView 执行桥脚本，脚本通过页面已有的 `window.aicHostNative.post` 发 `mobile_ui_result` 方法回调原生结果（纯逻辑构造与解析在 `MobileHostProtocol.ets`）。
 - 工作区页面注入的 `window.aicHost` 带 `host_id` 与 `capabilities.uiBridge: true`：工作区不再注册 `web_` 临时 host（`computeBrowserHostId` 见 `uiBridge=true` 即返回空），只保留移动常驻 host_id。
 

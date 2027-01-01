@@ -30,7 +30,7 @@ export function getQuickJSEngine() {
   return sharedEnginePromise;
 }
 
-function buildBootstrap() {
+function buildBootstrap(identity = {}) {
   const lines = PHONE_METHODS.map((m) => {
     const call = `__call(${JSON.stringify(m.nativeMethod)}, args)`;
     const body = m.unwrap
@@ -42,6 +42,7 @@ function buildBootstrap() {
 (function() {
   "use strict";
   var descriptors = ${JSON.stringify([...PHONE_METHODS, ...UI_HOST_COMMANDS].map((m) => ({ name: m.name, desc: m.desc })))};
+  var uiCallCtx = ${JSON.stringify({ userId: String(identity.userId ?? ""), sessionId: String(identity.sessionId ?? ""), agentId: String(identity.agentId ?? "") })};
   var __call = function(method, args) {
     return __aicNativeInvoke(method, JSON.stringify(args === undefined ? {} : args)).then(function(text) {
       var envelope = JSON.parse(text);
@@ -63,7 +64,7 @@ function buildBootstrap() {
     if (typeof script !== "string" || !script.trim()) {
       return Promise.reject(Object.assign(new Error('ui: script must be a non-empty string'), { code: 'invalid_argument' }));
     }
-    return __call("ui_script", { tab_id: Number(tab_id) || 0, script: script }).then(function(r) {
+    return __call("ui_script", { tab_id: Number(tab_id) || 0, script: script, user_id: uiCallCtx.userId, session_id: uiCallCtx.sessionId, agent_id: uiCallCtx.agentId }).then(function(r) {
       return r && r.value_json ? JSON.parse(r.value_json) : '';
     });
   };
@@ -178,7 +179,7 @@ export class JSScriptSandbox {
       vm.setProp(vm.global, "__aicGuestLog", logFn);
       logFn.dispose();
 
-      const bootHandle = this.#take(vm, vm.evalCode(buildBootstrap(), "aic-bootstrap.js"));
+      const bootHandle = this.#take(vm, vm.evalCode(buildBootstrap(this.identity), "aic-bootstrap.js"));
       bootHandle.dispose();
 
       const wrapped = `(async function() {\n"use strict";\n${script}\n})()`;

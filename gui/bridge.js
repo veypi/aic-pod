@@ -108,6 +108,7 @@
     mygo.on("theme.changed", payload => dispatch("theme.changed", payload))
     mygo.on("locale.changed", payload => dispatch("locale.changed", payload))
     mygo.on("host.stream", payload => dispatch("host.stream", payload))
+    mygo.on("host.notify", payload => dispatch("host.notify", payload))
     // Windows 菜单加速键（AcceleratorKeyPressed）截住 Alt 组合键后推回标准 KeyboardEvent，交给 os.html 现有 keymap。
     mygo.on("desktop.nativekey", ev => {
       try {

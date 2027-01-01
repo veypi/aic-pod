@@ -7,6 +7,7 @@ import { base64ToBytes, bytesToBase64 } from "./crypto.js";
 
 export const MOBILE_FS_ROOT_ID = "mobile";
 const RANGE_BYTES = 24 * 1024;
+const NATIVE_READ_MAX = 256 * 1024; // 原生 fs_read 单次返回上限（iOS/鸿蒙均钳到 256KiB）
 const WRITE_CHUNK = 256 * 1024;
 const MAX_UPLOAD_BYTES = 128 * 1024 * 1024;
 const MAX_SOURCES = 64;
@@ -24,6 +25,20 @@ const EXT_MIME = {
 function mimeOf(name) {
   const ext = String(name || "").split(".").pop().toLowerCase();
   return EXT_MIME[ext] || "application/octet-stream";
+}
+
+// 与 Go protocol.FSCondition.Validate 一致：absent/hash/any 恰一个。
+function validateCondition(condition, allowHash) {
+  if (!condition || typeof condition !== "object" || Array.isArray(condition)) {
+    throw fsFault("invalid_argument", "Exactly one write condition is required");
+  }
+  const hash = typeof condition.hash === "string" ? condition.hash : "";
+  const n = (condition.absent === true ? 1 : 0) + (hash ? 1 : 0) + (condition.any === true ? 1 : 0);
+  if (n !== 1) throw fsFault("invalid_argument", "Exactly one write condition is required");
+  if (hash) {
+    if (!/^sha256:[0-9a-f]{64}$/.test(hash)) throw fsFault("invalid_file_hash", "Content hash must be sha256:<64 lowercase hex>");
+    if (!allowHash) throw fsFault("unsupported", "Content-hash conditions are only supported for write");
+  }
 }
 
 function joinPath(dir, name) {
@@ -82,7 +97,7 @@ export class TypedFS {
         default: true,
         native_path: "/",
         path_style: "posix",
-        features: { read: true, write: true, atomic_replace: true, conditional_write: "sha256" },
+        features: { read: true, write: true, atomic_replace: false, conditional_write: "sha256" },
         limits: { directory_entries: 10000 },
       }],
     };
@@ -127,8 +142,17 @@ export class TypedFS {
   }
 
   async #readRange(logical, offset, length) {
-    const res = await this.native("fs_read", { path: logical, offset, length });
-    return base64ToBytes(res.dataBase64 || "");
+    const parts = [];
+    let total = 0;
+    while (total < length) {
+      const want = Math.min(NATIVE_READ_MAX, length - total);
+      const res = await this.native("fs_read", { path: logical, offset: offset + total, length: want });
+      const chunk = base64ToBytes(res.dataBase64 || "");
+      if (!chunk.length) break; // EOF
+      parts.push(chunk);
+      total += chunk.length;
+    }
+    return concatParts(parts, total);
   }
 
   async #writeAll(logical, bytes) {
@@ -177,7 +201,7 @@ export class TypedFS {
   }
 
   async #checkCondition(logical, condition) {
-    if (!condition || condition.any || (!condition.absent && !condition.hash)) return;
+    if (condition.any) return;
     const st = await this.#statRaw(logical);
     if (condition.absent && st.kind !== "none") throw fsFault("already_exists", `target already exists: ${logical}`);
     if (condition.hash) {
@@ -312,6 +336,7 @@ export class TypedFS {
         return this.#descriptor(entry);
       }
       case "write": {
+        validateCondition(args.condition, true);
         const logical = this.toLogical(args.path);
         await this.#checkCondition(logical, args.condition);
         const entry = this.#lookupSource(args.source);
@@ -350,15 +375,32 @@ export class TypedFS {
         return { removed: true, path: args.path };
       }
       case "move": {
+        validateCondition(args.condition, false);
         const src = this.toLogical(args.src), dst = this.toLogical(args.dst);
-        await this.#checkCondition(dst, args.condition);
+        if (src === "/" || dst === "/") throw fsFault("permission_denied", "Cannot move or replace a root");
+        const dstStat = await this.#statRaw(dst);
+        if (args.condition.absent && dstStat.kind !== "none") throw fsFault("already_exists", `destination already exists: ${dst}`);
+        if (args.condition.any && dstStat.kind !== "none") {
+          if (src === dst) return this.toEntry(dst, baseName(dst), dstStat);
+          // 原生 fs_move 不覆盖已有目标：{any:true} 先删后移。
+          await this.native("fs_remove", { path: dst, recursive: true });
+        }
         await this.native("fs_move", { src, dst });
         const st = await this.#statRaw(dst);
         if (st.kind === "none") throw fsFault("internal", "move target missing after move");
         return this.toEntry(dst, baseName(dst), st);
       }
       case "copy": {
+        validateCondition(args.condition, false);
         const src = this.toLogical(args.src), dst = this.toLogical(args.dst);
+        if (dst === "/") throw fsFault("permission_denied", "Cannot replace a root");
+        if (src === "/" || src === dst || dst.startsWith(src + "/")) {
+          throw fsFault("invalid_argument", "Cannot copy into the source subtree");
+        }
+        const srcStat = await this.#statRaw(src);
+        if (srcStat.kind === "directory" && !args.condition.absent) {
+          throw fsFault("unsupported", "Directory copy requires an absent destination");
+        }
         await this.#checkCondition(dst, args.condition);
         const copied = await this.#copyTree(src, dst);
         return { entry: this.toEntry(dst, baseName(dst), await this.#statRaw(dst)), completed: copied };

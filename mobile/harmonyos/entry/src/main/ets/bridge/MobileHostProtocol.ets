@@ -227,9 +227,10 @@ export function parseMobileUIResultParams(params: Record<string, Object>): Mobil
 
 /**
  * 构造在工作区 WebView 内执行的桥调用脚本：script === null 时查 aicHost.ui.tabs(tabID)，
- * 否则执行 aicHost.ui.exec(tabID, script)。结果经现成的 aicHostNative.post 通道回传，不依赖 ArkWeb runJavaScript 的 Promise 返回值。
+ * 否则执行 aicHost.ui.exec(tabID, script, ctx)。结果经现成的 aicHostNative.post 通道回传，不依赖 ArkWeb runJavaScript 的 Promise 返回值。
  */
-export function buildWorkspaceUIInvokeScript(callID: string, tabID: number, script: string | null): string {
+export function buildWorkspaceUIInvokeScript(callID: string, tabID: number, script: string | null,
+  ctx: Record<string, string> = {}): string {
   if (!Number.isInteger(tabID) || tabID < 0) {
     throw new MobileHostError('invalid_argument', 'tab_id must be a non-negative integer');
   }
@@ -240,7 +241,7 @@ export function buildWorkspaceUIInvokeScript(callID: string, tabID: number, scri
   const methodLit = JSON.stringify(WORKSPACE_UI_RESULT_METHOD);
   const branch = script === null
     ? `var u = globalThis.aicHost && globalThis.aicHost.ui; if (!u || typeof u.tabs !== 'function') throw new Error('window.aicHost.ui.tabs is not ready'); return u.tabs(${tabID});`
-    : `var u = globalThis.aicHost && globalThis.aicHost.ui; if (!u || typeof u.exec !== 'function') throw new Error('window.aicHost.ui.exec is not ready'); return u.exec(${tabID}, ${JSON.stringify(script)});`;
+    : `var u = globalThis.aicHost && globalThis.aicHost.ui; if (!u || typeof u.exec !== 'function') throw new Error('window.aicHost.ui.exec is not ready'); return u.exec(${tabID}, ${JSON.stringify(script)}, ${JSON.stringify(ctx)});`;
   return `(function() {
   var cid = ${idLit};
   function done(params) {

@@ -35,6 +35,9 @@ final class MobileHostRuntime: NSObject, ObservableObject {
     private var pendingConfigJSON: String?
     private var readyRetryTask: Task<Void, Never>?
     private var pendingInvokes: [UUID: Task<Void, Never>] = [:]
+    var onBridgeEvent: (([String: Any]) -> Void)?
+    private var pendingBridgeCalls: [String: CheckedContinuation<[String: Any], Error>] = [:]
+    private var bridgeCallTimers: [String: Task<Void, Never>] = [:]
 
     init(capabilities: MobileHostCapabilityHandler? = nil) {
         self.capabilities = capabilities ?? MobileHostCapabilityHandler()
@@ -50,7 +53,7 @@ final class MobileHostRuntime: NSObject, ObservableObject {
     }
 
     func setUIBridgeHandlers(tabs: @escaping (Int) async throws -> String,
-                             script: @escaping (Int, String) async throws -> String) {
+                             script: @escaping (Int, String, [String: String]) async throws -> String) {
         capabilities.uiTabsRunner = tabs
         capabilities.uiScriptRunner = script
     }
@@ -100,6 +103,7 @@ final class MobileHostRuntime: NSObject, ObservableObject {
     }
 
     func stop() {
+        failAllBridgeCalls("mobile host stopped")
         generation += 1
         isRunning = false
         activeKey = nil
@@ -117,6 +121,79 @@ final class MobileHostRuntime: NSObject, ObservableObject {
             )
         }
         AicLog.debug("mobile host runtime: stopped")
+    }
+
+    // MARK: - 宿主通知桥（工作区 aicHost.call host_sub 等 -> 本隐藏 host WebView 执行）
+
+    func callBridge(method: String, params: [String: Any]) async throws -> [String: Any] {
+        guard isRunning, let webView else {
+            throw MobileHostFault.unavailable("mobile host runtime is not running")
+        }
+        let paramsData = try JSONSerialization.data(withJSONObject: params, options: [.fragmentsAllowed])
+        let paramsString = String(data: paramsData, encoding: .utf8) ?? "{}"
+        let callID = UUID().uuidString
+        let timeoutSeconds: Double = method == "host_request"
+            ? max(30, Double((params["timeout_ms"] as? NSNumber)?.intValue ?? 0) / 1000.0 + 10)
+            : 20
+
+        return try await withCheckedThrowingContinuation { continuation in
+            pendingBridgeCalls[callID] = continuation
+            bridgeCallTimers[callID] = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                guard !Task.isCancelled, let self else { return }
+                self.failBridgeCall(callID, message: "host bridge call timed out")
+            }
+            let script = """
+            (function() {
+              if (!window.aicMobileHost || typeof window.aicMobileHost.bridgeInvoke !== 'function') return 'missing';
+              return window.aicMobileHost.bridgeInvoke(\(AicHostBridge.literal(callID)), \(AicHostBridge.literal(method)), \(AicHostBridge.literal(paramsString)));
+            })();
+            """
+            webView.evaluateJavaScript(script) { [weak self] value, error in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if let error {
+                        self.failBridgeCall(callID, message: error.localizedDescription)
+                    } else if (value as? String) != "ok" {
+                        self.failBridgeCall(callID, message: "mobile host bridge unavailable")
+                    }
+                }
+            }
+        }
+    }
+
+    private func handleBridgeChannelMessage(method: String, params: [String: Any]) {
+        if method == "host_bridge_result" {
+            let callID = params["call_id"] as? String ?? ""
+            guard let continuation = pendingBridgeCalls.removeValue(forKey: callID) else { return }
+            bridgeCallTimers.removeValue(forKey: callID)?.cancel()
+            if params["ok"] as? Bool == true {
+                continuation.resume(returning: (params["result"] as? [String: Any]) ?? [:])
+            } else {
+                continuation.resume(throwing: MobileHostFault.internalError(params["error"] as? String ?? "host bridge call failed"))
+            }
+            return
+        }
+        if method == "host_bridge_event" {
+            let payload = params["payload"] as? [String: Any] ?? [:]
+            onBridgeEvent?(payload)
+        }
+    }
+
+    private func failBridgeCall(_ callID: String, message: String) {
+        guard let continuation = pendingBridgeCalls.removeValue(forKey: callID) else { return }
+        bridgeCallTimers.removeValue(forKey: callID)?.cancel()
+        continuation.resume(throwing: MobileHostFault.internalError(message))
+    }
+
+    private func failAllBridgeCalls(_ message: String) {
+        for (_, task) in bridgeCallTimers { task.cancel() }
+        bridgeCallTimers.removeAll()
+        let all = pendingBridgeCalls
+        pendingBridgeCalls.removeAll()
+        for (_, continuation) in all {
+            continuation.resume(throwing: MobileHostFault.unavailable(message))
+        }
     }
 
     func tickNow() {
@@ -225,6 +302,11 @@ final class MobileHostRuntime: NSObject, ObservableObject {
         case "invoke":
             guard let id = dict["id"] as? String, let method = dict["method"] as? String else { return }
             let params = dict["params"] as? [String: Any] ?? [:]
+            if method == "host_bridge_result" || method == "host_bridge_event" {
+                handleBridgeChannelMessage(method: method, params: params)
+                sendToJS(MobileHostEnvelope.replyObjectJSON(id: id, ok: true, result: [String: Any]()))
+                return
+            }
             let gen = generation
             let taskID = UUID()
             let task = Task { @MainActor [weak self] in

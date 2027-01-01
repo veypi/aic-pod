@@ -1,7 +1,7 @@
 // Package gui 是桌面界面：与执行层同进程（MyGo 窗口）。
 //
 // aic start 在「交互式终端 + 有桌面会话」时进入这里：pod.Start() 起执行层，
-// MyGo 起平台页窗口与 SharedWorker 保活窗；退出（关窗 / Cmd+Q / Ctrl+C / SIGTERM）
+// MyGo 起平台页窗口；退出（关窗 / Cmd+Q / Ctrl+C / SIGTERM）
 // 时 pod.Stop()。无界面形态（aic start -foreground、托管服务、无头环境）不经过本包。
 package gui
 

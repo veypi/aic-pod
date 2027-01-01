@@ -82,6 +82,9 @@ func requestPermission(perm permissionflow.Permission, st permissionflow.Status)
 
 func settingsPermissionRows(c *ui.Context, t func(string) string, failure *ui.Signal[string]) []func() {
 	items := desktopPermItems()
+	if len(items) == 0 {
+		return nil
+	}
 	rows := make([]func(), 0, len(items)+1)
 	ps := make([]*permSignals, len(items))
 	for i, item := range items {

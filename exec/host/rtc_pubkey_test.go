@@ -165,16 +165,17 @@ func TestEnsureRTCReuseAndCacheEviction(t *testing.T) {
 
 	svc := c.rtcSvc
 	conn1, conn2 := &rtc.ToolConn{}, &rtc.ToolConn{}
+	keyA, keyB := remoteToolConnKey("target_a", "s1", "a1"), remoteToolConnKey("target_b", "s1", "a1")
 	c.rtcConns = map[string]remoteToolConn{
-		"target_a": {svc: svc, conn: conn1},
-		"target_b": {svc: svc, conn: conn2},
+		keyA: {svc: svc, conn: conn1},
+		keyB: {svc: svc, conn: conn2},
 	}
-	c.evictRemoteConn("target_a", conn2) // 非同一连接不得误删
-	if c.rtcConns["target_a"].conn != conn1 {
+	c.evictRemoteConn(keyA, conn2) // 非同一连接不得误删
+	if c.rtcConns[keyA].conn != conn1 {
 		t.Fatal("evictRemoteConn deleted wrong conn")
 	}
-	c.evictRemoteConn("target_a", conn1)
-	if _, ok := c.rtcConns["target_a"]; ok {
+	c.evictRemoteConn(keyA, conn1)
+	if _, ok := c.rtcConns[keyA]; ok {
 		t.Fatal("evictRemoteConn did not delete matching conn")
 	}
 	c.clearRemoteConns(svc)

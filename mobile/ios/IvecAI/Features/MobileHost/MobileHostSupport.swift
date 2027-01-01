@@ -134,23 +134,29 @@ enum MobileHostUI {
         return String(text.dropFirst().dropLast())
     }
 
+    private static func jsonObjectLiteral(_ dict: [String: String]) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: dict),
+              let text = String(data: data, encoding: .utf8) else { return "{}" }
+        return text
+    }
+
     /// callAsyncJavaScript 函数体（arguments 传 [:]、值内联为完整 JSON 字面量；在 .page 世界执行并由原生 await Promise）。
     static func workspaceTabsBody(tabID: Int) throws -> String {
         guard tabID >= 0 else { throw MobileHostFault.invalidArgument("tab_id must be >= 0") }
         return "const u = globalThis.aicHost && globalThis.aicHost.ui; if (!u || typeof u.tabs !== 'function') throw new Error('window.aicHost.ui.tabs is not ready'); return JSON.stringify(await u.tabs(\(tabID)));"
     }
 
-    static func workspaceScriptBody(tabID: Int, script: String) throws -> String {
+    static func workspaceScriptBody(tabID: Int, script: String, ctx: [String: String]) throws -> String {
         guard tabID >= 0 else { throw MobileHostFault.invalidArgument("tab_id must be >= 0") }
         guard !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw MobileHostFault.invalidArgument("ui script must be a non-empty string")
         }
-        return "const u = globalThis.aicHost && globalThis.aicHost.ui; if (!u || typeof u.exec !== 'function') throw new Error('window.aicHost.ui.exec is not ready'); return String(await u.exec(\(tabID), \(jsonStringLiteral(script))));"
+        return "const u = globalThis.aicHost && globalThis.aicHost.ui; if (!u || typeof u.exec !== 'function') throw new Error('window.aicHost.ui.exec is not ready'); return String(await u.exec(\(tabID), \(jsonStringLiteral(script)), \(jsonObjectLiteral(ctx))));"
     }
 
     static func handle(method: String, params: [String: Any],
                        tabsRunner: ((Int) async throws -> String)?,
-                       scriptRunner: ((Int, String) async throws -> String)?) async throws -> [String: Any] {
+                       scriptRunner: ((Int, String, [String: String]) async throws -> String)?) async throws -> [String: Any] {
         let tabID = (params["tab_id"] as? NSNumber)?.intValue ?? 0
         guard tabID >= 0 else { throw MobileHostFault.invalidArgument("tab_id must be >= 0") }
         // 与鸿蒙和 QuickJS 沙箱统一契约：两种方法都返回 {value_json: 结果 JSON 字符串}，沙箱侧统一 JSON.parse。
@@ -168,7 +174,12 @@ enum MobileHostUI {
             throw MobileHostFault.invalidArgument("ui_script requires non-empty script")
         }
         guard let scriptRunner else { throw MobileHostFault.unsupported("ui bridge is not configured") }
-        let content = try await scriptRunner(tabID, script)
+        let ctx: [String: String] = [
+            "userId": params["user_id"] as? String ?? "",
+            "sessionId": params["session_id"] as? String ?? "",
+            "agentId": params["agent_id"] as? String ?? ""
+        ]
+        let content = try await scriptRunner(tabID, script, ctx)
         return ["value_json": jsonStringLiteral(content)]
     }
 }

@@ -86,6 +86,9 @@ func (c *Client) bearerToken(ctx context.Context) (string, error) {
 	if c.bearerFn != nil {
 		return c.bearerFn(ctx)
 	}
+	if c.natsTokenFn != nil {
+		return c.natsTokenFn(ctx)
+	}
 	if c.authToken == "" {
 		return "", fmt.Errorf("bearer credential is not configured")
 	}

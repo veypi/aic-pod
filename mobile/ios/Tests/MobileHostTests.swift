@@ -63,9 +63,10 @@ enum MobileHostTests {
         let tabsJS = try MobileHostUI.workspaceTabsBody(tabID: 3)
         expect(tabsJS.contains("aicHost.ui") && tabsJS.contains("u.tabs(3)") && tabsJS.contains("JSON.stringify"), "tabs body awaits aicHost.ui.tabs and stringifies")
         let scriptSrc = "return { s: '引号\"和换行\\n' };"
-        let scriptJS = try MobileHostUI.workspaceScriptBody(tabID: 2, script: scriptSrc)
+        let scriptJS = try MobileHostUI.workspaceScriptBody(tabID: 2, script: scriptSrc, ctx: ["userId": "u1", "sessionId": "s1", "agentId": "a1"])
         expect(scriptJS.contains("u.exec(2, ") && scriptJS.contains(MobileHostEnvelope.jsStringLiteral(scriptSrc)), "script JS embeds escaped script literal")
-        expectFault("invalid_argument", "empty ui script") { try MobileHostUI.workspaceScriptBody(tabID: 0, script: "  ") }
+        expect(scriptJS.contains("\"sessionId\":\"s1\"") && scriptJS.contains("\"agentId\":\"a1\""), "script JS passes ui callCtx third arg")
+        expectFault("invalid_argument", "empty ui script") { try MobileHostUI.workspaceScriptBody(tabID: 0, script: "  ", ctx: [:]) }
         expectFault("invalid_argument", "negative tab_id") { try MobileHostUI.workspaceTabsBody(tabID: -1) }
 
         var seenTabID = 0
@@ -77,15 +78,18 @@ enum MobileHostTests {
         expect(seenTabID == 4, "ui_tabs forwards tab_id")
         expect(tabsResult["value_json"] as? String != nil && (tabsResult["value_json"] as? String ?? "").contains("tab_id"), "ui_tabs returns value_json string matching sandbox contract")
 
-        let scriptResult = try await MobileHostUI.handle(method: "ui_script", params: ["tab_id": 0, "script": "return 1"], tabsRunner: nil, scriptRunner: { tid, scr in
+        var seenCtx: [String: String] = [:]
+        let scriptResult = try await MobileHostUI.handle(method: "ui_script", params: ["tab_id": 0, "script": "return 1", "user_id": "u1", "session_id": "s1", "agent_id": "a1"], tabsRunner: nil, scriptRunner: { tid, scr, ctx in
+            seenCtx = ctx
             return "out:\(tid):\(scr)"
         })
         let rawVJ = scriptResult["value_json"] as? String ?? ""
         let decodedContent = (try? JSONSerialization.jsonObject(with: Data(rawVJ.utf8), options: [.fragmentsAllowed])) as? String
         expect(decodedContent == "out:0:return 1", "ui_script returns value_json JSON string")
+        expect(seenCtx == ["userId": "u1", "sessionId": "s1", "agentId": "a1"], "ui_script forwards identity ctx")
 
         await expectAsyncFault("invalid_argument", "ui_script missing script") {
-            _ = try await MobileHostUI.handle(method: "ui_script", params: [:], tabsRunner: nil, scriptRunner: { _, _ in "" })
+            _ = try await MobileHostUI.handle(method: "ui_script", params: [:], tabsRunner: nil, scriptRunner: { _, _, _ in "" })
         }
         await expectAsyncFault("unsupported", "ui_tabs without runner") {
             _ = try await MobileHostUI.handle(method: "ui_tabs", params: [:], tabsRunner: nil, scriptRunner: nil)

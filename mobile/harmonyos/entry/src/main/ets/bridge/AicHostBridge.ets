@@ -1,6 +1,5 @@
 import { common } from '@kit.AbilityKit';
 import { webview } from '@kit.ArkWeb';
-import { preferences } from '@kit.ArkData';
 import { image } from '@kit.ImageKit';
 import { util } from '@kit.ArkTS';
 import { AuthManager } from '../shared/AuthManager';
@@ -65,7 +64,7 @@ export class WorkspaceUI {
   static updateHostID(id: string): void {
     WorkspaceUI.hostID = id;
     const c = WorkspaceUI.controller;
-    if (c !== null && id.length > 0) {
+    if (c !== null) {
       c.runJavaScript('if (window.aicHost) window.aicHost.host_id = ' + JSON.stringify(id) + ';')
         .catch((): void => {});
     }
@@ -93,7 +92,7 @@ export class WorkspaceUI {
     }
   }
 
-  static invoke(tabID: number, script: string | null): Promise<string> {
+  static invoke(tabID: number, script: string | null, ctx: Record<string, string> = {}): Promise<string> {
     const c = WorkspaceUI.controller;
     if (c === null) {
       return Promise.reject(new Error('Workspace WebView is not ready'));
@@ -106,7 +105,7 @@ export class WorkspaceUI {
       }, 180000);
       const entry: PendingUIReturn = { resolve: resolve, reject: reject, timer: timerId };
       WorkspaceUI.pending.set(callID, entry);
-      const js = buildWorkspaceUIInvokeScript(callID, tabID, script);
+      const js = buildWorkspaceUIInvokeScript(callID, tabID, script, ctx);
       c.runJavaScript(js).catch((err: Object) => {
         const cur = WorkspaceUI.pending.get(callID);
         if (cur !== undefined) {
@@ -116,6 +115,74 @@ export class WorkspaceUI {
         }
       });
     });
+  }
+}
+
+interface PendingHostBridgeCall {
+  resolve: (value: Record<string, Object>) => void;
+  reject: (err: Error) => void;
+  timer: number;
+}
+
+/** 工作区 WebView（$client aicHost.call）与隐藏移动 host runtime 之间的异步调用桥。
+ * host 在自己的 NATS 连接上订阅执行与通知；页面只收 host.notify 事件。 */
+export class WorkspaceHostBridge {
+  static invokeHost: ((script: string) => void) | null = null;
+  private static pending: Map<string, PendingHostBridgeCall> = new Map<string, PendingHostBridgeCall>();
+  private static seq: number = 0;
+
+  static call(method: string, params: Record<string, Object>): Promise<Record<string, Object>> {
+    const send = WorkspaceHostBridge.invokeHost;
+    if (send === null) {
+      return Promise.reject(new Error('mobile host bridge is not attached'));
+    }
+    const callID: string = 'hb_' + (++WorkspaceHostBridge.seq).toString(36) + '_' + Date.now().toString(36);
+    const timeoutMs: number = method === 'host_request' ? Math.max(30000, Number(params['timeout_ms'] || 0) + 10000) : 20000;
+    return new Promise<Record<string, Object>>((resolve: (value: Record<string, Object>) => void, reject: (err: Error) => void) => {
+      const timerId: number = setTimeout((): void => {
+        WorkspaceHostBridge.pending.delete(callID);
+        reject(new Error('host bridge call timed out'));
+      }, timeoutMs);
+      WorkspaceHostBridge.pending.set(callID, { resolve: resolve, reject: reject, timer: timerId });
+      const script: string = 'if (window.aicMobileHost && window.aicMobileHost.bridgeInvoke) { window.aicMobileHost.bridgeInvoke(' +
+        JSON.stringify(callID) + ',' + JSON.stringify(method) + ',' + JSON.stringify(JSON.stringify(params)) + '); }';
+      try {
+        send(script);
+      } catch (err) {
+        clearTimeout(timerId);
+        WorkspaceHostBridge.pending.delete(callID);
+        reject(err instanceof Error ? err : new Error('host bridge eval failed'));
+      }
+    });
+  }
+
+  static complete(params: Record<string, Object>): void {
+    const callID: string = String(params['call_id'] ?? '');
+    const p = WorkspaceHostBridge.pending.get(callID);
+    if (!p) {
+      return;
+    }
+    WorkspaceHostBridge.pending.delete(callID);
+    clearTimeout(p.timer);
+    if (params['ok'] === true) {
+      const result = (params['result'] ?? {}) as Record<string, Object>;
+      p.resolve(result);
+    } else {
+      p.reject(new Error(String(params['error'] ?? 'host bridge call failed')));
+    }
+  }
+
+  static pushEvent(params: Record<string, Object>): void {
+    const payload = params['payload'] ?? {};
+    HostEventBus.emit('host.notify', JSON.stringify(payload));
+  }
+
+  static failAll(message: string): void {
+    for (const p of WorkspaceHostBridge.pending.values()) {
+      clearTimeout(p.timer);
+      p.reject(new Error(message));
+    }
+    WorkspaceHostBridge.pending.clear();
   }
 }
 
@@ -172,13 +239,6 @@ export class AicHostBridge {
   }
 
   script(): string {
-    if (WorkspaceUI.hostID.length === 0 && this.context !== null) {
-      try {
-        const store = preferences.getPreferencesSync(this.context, { name: 'ivec_ai_mobile_host' });
-        WorkspaceUI.hostID = String(store.getSync('host_id', '') ?? '');
-      } catch (_) {
-      }
-    }
     return bridgeScript(this.currentPreferences(), this.sessionBootstrap, WorkspaceUI.hostID);
   }
 
@@ -286,6 +346,12 @@ export class AicHostBridge {
       case 'page_error':
         this.onPageError(String(params['message'] ?? ''));
         return JSON.stringify({ 'ok': true });
+      case 'host_sub':
+      case 'host_unsub':
+      case 'host_pub':
+      case 'host_request':
+      case 'host_status':
+        return JSON.stringify(await WorkspaceHostBridge.call(request.method, params));
       case 'tab_session_save':
         // 壳内标签会话：归属取原生当前登录 uid，不信任页面自报 uid。
         if (this.context !== null && this.auth.state.signedIn && this.auth.state.user !== null) {

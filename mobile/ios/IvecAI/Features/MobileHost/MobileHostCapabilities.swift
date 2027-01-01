@@ -16,7 +16,7 @@ final class MobileHostCapabilityHandler {
     var nearbyRelay: (([String: Any]) async throws -> [String: Any])?
     var nearbyAttached: (() -> [[String: Any]])?
     var uiTabsRunner: ((Int) async throws -> String)?
-    var uiScriptRunner: ((Int, String) async throws -> String)?
+    var uiScriptRunner: ((Int, String, [String: String]) async throws -> String)?
     private let files: MobileHostFileStore
     private let store = EKEventStore()
 

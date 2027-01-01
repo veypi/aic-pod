@@ -11,8 +11,7 @@ import (
 )
 
 var (
-	main      atomic.Pointer[mygo.Window]
-	keepalive atomic.Bool
+	main atomic.Pointer[mygo.Window]
 )
 
 // open 建主窗口（平台页）与桥。没登录时它先藏着，由原生登录窗接手；
@@ -88,9 +87,7 @@ func open() {
 	})
 	startLink(web, trigger)
 	trayOnce.Do(installTray)
-	if signedIn {
-		ensureKeepalive()
-	} else {
+	if !signedIn {
 		openLogin()
 	}
 }

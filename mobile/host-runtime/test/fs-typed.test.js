@@ -1,4 +1,5 @@
 import test from "node:test";
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { TypedFS, MOBILE_FS_ROOT_ID } from "../src/fs-typed.js";
 
@@ -26,7 +27,9 @@ function makeNativeFS() {
       case "fs_read": {
         const b = files.get(p.path);
         if (!b) throw Object.assign(new Error("not found"), { code: "not_found" });
-        const end = p.length == null ? b.length : Math.min(b.length, p.offset + p.length);
+        // 与真实原生一致：单次最多返回 256KiB。
+        const want = Math.min(256 * 1024, p.length == null ? 256 * 1024 : p.length);
+        const end = Math.min(b.length, p.offset + want);
         return { dataBase64: b.subarray(p.offset, end).toString("base64"), size: b.length };
       }
       case "fs_list": {
@@ -83,6 +86,7 @@ test("TypedFS binary upload/write/read/source chunk roundtrip and release", asyn
   const fs = new TypedFS(native);
   const roots = fs.roots();
   assert.equal(roots.roots[0].path_style, "posix");
+  assert.equal(roots.roots[0].features.atomic_replace, false);
   assert.deepEqual(await fs.run("home", {}), fp([]));
 
   const raw = new Uint8Array(60 * 1024 + 123);
@@ -124,7 +128,7 @@ test("TypedFS mkdir/list pagination/find hidden/move/remove and path safety", as
     const up = await fs.run("upload.open", { size: Buffer.byteLength(text) });
     await fs.run("upload.write", { ref: up.ref, offset: 0, data: Buffer.from(text).toString("base64") });
     const s = await fs.run("upload.seal", { ref: up.ref });
-    const e = await fs.run("write", { path: fp(segs), source: s.ref });
+    const e = await fs.run("write", { path: fp(segs), source: s.ref, condition: { absent: true } });
     await fs.run("source.release", { ref: s.ref });
     return e;
   };
@@ -147,4 +151,68 @@ test("TypedFS mkdir/list pagination/find hidden/move/remove and path safety", as
   await assert.rejects(() => fs.run("remove", { path: fp(["work", "sub"]), recursive: false }), /not empty/);
   await fs.run("remove", { path: fp(["work", "sub"]), recursive: true });
   assert.throws(() => fs.toLogical(fp(["..", "x"])), /Invalid FSPath|climb above/);
+});
+
+test("TypedFS large file-backed sources read past 256KiB without truncation for write/copy/hash", async () => {
+  const { native, files } = makeNativeFS();
+  const fs = new TypedFS(native);
+  const raw = new Uint8Array(600 * 1024 + 17);
+  for (let i = 0; i < raw.length; i++) raw[i] = (i * 13 + 7) % 256;
+  files.set("/big.bin", Buffer.from(raw));
+
+  const src = await fs.run("read", { path: fp(["big.bin"]) });
+  const written = await fs.run("write", { path: fp(["copy.bin"]), source: src.ref, condition: { absent: true } });
+  assert.equal(written.size, raw.length);
+  assert.deepEqual(files.get("/copy.bin"), Buffer.from(raw));
+
+  const copied = await fs.run("copy", { src: fp(["big.bin"]), dst: fp(["copy2.bin"]), condition: { any: true } });
+  assert.equal(copied.completed, 1);
+  assert.deepEqual(files.get("/copy2.bin"), Buffer.from(raw));
+
+  const hex = createHash("sha256").update(raw).digest("hex");
+  await fs.run("write", { path: fp(["copy.bin"]), source: src.ref, condition: { hash: "sha256:" + hex } });
+  await assert.rejects(
+    fs.run("write", { path: fp(["copy.bin"]), source: src.ref, condition: { hash: "sha256:" + "0".repeat(64) } }),
+    (e) => e.code === "file_hash_conflict"
+  );
+});
+
+test("TypedFS strict write conditions, move overwrite and copy guards match Go contract", async () => {
+  const { native, files, dirs } = makeNativeFS();
+  const fs = new TypedFS(native);
+  // 构造两个已存在文件
+  const mk = async (segs, text) => {
+    const up = await fs.run("upload.open", { size: Buffer.byteLength(text) });
+    await fs.run("upload.write", { ref: up.ref, offset: 0, data: Buffer.from(text).toString("base64") });
+    const s = await fs.run("upload.seal", { ref: up.ref });
+    await fs.run("write", { path: fp(segs), source: s.ref, condition: { any: true } });
+  };
+  await mk(["src.txt"], "new-content");
+  await mk(["dst.txt"], "old");
+  await fs.run("mkdir", { path: fp(["adir"]) });
+  await fs.run("mkdir", { path: fp(["adir", "inner"]) });
+
+  // 缺 condition / 多字段组合均拒绝
+  await assert.rejects(fs.run("write", { path: fp(["src.txt"]), source: { id: "x" } }), (e) => e.code === "invalid_argument");
+  await assert.rejects(
+    fs.run("write", { path: fp(["src.txt"]), source: { id: "x" }, condition: { absent: true, any: true } }),
+    (e) => e.code === "invalid_argument"
+  );
+
+  // move: hash 条件 unsupported；{any:true} 覆盖已存在目标；src==dst 不误删
+  await assert.rejects(
+    fs.run("move", { src: fp(["src.txt"]), dst: fp(["dst.txt"]), condition: { hash: "sha256:" + "0".repeat(64) } }),
+    (e) => e.code === "unsupported"
+  );
+  await fs.run("move", { src: fp(["src.txt"]), dst: fp(["dst.txt"]), condition: { any: true } });
+  assert.equal(files.get("/dst.txt").toString(), "new-content");
+  assert.equal(files.has("/src.txt"), false);
+  await fs.run("move", { src: fp(["dst.txt"]), dst: fp(["dst.txt"]), condition: { any: true } });
+  assert.equal(files.get("/dst.txt").toString(), "new-content");
+
+  // copy: 自子树拒绝且不创建目标；根目标拒绝；目录拷贝要求 absent 目标
+  await assert.rejects(fs.run("copy", { src: fp(["adir"]), dst: fp(["adir", "sub"]), condition: { absent: true } }), (e) => e.code === "invalid_argument");
+  assert.equal(dirs.has("/adir/sub"), false);
+  await assert.rejects(fs.run("copy", { src: fp(["adir"]), dst: fp([]), condition: { absent: true } }), (e) => e.code === "permission_denied");
+  await assert.rejects(fs.run("copy", { src: fp(["adir"]), dst: fp(["adir2"]), condition: { any: true } }), (e) => e.code === "unsupported");
 });

@@ -7,7 +7,7 @@ function makeRunner(bridgeCall, timeoutMs = 2000) {
   return new JSScriptSandbox({
     bridgeCall,
     timeoutMs,
-    identity: { userId: "u_test", sessionId: "s_test", stdin: "stdin-payload" },
+    identity: { userId: "u_test", sessionId: "s_test", agentId: "agent_test", stdin: "stdin-payload" },
   });
 }
 
@@ -59,7 +59,7 @@ test("sandbox exposes global tabs(tab_id) and ui(tab_id, script) bridged to nati
   assert.deepEqual(calls, [
     { method: "ui_tabs", args: { tab_id: 0 } },
     { method: "ui_tabs", args: { tab_id: 2 } },
-    { method: "ui_script", args: { tab_id: 0, script: "return 42" } },
+    { method: "ui_script", args: { tab_id: 0, script: "return 42", user_id: "u_test", session_id: "s_test", agent_id: "agent_test" } },
   ]);
   // 空脚本直接以 invalid_argument 拒绝，不发原生调用
   const bad = await makeRunner(bridgeCall).run(`try { await ui(0, "   "); return "no"; } catch (e) { return e.code; }`);

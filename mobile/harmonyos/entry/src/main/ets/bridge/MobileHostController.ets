@@ -9,7 +9,7 @@ import { ApiClient, ApiResponse } from '../shared/ApiClient';
 import { AuthManager } from '../shared/AuthManager';
 import { normalizeServer } from '../shared/Models';
 import { MobileFsBridge } from './MobileFsBridge';
-import { WorkspaceUI } from './AicHostBridge';
+import { WorkspaceUI, WorkspaceHostBridge } from './AicHostBridge';
 import { MobileNativeMethods } from './MobileNativeMethods';
 import {
   DEFAULT_HOST_ISSUE_TTL_SECONDS,
@@ -113,6 +113,9 @@ export class MobileHostController {
     this.fsBridge = new MobileFsBridge(context);
     this.nativeMethods = new MobileNativeMethods(context);
     this.proxyObject = new MobileHostProxy((msg: string): void => this.handleBridgeMessage(msg));
+    WorkspaceHostBridge.invokeHost = (script: string): void => {
+      this.controller.runJavaScript(script).catch((): void => {});
+    };
     try {
       this.fsBridge.ensureRoot();
     } catch (error) {
@@ -174,12 +177,14 @@ export class MobileHostController {
     this.desiredServer = '';
     this.desiredUid = '';
     this.running = false;
+    WorkspaceHostBridge.failAll('mobile host stopped');
     this.configJSON = '';
     this.generation += 1;
     this.retryDelayMs = 3000;
     this.pendingForceIssue = false;
     this.stopTickTimer();
     this.clearRetryTimer();
+    WorkspaceUI.updateHostID('');
     if (this.pageLoaded) {
       this.controller.runJavaScript(buildStopScript()).catch((): void => {});
       // 同时发送可选控制 envelope，兼容只监听桥的宿主脚本实现。
@@ -241,12 +246,6 @@ export class MobileHostController {
         throw new Error('ensure returned an invalid host identity');
       }
       WorkspaceUI.updateHostID(ensured.hostId);
-      try {
-        const store = preferences.getPreferencesSync(this.context, { name: PREFS_NAME });
-        store.putSync('host_id', ensured.hostId);
-        await store.flush();
-      } catch (_) {
-      }
 
       let chosenComposite = '';
       if (!forceIssue && shouldReuseLocalComposite(localComposite, uid, ensured.hostId)) {
@@ -470,8 +469,21 @@ export class MobileHostController {
       if (script.trim().length === 0) {
         throw new MobileHostError('invalid_argument', 'ui_script requires non-empty script');
       }
-      const valueJSON = await WorkspaceUI.invoke(tabId, script);
+      const ctx: Record<string, string> = {
+        userId: String(params['user_id'] ?? ''),
+        sessionId: String(params['session_id'] ?? ''),
+        agentId: String(params['agent_id'] ?? '')
+      };
+      const valueJSON = await WorkspaceUI.invoke(tabId, script, ctx);
       return { 'value_json': valueJSON };
+    }
+    if (method === 'host_bridge_result') {
+      WorkspaceHostBridge.complete(params);
+      return { 'ok': true };
+    }
+    if (method === 'host_bridge_event') {
+      WorkspaceHostBridge.pushEvent(params);
+      return { 'ok': true };
     }
     if (method.startsWith('fs_')) {
       return this.fsBridge.invoke(method, params);

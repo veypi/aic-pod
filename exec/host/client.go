@@ -96,8 +96,11 @@ type Client struct {
 	rtcEpoch        uint64 // stopRTC 递增；startRTC 锁外拉公钥后据此丢弃过期结果（rtcMu 守卫）
 	rtcConnsMu      sync.Mutex
 	rtcConns        map[string]remoteToolConn
+	rtcOpening      map[string]*pendingRemoteConn
 	uiMu            sync.RWMutex
 	uiHandler       UICommandHandler
+	bridgeMu        sync.Mutex
+	bridgeSubs      map[string]bridgeSubEntry
 	replay          *replayCache
 	// auth 跟踪服务端拒凭证的连续次数与时间窗（见 authTracker）：
 	// 平台侧几十秒的临时鉴权故障不该打死一台健康设备。
@@ -231,9 +234,12 @@ func (c *Client) connect() error {
 			c.auth.resetRejects()
 			c.publishCaps(nc)
 			go c.syncClock()
+			go c.refreshRTCOnReconnect()
 			writeState(State{Connected: true, HostID: c.hostID, NATSURL: natsURL, Version: c.options().Version})
+			emitBridgeEvent(BridgeEvent{Type: BridgeEventState, State: "connected"})
 		}),
 		nats.DisconnectErrHandler(func(nc *nats.Conn, err error) {
+			emitBridgeEvent(BridgeEvent{Type: BridgeEventState, State: "disconnected"})
 			c.logf("NATS disconnected: %v", err)
 			if err == nil {
 				return
@@ -381,8 +387,18 @@ func (c *Client) startRTC() error {
 	return nil
 }
 
+// refreshRTCOnReconnect 在 NATS 重连后异步刷新平台验签公钥（公钥未变时 startRTC 幂等复用）。
+func (c *Client) refreshRTCOnReconnect() {
+	if !c.options().RTC {
+		return
+	}
+	if err := c.startRTC(); err != nil {
+		c.logf("rtc pubkey refresh on reconnect failed: %v", err)
+	}
+}
+
 // ensureRTC 返回当前可用的 rtcSvc：已有实例直接复用（外呼缓存未命中不再额外打 HTTP 拉公钥）；
-// 公钥轮换刷新只发生在 NATS 重连 startRTC 或本地尚无实例时。
+// 公钥轮换刷新由 startRTC / refreshRTCOnReconnect 负责，本地尚无实例时在此首次启动。
 func (c *Client) ensureRTC() (*rtc.Service, error) {
 	c.rtcMu.RLock()
 	svc := c.rtcSvc
@@ -518,10 +534,12 @@ func (c *Client) installConnection(nc *nats.Conn) {
 	c.ncMu.Lock()
 	c.nc, c.heartbeatCancel, c.heartbeatDone = nc, cancel, done
 	c.ncMu.Unlock()
+	c.resubscribeBridgeSubs(nc)
 	go func() { defer close(done); c.heartbeatLoop(ctx, nc) }()
 }
 
 func (c *Client) closeConnection() {
+	c.detachBridgeSubHandles()
 	c.ncMu.Lock()
 	nc, cancel, done := c.nc, c.heartbeatCancel, c.heartbeatDone
 	c.nc, c.heartbeatCancel, c.heartbeatDone = nil, nil, nil

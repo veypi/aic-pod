@@ -648,40 +648,7 @@ func enterWorkspace() {
 	}
 	win.Show()
 	win.Focus()
-	ensureKeepalive()
 	closeLogin()
-}
-
-// ensureKeepalive 建隐藏的 SharedWorker 保活窗（与平台页同源、同 session）：
-// 持有 nc SharedWorker 的端口，使它的 NATS 连接跨平台页刷新 / 隐藏保持存活
-// （与旧壳 worker-keep.html 同职责）。
-func ensureKeepalive() {
-	if keepalive.Swap(true) {
-		return
-	}
-	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:  "aic worker",
-		Hidden: true,
-		URL:    originOf(cfg.Global.HomeURL()) + "/worker-keep.html",
-		Page:   mygo.PageOptions{Session: appHost.session(), BackgroundThrottling: mygo.ThrottlingOff},
-	})
-	// 保活窗的渲染进程崩了就重载（旧壳 render-process-gone 的等价物）。
-	win.Page().OnRenderProcessGone(func(reason string) {
-		logv.Warn().Msgf("keepalive render process gone (%s) — reloading", reason)
-		win.Page().Reload()
-	})
-	keepaliveWin.Store(win)
-}
-
-// keepaliveWin 是保活窗句柄（切换服务器时随工作区一起销毁重建）。
-var keepaliveWin atomic.Pointer[mygo.Window]
-
-// closeKeepalive 销毁保活窗并复位标记（restartWorkspace 用）。
-func closeKeepalive() {
-	keepalive.Store(false)
-	if w := keepaliveWin.Swap(nil); w != nil && !w.IsDestroyed() {
-		w.Destroy()
-	}
 }
 
 // signOutAll：会话没了就等于登出——停执行层、清设备凭证、收起工作区、回到登录窗。
@@ -701,7 +668,8 @@ func signOutAll() {
 
 // thirdParty 在主窗口 webview 里完成三方授权：授权成功平台回跳首页，主窗自然落在
 // 已登录的平台页，无需独立授权小窗与关窗时机判断。授权期间保留原生登录窗作为取消
-// 授权的退路；授权成功后由主窗导航收尾（见 window.go 的 OnDidNavigate）关闭登录窗。
+// 授权的退路；授权成功后由 link goroutine 的 reconcileSession 调 enterWorkspace 收尾关闭登录窗
+// （window.go 的 OnDidNavigate 只发 trigger 信号，不在导航回调里直接关窗）。
 func thirdParty(code string, fail func(string)) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

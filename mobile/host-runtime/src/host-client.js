@@ -41,6 +41,18 @@ function isCredentialFailure(value) {
     detail.includes("invalid credential") || detail.includes("expired") || detail.includes("unauthorized");
 }
 
+const validHostBridgeSuffix = (suffix, allowWild) => {
+  if (typeof suffix !== "string" || !suffix || suffix.length > 512 || suffix !== suffix.trim()) return false;
+  if (suffix.startsWith(".") || suffix.endsWith(".") || suffix.includes("..")) return false;
+  if (suffix.includes("tools.req") || suffix.startsWith("hup.") || suffix.includes(".hup.")) return false;
+  for (const ch of suffix) {
+    const ok = (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || (ch >= "0" && ch <= "9") ||
+      ch === "_" || ch === "-" || ch === "." || (allowWild && (ch === "*" || ch === ">"));
+    if (!ok) return false;
+  }
+  return true;
+};
+
 export class MobileHostClient {
   constructor(options) {
     // options: { bridge, connectFn, onStatus, log, fsEnabled }
@@ -65,6 +77,7 @@ export class MobileHostClient {
     this.lastClockSync = 0;
     this.nonces = new Map();
     this.activeRuns = new Map();
+    this.bridgeSubs = new Map(); // subId -> {suffix, sub}
     this.sandboxFactory = options.sandboxFactory || ((cfg) => new JSScriptSandbox(cfg));
   }
 
@@ -209,6 +222,7 @@ export class MobileHostClient {
     this.nc = nc;
     this.sub = sub;
     this.connected = true;
+    this.#resubscribeBridgeSubs(nc);
     this.retryMs = 2000;
     this.nextConnectAt = 0;
     if (this.connectTimer) { clearTimeout(this.connectTimer); this.connectTimer = null; }
@@ -219,9 +233,12 @@ export class MobileHostClient {
       this.nc = null;
       this.sub = null;
       this.connected = false;
+      this.#markBridgeSubsDetached();
+      this.#pushBridgeEvent({ type: "state", state: "disconnected" });
       if (!this.stopped && !this.upgradeRequired) this.#scheduleRetry("nats connection closed");
     });
     this.#emitStatus("online");
+    this.#pushBridgeEvent({ type: "state", state: "connected" });
     this.log(`mobile host online: ${id.hostID} (${cfg.deviceType})`);
   }
 
@@ -442,6 +459,87 @@ export class MobileHostClient {
     return Object.keys(attrs).length ? { content: String(res.content ?? ""), attrs } : { content: String(res.content ?? "") };
   }
 
+  // ---- 宿主通知桥（供同壳工作区 WebView 经原生 aicHost.call 调用） ----
+  // 只操作 host 自己的 nc 连接，网页不建任何 NATS 连接；suffix 拼 host 自身 uid 前缀。
+
+  bridgeStatus() {
+    return { connected: !!(this.connected && this.nc && !this.nc.isClosed()), host_id: this.identity?.hostID || "" };
+  }
+
+  async bridgeSub(subId, suffix) {
+    if (typeof subId !== "string" || !subId || subId.length > 128 || subId.trim() !== subId) {
+      throw new FaultError("invalid_argument", "invalid bridge sub_id");
+    }
+    if (!validHostBridgeSuffix(suffix, true)) {
+      throw new FaultError("invalid_argument", "invalid bridge suffix");
+    }
+    const nc = this.nc;
+    if (!nc || !this.connected || nc.isClosed()) throw new FaultError("unavailable", "host NATS is not connected");
+    this.#unsubBridgeHandle(subId);
+    const sub = this.#bridgeSubOn(nc, subId, suffix);
+    this.bridgeSubs.set(subId, { suffix, sub });
+    return { ok: true };
+  }
+
+  async bridgeUnsub(subId) {
+    this.#unsubBridgeHandle(subId);
+    this.bridgeSubs.delete(subId);
+    return { ok: true };
+  }
+
+  async bridgePub(suffix, data) {
+    if (!validHostBridgeSuffix(suffix, false)) throw new FaultError("invalid_argument", "invalid bridge suffix");
+    if (!this.nc || !this.connected || this.nc.isClosed()) throw new FaultError("unavailable", "host NATS is not connected");
+    this.nc.publish(`u.${this.identity.uid}.${suffix}`, String(data ?? ""));
+    return { ok: true };
+  }
+
+  async bridgeRequest(suffix, data, timeoutMs) {
+    if (!validHostBridgeSuffix(suffix, false)) throw new FaultError("invalid_argument", "invalid bridge suffix");
+    if (!this.nc || !this.connected || this.nc.isClosed()) throw new FaultError("unavailable", "host NATS is not connected");
+    const timeout = Math.max(1000, Math.min(Number(timeoutMs) || 30000, 180000));
+    const resp = await this.nc.request(`u.${this.identity.uid}.${suffix}`, String(data ?? ""), { timeout });
+    const text = typeof resp.data === "string" ? resp.data : new TextDecoder().decode(resp.data);
+    return { data: text };
+  }
+
+  #bridgeSubOn(nc, subId, suffix) {
+    const full = `u.${this.identity.uid}.${suffix}`;
+    return nc.subscribe(full, {
+      callback: (err, msg) => {
+        if (err || !this.bridgeSubs.has(subId)) return;
+        const data = typeof msg.string === "function" ? msg.string() : new TextDecoder().decode(msg.data);
+        this.#pushBridgeEvent({ type: "msg", sub_id: subId, subject: msg.subject, data });
+      },
+    });
+  }
+
+  #unsubBridgeHandle(subId) {
+    const entry = this.bridgeSubs.get(subId);
+    if (entry?.sub) {
+      try { entry.sub.unsubscribe(); } catch { /* best effort */ }
+      entry.sub = null;
+    }
+  }
+
+  #markBridgeSubsDetached() {
+    for (const entry of this.bridgeSubs.values()) entry.sub = null;
+  }
+
+  #resubscribeBridgeSubs(nc) {
+    for (const [subId, entry] of this.bridgeSubs) {
+      if (entry.sub) { try { entry.sub.unsubscribe(); } catch { /* ignore */ } }
+      try { entry.sub = this.#bridgeSubOn(nc, subId, entry.suffix); }
+      catch { entry.sub = null; }
+    }
+  }
+
+  #pushBridgeEvent(payload) {
+    if (!this.bridge?.invoke) return;
+    try { void this.bridge.invoke("host_bridge_event", { payload }, { timeoutMs: 10000 }).catch(() => {}); }
+    catch { /* native bridge unavailable */ }
+  }
+
   #cancelRun(cancelID, uid, origin) {
     const run = this.activeRuns.get(cancelID);
     if (!run || run.uid !== uid || run.origin !== origin) {
@@ -459,6 +557,11 @@ export class MobileHostClient {
     for (const run of this.activeRuns.values()) {
       try { run.sandbox.abort("cancelled"); } catch { /* best effort */ }
     }
+    for (const id of [...this.bridgeSubs.keys()]) {
+      this.#unsubBridgeHandle(id);
+    }
+    this.bridgeSubs.clear();
+    if (this.nc) this.#pushBridgeEvent({ type: "state", state: "disconnected" });
     const sub = this.sub, nc = this.nc;
     this.sub = null;
     this.nc = null;

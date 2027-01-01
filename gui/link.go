@@ -105,10 +105,23 @@ func link(web *mygo.Session, trigger <-chan struct{}, done <-chan struct{}) {
 }
 
 func reconcileSession(web *mygo.Session) {
+	reconcileSessionWithCookies(func(name string) string { return cookie(web, name) })
+}
+
+// shouldEnterWorkspace 三方登录回跳收尾条件：登录窗仍开着且 refresh/access 有效。
+func shouldEnterWorkspace(refresh, access string, loginOpen bool) bool {
+	return loginOpen && refresh != "" && access != ""
+}
+
+// 在 link goroutine 上下文收尾进工作区（enterWorkspace 内部 closeLogin，幂等只执行一次），
+// 不放回 OnDidNavigate 回调里做，避免 Windows WebView2 导航回调死锁。
+func reconcileSessionWithCookies(cookieFn func(string) string) {
 	platform := cfg.Global.Host
-	refresh := cookie(web, "vb_refresh")
-	access := cookie(web, "vb_access")
-	if refresh == "" || access == "" {
+	refresh := cookieFn("vb_refresh")
+	access := cookieFn("vb_access")
+	lw := loginWin.Load()
+	loginOpen := lw != nil && !lw.IsDestroyed()
+	if refresh == "" {
 		_, cachedHost, cachedUID, _ := guiSession.auth()
 		if cachedHost != "" || cachedUID != "" {
 			logv.Info().Msg("web session signed out — stopping session host")
@@ -122,6 +135,11 @@ func reconcileSession(web *mygo.Session) {
 			clearLiveTabSession()
 			clearTabSession(originOf(cfg.Global.HomeURL()))
 		}
+		return
+	}
+	if access == "" {
+		// vb_access cookie 到期被浏览器自动清除而 vb_refresh 仍在时，页面刷新 cookie 前有空窗：
+		// 保留运行中的 host 与已缓存会话，下一轮再同步新 access。
 		return
 	}
 
@@ -166,6 +184,9 @@ func reconcileSession(web *mygo.Session) {
 	// 页面若刚加载完早于 host_id 就绪，补一次页面同步。
 	if appHost != nil && appHost.window() != nil {
 		appHost.pushHostIDToPage(sess.HostID)
+	}
+	if shouldEnterWorkspace(refresh, access, loginOpen) {
+		enterWorkspace()
 	}
 }
 
