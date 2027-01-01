@@ -31,7 +31,7 @@ HarmonyOS 原生壳（Stage + ArkTS / ArkUI / ArkWeb，API 26）。工作区复�
 
 iOS/鸿蒙**工作区**桥与**隐藏 WebView JS Host 桥**不同：
 
-- `BridgeScript.ets` 注入的 `window.aicHost` `capabilities` 为：`auth: true, accountDelete: true, settings: true, screenshot: true, theme: true, locale: true`；`share/clipboard/files/notify/external/deeplink` 均为 `false`；**不包含** `pageStorage` 或 `nearby`（iOS 工作区才有 `nearby`）。
+- `BridgeScript.ets` 注入的 `window.aicHost` `capabilities` 为：`auth: true, accountDelete: true, settings: true, screenshot: true, theme: true, locale: true`；`share/clipboard/files/notify/external/deeplink` 均为 `false`；**不包含** `nearby`（iOS 工作区才有 `nearby`）。
 - `AicHostBridge.ets` 的 `call` switch 处理：`app_info`、`auth_state`、`auth_refresh`、`auth_sign_out`、`auth_open_login`（仍 signedIn 时先试 refresh）、`screenshot`（surface PixelMap → PNG data URL）、`account_delete`、`settings_open`、`theme_get/set`、`locale_get/set`、`page_error`、`tab_session_save`。token 不通过桥暴露给网页。
 - 桥校验同时用 JavaScriptProxy 注入 URL 白名单与实际调用 frame 的 `sameOrigin(frameURL, server)`。
 

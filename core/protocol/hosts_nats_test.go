@@ -23,6 +23,7 @@ func TestSignatureBindsEveryExecutionField(t *testing.T) {
 		func(r *NatsRequest) { r.AuthorizationUntil += 1 },
 		func(r *NatsRequest) { r.Caller = "u2" },
 		func(r *NatsRequest) { r.Origin = "another" },
+		func(r *NatsRequest) { r.AgentID = "agent_evil" },
 		func(r *NatsRequest) { r.GrantApproved = true }, // 篡改审批标记必须验签失败
 		func(r *NatsRequest) { r.Request.Protocol = "wrong" },
 		func(r *NatsRequest) { r.Subject += ".other" },

@@ -17,6 +17,7 @@ type NatsRequest struct {
 	Subject            string `json:"subject"`
 	Caller             string `json:"caller"`
 	Origin             string `json:"origin,omitempty"`
+	AgentID            string `json:"agent_id,omitempty"`
 	Scope              string `json:"scope,omitempty"`
 	AuthorizationUntil int64  `json:"authorization_until_ms"`
 	// GrantApproved 是服务端审批结果事实（默认 false）：本次脚本可通过 grant
@@ -89,7 +90,7 @@ func natsVerifyEnvelope(host, subject string, r NatsRequest, now time.Time, rela
 	if relay {
 		validTarget = r.RelayHostID == host && r.HostID != "" && r.HostID != host
 	}
-	if (r.Scope != "" && r.Scope != "fs") || (r.Origin != "" && !ValidID(r.Origin)) || r.AuthorizationUntil < r.Deadline || r.AuthorizationUntil > now.Add(authorizationWindow).UnixMilli() || !validTarget || r.Subject != subject || !ValidID(r.Caller) || !ValidID(r.Nonce) || r.Deadline <= now.Add(-clockSlack).UnixMilli() || r.Deadline > now.Add(deadlineHorizon).UnixMilli() {
+	if (r.Scope != "" && r.Scope != "fs") || (r.Origin != "" && !ValidID(r.Origin)) || (r.AgentID != "" && !ValidID(r.AgentID)) || r.AuthorizationUntil < r.Deadline || r.AuthorizationUntil > now.Add(authorizationWindow).UnixMilli() || !validTarget || r.Subject != subject || !ValidID(r.Caller) || !ValidID(r.Nonce) || r.Deadline <= now.Add(-clockSlack).UnixMilli() || r.Deadline > now.Add(deadlineHorizon).UnixMilli() {
 		return Fail("unauthorized", "Invalid request destination, identity or validity window")
 	}
 	// Caller 必须与 subject 目的地中的 uid 一致：执行归属统一从

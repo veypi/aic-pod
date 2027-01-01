@@ -33,7 +33,7 @@ Pod 仓同时承载四类真实 Host 形态（平台均视为顶级 Host，各�
 
 三个线上标识各司其职，不互相替代：
 
-1. **接入版本标签 `ConnectProtocolVersion`**：完整标签字符串（当前 `"aic/1"`，未来抬最低要求可写 `"aic/1.1"`）。客户端 CONNECT `name` 线上格式为 `"<版本标签>/<instance>"`（当前 `aic/1/<host_id>`），服务端在 `natsauth` 查库前剥 `aic/` 前缀做点分数字段数值比较，要求 `client >= min`——`min="aic/1.1"` 时 `aic/1` 客户端拒连，`aic/1.1`/`aic/1.2` 放行。软件版本 `client_version` 只做展示，`MinPodVersion` 已删除。
+1. **接入版本标签 `ConnectProtocolVersion`**：完整标签字符串（当前 `"aic/1"`，后续抬最低要求写更高完整标签如 `"aic/1.1"`）。客户端 CONNECT `name` 线上格式为 `"<版本标签>/<instance>"`（当前 `aic/1/<host_id>`），服务端在 `natsauth` 查库前剥 `aic/` 前缀做点分数字段数值比较，要求 `client >= min`——`min="aic/1.1"` 时 `aic/1` 客户端拒连，`aic/1.1`/`aic/1.2` 放行。软件版本 `client_version` 只做展示，`MinPodVersion` 已删除。
 2. **工具信封协议标签分层**：`ToolProtocol`（`"aic/" + major`，当前 `"aic/1"`）用于 **NATS `tools.req` 与 HTTP proxy** 的 `Request.protocol`/`Response.protocol` 以及 NATS HMAC 前缀（`ToolProtocol + "\n"`）；WebRTC host ↔ host 工具通道用独立的 **`RtcToolProtocol = "aic_rtc/1"` 与 DataChannel 标签 `RtcChannel = "aic_rtc/1"`**（对应 `caps.mgmt.transports.rtc.protocol`），RTC 票据改平台 Ed25519 签名。NATS subject 统一为上行 `u.{uid}.hup.{host_id}.*`、下行 `u.{uid}.hdn.{host_id}.tools.req`（精确订阅）、RTC 信令走对端 `u.{uid}.hdn.{peer}.rtc.in`。之所以不随小版本变，是因为 `client >= min` 会放行同族更新客户端。旧 `hosts_nats/3`、`hosts_rtc/3`、`aic-tools` 与旧 `h.host_*` 主题均已删除，无兼容层。
 3. **近场 BLE 外层配置协议 `NearbyProtocol = "aic_nearby/1"`**：只用于本地 BLE 外层 `hello`/`apply`/`relay` 帧的 `protocol`（外层协议版本，平台不解析）。近场 `relay` 请求内层 `nats_request` 与外层响应里 `response` 字段装的工具 `Response` 仍使用 `ToolProtocol`；外层 `protocol` 与内层 `protocol` 不混用同一字段含义。
 

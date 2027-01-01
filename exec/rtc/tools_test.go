@@ -159,12 +159,11 @@ func TestRTCToolsChannelProtocolAndBinaryFrames(t *testing.T) {
 	if openedAuth["error"] != nil {
 		t.Fatal(openedAuth)
 	}
-	for _, approved := range []bool{true, false} {
-		r := exchange(protocol.RtcRequest{Tool: &protocol.Request{Protocol: protocol.RtcToolProtocol, ID: protocol.NewID("n"), Action: protocol.ActionExec, Exec: &protocol.ExecPayload{Script: "pwd"}}, GrantApproved: approved})
-		value, ok := r["result"].(map[string]any)
-		if !ok || value["native"] != "exec" || value["approved"] != approved {
-			t.Fatalf("native route failed: %+v", r)
-		}
+	// RTC 帧无 grant_approved：被叫 caller.GrantApproved 恒为 false。
+	r := exchange(protocol.RtcRequest{Tool: &protocol.Request{Protocol: protocol.RtcToolProtocol, ID: protocol.NewID("n"), Action: protocol.ActionExec, Exec: &protocol.ExecPayload{Script: "pwd"}}})
+	value, ok := r["result"].(map[string]any)
+	if !ok || value["native"] != "exec" || value["approved"] != false {
+		t.Fatalf("native route must not grant approval: %+v", r)
 	}
 	// 大响应二进制分块重组
 	raw, _ := json.Marshal(protocol.RtcRequest{Tool: &protocol.Request{Protocol: protocol.RtcToolProtocol, ID: "large-x", Action: protocol.ActionExec, Exec: &protocol.ExecPayload{Script: "large-a"}}})

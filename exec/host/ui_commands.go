@@ -26,9 +26,12 @@ const (
 // 要么把一段 async JavaScript 脚本送到 TabID 对应的页面执行（Op="script"，TabID=0 为默认/活跃 tab）。
 // 具体 UI 命令（open/close/win 子窗口函数等）不映射为 vsh 参数，而是在 script 内由页面命令表承载。
 type UICommandRequest struct {
-	Op     string
-	TabID  int
-	Script string
+	Op        string
+	TabID     int
+	Script    string
+	UserID    string
+	SessionID string
+	AgentID   string
 }
 
 // UICommandHandler 把界面命令交给宿主原生界面桥（Desktop 工作区 WebView 等）执行，返回文本结果。
@@ -195,7 +198,7 @@ func (c *Client) runUICommand(ctx context.Context, inv *commands.Invocation) err
 	if h == nil {
 		return commands.Exitf(inv, 127, "ui: interface bridge is not available on this host")
 	}
-	res, err := h(ctx, UICommandRequest{Op: UIOpScript, TabID: tabID, Script: script})
+	res, err := h(ctx, UICommandRequest{Op: UIOpScript, TabID: tabID, Script: script, UserID: execution.OwnerFromContext(ctx), SessionID: execution.SessionFromContext(ctx), AgentID: execution.AgentFromContext(ctx)})
 	if err != nil {
 		return commands.Exitf(inv, 1, "ui: %v", err)
 	}
@@ -206,16 +209,11 @@ func (c *Client) runUICommand(ctx context.Context, inv *commands.Invocation) err
 // CallHost 是 Go 侧本地 aicHost 异步接口：目标是自身 host_id（或空）时本地直接执行；
 // 目标是远端 host 时经 WebRTC aic_rtc/1（票据由平台 Ed25519 签发）调用对端工具分发器。
 // 上层不感知直连还是 WebRTC。
-func (c *Client) CallHost(ctx context.Context, targetHostID string, req protocol.Request, grantApproved bool) (*protocol.Response, error) {
+func (c *Client) CallHost(ctx context.Context, targetHostID string, req protocol.Request) (*protocol.Response, error) {
 	if targetHostID == "" || targetHostID == c.hostID {
-		sid := execution.SessionFromContext(ctx)
-		if sid == "" {
-			sid = "local-ui"
-		}
 		caller := protocol.Caller{
-			Direct: true, Subject: c.uid, Origin: sid, ConnectionID: "local-ui",
-			GrantApproved: grantApproved,
-			Expiry:        func() time.Time { return time.Now().Add(time.Minute) },
+			Direct: true, Subject: c.uid, Origin: execution.SessionFromContext(ctx), AgentID: execution.AgentFromContext(ctx), ConnectionID: "local-ui",
+			Expiry: func() time.Time { return time.Now().Add(time.Minute) },
 		}
 		if req.Protocol == "" {
 			req.Protocol = protocol.ToolProtocol
@@ -230,30 +228,69 @@ func (c *Client) CallHost(ctx context.Context, targetHostID string, req protocol
 	if err != nil {
 		return nil, err
 	}
-	return conn.Request(ctx, req, grantApproved)
+	resp, err := conn.Request(ctx, req)
+	if err != nil && conn.Closed() {
+		c.evictRemoteConn(targetHostID, conn)
+	}
+	return resp, err
+}
+
+// directTicketBody 组装直连票据请求：open 票据 connID 为空时必须省略 connection_id，
+// 否则服务端把非空指针指向空串并按非法 ID 拒绝。
+func directTicketBody(pcID, fp, connID, sessionID, agentID, callerHostID string) map[string]any {
+	body := map[string]any{"pc_id": pcID, "fingerprint": fp}
+	if connID != "" {
+		body["connection_id"] = connID
+	}
+	if sessionID != "" {
+		body["session_id"] = sessionID
+	}
+	if agentID != "" {
+		body["agent_id"] = agentID
+	}
+	if callerHostID != "" {
+		body["caller_host_id"] = callerHostID
+	}
+	return body
+}
+
+// remoteToolConn 缓存项绑定创建它的 rtc.Service：换钥重建或 stopRTC 后旧 svc 的 conn 一律不复用。
+type remoteToolConn struct {
+	svc  *rtc.Service
+	conn *rtc.ToolConn
+}
+
+func (c *Client) clearRemoteConns(svc *rtc.Service) {
+	c.rtcConnsMu.Lock()
+	for target, entry := range c.rtcConns {
+		if entry.svc == svc {
+			delete(c.rtcConns, target)
+		}
+	}
+	c.rtcConnsMu.Unlock()
+}
+
+func (c *Client) evictRemoteConn(targetHostID string, conn *rtc.ToolConn) {
+	c.rtcConnsMu.Lock()
+	if entry, ok := c.rtcConns[targetHostID]; ok && entry.conn == conn {
+		delete(c.rtcConns, targetHostID)
+	}
+	c.rtcConnsMu.Unlock()
 }
 
 func (c *Client) getOrOpenRemoteConn(ctx context.Context, targetHostID string) (*rtc.ToolConn, error) {
-	c.rtcConnsMu.Lock()
-	if c.rtcConns == nil {
-		c.rtcConns = map[string]*rtc.ToolConn{}
-	}
-	conn := c.rtcConns[targetHostID]
-	c.rtcConnsMu.Unlock()
-	if conn != nil {
-		// 快速探活：channel 仍 open 则直接复用（失败请求上层重试一次）
-		return conn, nil
-	}
-	if err := c.startRTC(); err != nil {
+	svc, err := c.ensureRTC()
+	if err != nil {
 		return nil, err
 	}
-	c.rtcMu.RLock()
-	svc := c.rtcSvc
-	c.rtcMu.RUnlock()
-	if svc == nil {
-		return nil, fmt.Errorf("RTC service unavailable")
+	c.rtcConnsMu.Lock()
+	cached := c.rtcConns[targetHostID]
+	c.rtcConnsMu.Unlock()
+	if cached.conn != nil && cached.svc == svc && !cached.conn.Closed() {
+		return cached.conn, nil
 	}
 	sessionID := execution.SessionFromContext(ctx)
+	agentID := execution.AgentFromContext(ctx)
 	platformHost := strings.TrimRight(c.options().Host, "/")
 	opened, err := svc.OpenTools(ctx, rtc.DialOptions{
 		TargetHostID: targetHostID,
@@ -263,10 +300,7 @@ func (c *Client) getOrOpenRemoteConn(ctx context.Context, targetHostID string) (
 			if err != nil {
 				return "", err
 			}
-			body, _ := json.Marshal(map[string]any{
-				"pc_id": pcID, "fingerprint": fp, "connection_id": connID,
-				"session_id": sessionID, "caller_host_id": c.hostID,
-			})
+			body, _ := json.Marshal(directTicketBody(pcID, fp, connID, sessionID, agentID, c.hostID))
 			req, err := http.NewRequestWithContext(gctx, http.MethodPost, platformHost+"/api/hosts/"+targetHostID+"/direct-tickets", bytes.NewReader(body))
 			if err != nil {
 				return "", err
@@ -295,10 +329,13 @@ func (c *Client) getOrOpenRemoteConn(ctx context.Context, targetHostID string) (
 		return nil, err
 	}
 	c.rtcConnsMu.Lock()
-	if old := c.rtcConns[targetHostID]; old != nil {
+	if c.rtcConns == nil {
+		c.rtcConns = map[string]remoteToolConn{}
+	}
+	if old := c.rtcConns[targetHostID].conn; old != nil && old != opened {
 		_ = old.Close()
 	}
-	c.rtcConns[targetHostID] = opened
+	c.rtcConns[targetHostID] = remoteToolConn{svc: svc, conn: opened}
 	c.rtcConnsMu.Unlock()
 	return opened, nil
 }

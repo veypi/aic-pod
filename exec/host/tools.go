@@ -170,7 +170,7 @@ func (c *Client) HandleNATS(ctx context.Context, subject string, data []byte) pr
 		return protocol.Reply(protocol.ToolProtocol, r.Request.ID, nil, protocol.Fail("unauthorized", "Duplicate nonce"))
 	}
 	// Origin 是会话归属的签名元数据；GrantApproved 是服务端审批事实。
-	caller := protocol.Caller{Subject: r.Caller, ConnectionID: "nats:" + r.Caller, Origin: r.Origin, Scope: r.Scope, GrantApproved: r.GrantApproved, ExpiresAt: localNow.Add(time.UnixMilli(r.AuthorizationUntil).Sub(platformNow))}
+	caller := protocol.Caller{Subject: r.Caller, ConnectionID: "nats:" + r.Caller, Origin: r.Origin, AgentID: r.AgentID, Scope: r.Scope, GrantApproved: r.GrantApproved, ExpiresAt: localNow.Add(time.UnixMilli(r.AuthorizationUntil).Sub(platformNow))}
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	if isRelay {

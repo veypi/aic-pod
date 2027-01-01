@@ -34,8 +34,8 @@ aic-pod 是 AIC 平台的设备端客户端仓：通过 NATS WebSocket（以及�
 
 当前版本线（`v0.14.0`）**统一了协议标签命名且不含兼容层**，升级前务必理解三组互不混淆的标识（详细字段定义见 [docs/reference/hosts-tools.md](docs/reference/hosts-tools.md)）：
 
-1. **工具信封协议标签统一为 `ToolProtocol`（当前 `"aic/1"`）**：NATS 内层 `Request.protocol` 与 `Response.protocol`、RTC 工具帧、HTTP proxy 与 Web 前端全部共用这个值，NATS HMAC 签名前缀同步变为 `"aic/1\n"`。旧的 `"hosts_nats/3"` / `"hosts_rtc/3"` 标签与常量已删除。RTC DataChannel 通道名仍叫 `aic-tools`（通道名不等于信封 `protocol` 字段值）。
-2. **接入协议版本门禁（CONNECT `name` + 完整版本标签）**：版本常量 `ConnectProtocolVersion` 直接存完整标签（当前 `"aic/1"`），客户端 CONNECT `name` 为 `"aic/<数字版本>/<instance>"`（当前 `aic/1/<host_id>`）。服务端在鉴权阶段按点分数字段数值比较要求 `client >= min`——未来服务端最低要求改为 `"aic/1.1"` 时，旧 `aic/1` 客户端会被拒连，而 `aic/1.1` / `aic/1.2` 等 `>=` 客户端可接入并继续使用同族信封 `ToolProtocol = "aic/1"` 互签。`client_version` 软件版本只展示，`MinPodVersion` 已删除。
+1. **工具信封协议标签统一为 `ToolProtocol`（当前 `"aic/1"`）**：NATS 内层 `Request.protocol` 与 `Response.protocol`、RTC 工具帧、HTTP proxy 与 Web 前端全部共用这个值，NATS HMAC 签名前缀同步变为 `"aic/1\n"`。旧的 `"hosts_nats/3"` / `"hosts_rtc/3"` 标签与常量已删除。RTC DataChannel 标签与信封 `protocol` 统一为 `aic_rtc/1`。
+2. **接入协议版本门禁（CONNECT `name` + 完整版本标签）**：版本常量 `ConnectProtocolVersion` 直接存完整标签（当前 `"aic/1"`），客户端 CONNECT `name` 为 `"<label>/<instance>"`（当前 `aic/1/<host_id>`）。服务端在鉴权阶段按点分数字段数值比较要求 `client >= min`——当服务端最低要求抬到更高标签（如 `"aic/1.2"`）时，低于该标签的旧客户端会被拒连，而同族 `ToolProtocol = "aic/1"` 内满足 `client >= min` 的客户端可继续互签。`client_version` 软件版本只展示，`MinPodVersion` 已删除。
 3. **近场 BLE 外层配置协议改名 `aic_nearby/1`**：本地蓝牙配网/中继外层帧的 `protocol` 用 `NearbyProtocol = "aic_nearby/1"`（原 `hosts_nearby/1`）；内层被转发的工具请求/响应仍用 `ToolProtocol`（`"aic/1"`）。
 
 **升级提示与上线顺序要求**：

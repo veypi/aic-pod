@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,9 +20,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/veypi/aic-pod/core/cfg"
-	"github.com/veypi/aic-pod/core/creds"
 	"github.com/veypi/aic-pod/core/nearby"
-	"github.com/veypi/aic-pod/core/protocol"
 	"github.com/veypi/vigo/logv"
 )
 
@@ -47,7 +46,6 @@ func hostCapabilities() map[string]bool {
 		"share":         false,
 		"clipboard":     true,
 		"files":         true,
-		"pageStorage":   true,
 		"notify":        true,
 		"external":      true,
 		"deeplink":      false,
@@ -80,8 +78,6 @@ func desktopScript(p preferences, boot *tabSessionBoot) string {
 // Host 是平台页可调用的 App 能力（window.aicHost v1 的 Go 侧，见 bridge.js）。
 // 页面被信任（TrustedOrigins）后才能调用，所以只绑定 Host 与 Desktop 两个服务。
 type Host struct {
-	pages *pageStorage
-
 	mu          sync.Mutex
 	prefs       preferences
 	web         *mygo.Session
@@ -93,8 +89,8 @@ type Host struct {
 	toolStreams *hostToolStreamTable
 }
 
-func newHost(pages *pageStorage, prefs preferences) *Host {
-	return &Host{pages: pages, prefs: prefs, emit: broadcastPreference, nearby: newNearbyController(), toolStreams: newHostToolStreamTable()}
+func newHost(prefs preferences) *Host {
+	return &Host{prefs: prefs, emit: broadcastPreference, nearby: newNearbyController(), toolStreams: newHostToolStreamTable()}
 }
 
 func broadcastPreference(kind, value string) {
@@ -164,6 +160,12 @@ func (h *Host) Call(method string, params json.RawMessage) (result any, err erro
 			return nil, err
 		}
 		return hostToolExec(p.Target, p)
+	case "host_fs_call":
+		var p hostFSParams
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		return hostFSCall(p)
 	case "host_stream_open":
 		return h.hostStreamOpen(params)
 	case "host_stream_send":
@@ -256,12 +258,6 @@ func (h *Host) Call(method string, params json.RawMessage) (result any, err erro
 	return nil, fmt.Errorf("unsupported aicHost method: %s", method)
 }
 
-// FS 分发 aicHost.fs 的方法名；args 是页面侧传的位置参数（JSON 数组）。
-func (h *Host) FS(method string, args []json.RawMessage) (any, error) {
-	h.note("fs." + method)
-	return h.pages.call(method, args)
-}
-
 // note 第一次被调用时记一行：桥确实接通了（排查「页面为什么走纯 Web 降级」）。
 func (h *Host) note(method string) {
 	h.mu.Lock()
@@ -320,9 +316,9 @@ func (h *Host) filesPick(params json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	id, err := deviceID()
-	if err != nil {
-		return nil, err
+	id := h.getHostID()
+	if id == "" {
+		return nil, errors.New("本机 Host 尚未就绪，无法生成 /fs 引用")
 	}
 	refs := make([]string, 0, len(paths))
 	for _, path := range paths {
@@ -331,17 +327,19 @@ func (h *Host) filesPick(params json.RawMessage) (any, error) {
 	return refs, nil
 }
 
-// filesSave 把一个 /fs 引用另存到用户选的位置：page 存储读本机，其余走平台 raw 文件接口。
+// filesSave 另存文件：cloud 引用走平台 raw HTTP 流式下载；host/web_ 文件由前端经统一 $fs 读出真实字节后以 data_base64 传入。
+// （绝不 HTTP GET /fs/{host_id}——非 cloud 的 /fs 路由是 SPA 壳 HTML。）
 func (h *Host) filesSave(params json.RawMessage) (any, error) {
 	var p struct {
-		Name   string `json:"name"`
-		Source string `json:"source"`
+		Name       string  `json:"name"`
+		Source     string  `json:"source"`
+		DataBase64 *string `json:"data_base64"`
 	}
 	if err := decode(params, &p); err != nil {
 		return nil, err
 	}
-	if p.Source == "" {
-		return nil, errors.New("files_save: 缺少 source")
+	if p.Source == "" && p.DataBase64 == nil {
+		return nil, errors.New("files_save: 缺少 source 或 data_base64")
 	}
 	target, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: h.window(), DefaultPath: defaultSavePath(p.Name)})
 	if err != nil {
@@ -350,33 +348,38 @@ func (h *Host) filesSave(params json.RawMessage) (any, error) {
 	if target == "" {
 		return map[string]any{"ok": false}, nil // 用户取消
 	}
-	body, err := h.fetchRef(p.Source)
-	if err != nil {
-		return nil, err
+	var reader io.ReadCloser
+	if p.DataBase64 != nil {
+		if len(*p.DataBase64) > 96<<20 {
+			return nil, errors.New("files_save: data_base64 超过 64MB 上限")
+		}
+		b, err := base64.StdEncoding.DecodeString(*p.DataBase64)
+		if err != nil {
+			return nil, fmt.Errorf("files_save: data_base64 解码失败: %w", err)
+		}
+		reader = io.NopCloser(bytes.NewReader(b))
+	} else {
+		reader, err = h.fetchCloudRef(p.Source)
+		if err != nil {
+			return nil, err
+		}
 	}
-	defer body.Close()
+	defer reader.Close()
 	f, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	if _, err := io.Copy(f, body); err != nil {
+	if _, err := io.Copy(f, reader); err != nil {
 		return nil, err
 	}
 	return map[string]any{"ok": true, "path": target}, nil
 }
 
-// fetchRef 取 /fs 引用的字节流。
-func (h *Host) fetchRef(ref string) (io.ReadCloser, error) {
-	if rest, ok := strings.CutPrefix(ref, "/fs/page"); ok {
-		b, err := h.pages.readFile(rest)
-		if err != nil {
-			return nil, err
-		}
-		return io.NopCloser(bytes.NewReader(b)), nil
-	}
-	if !strings.HasPrefix(ref, "/fs/") {
-		return nil, fmt.Errorf("files_save: 不支持的来源：%q", ref)
+// fetchCloudRef 取 /fs/cloud/... 引用的字节流（平台 raw handler）。
+func (h *Host) fetchCloudRef(ref string) (io.ReadCloser, error) {
+	if !strings.HasPrefix(ref, "/fs/cloud/") {
+		return nil, fmt.Errorf("files_save: 非 cloud 来源请由前端经 $fs 读取后传 data_base64: %q", ref)
 	}
 	web := h.session()
 	if web == nil {
@@ -386,7 +389,6 @@ func (h *Host) fetchRef(ref string) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	// raw 文件接口：Accept 不含 text/html 即不回落到壳。
 	req.Header.Set("Accept", "application/octet-stream")
 	req.Header.Set("x-no-fallback", "1")
 	cookies, err := web.Cookies.List(mygo.CookieFilter{URL: cfg.Global.HomeURL()})
@@ -416,15 +418,6 @@ func defaultSavePath(name string) string {
 		return name
 	}
 	return filepath.Join(home, "Downloads", filepath.Base(name))
-}
-
-// deviceID 取本机设备 id（host_id）；未绑定时报错——没有设备就无从谈起 /fs 引用。
-func deviceID() (string, error) {
-	c, err := protocol.ParseDeviceCredential(creds.Current())
-	if err != nil {
-		return "", errors.New("设备未绑定，无法解析 /fs 引用")
-	}
-	return c.HostID, nil
 }
 
 // decode 解析可选的 JSON 入参（null / 空视为零值）。

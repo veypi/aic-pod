@@ -50,7 +50,7 @@ func (p *peer) toolCaller() (protocol.Caller, error) {
 			return current.until
 		}
 		return time.Time{}
-	}, Subject: lease.subject, ConnectionID: lease.connectionID, Origin: lease.sessionID, ExpiresAt: lease.until, Check: func(ctx context.Context) error {
+	}, Subject: lease.subject, ConnectionID: lease.connectionID, Origin: lease.sessionID, AgentID: lease.agentID, ExpiresAt: lease.until, Check: func(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -100,7 +100,6 @@ func (p *peer) toolsChannel(dc *webrtc.DataChannel) {
 			fail(err)
 			return
 		}
-		caller.GrantApproved = r.GrantApproved
 		invoke := func() {
 			response := p.s.cfg.Dispatch(p.ctx, caller, *r.Tool)
 			raw, err := json.Marshal(response)

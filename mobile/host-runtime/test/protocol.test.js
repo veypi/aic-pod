@@ -73,6 +73,18 @@ test("NatsVerify matches Go HTML-escaped canonical JSON (script with < > & U+202
   await natsVerify("test-escape-k-tool", HOST_ID, env.subject, env, 1767200000000);
 });
 
+test("NatsVerify and natsSign match Go vector carrying agent_id", async () => {
+  const vecKTool = "mtqcsOOgw8OVZi6R-m5lP91zocaLGwSAC5BjacVSsg8"; // 与 esp/tests/testdata_vectors.h 的 AIC_TEST_KTOOL 同源
+  const obj = JSON.parse('{"host_id":"0123456789abcdef0123456789abcdef0001","subject":"u.0123456789abcdef0123456789abcdef.hdn.0123456789abcdef0123456789abcdef0001.tools.req","caller":"0123456789abcdef0123456789abcdef","origin":"sess_agent_1","agent_id":"agent-001","authorization_until_ms":1798361800000,"nonce":"nonce-agent-007","deadline_ms":1798360060000,"request":{"protocol":"aic/1","request_id":"req-agent-1","action":"exec","exec":{"script":"echo $AIC_AGENTID","wait_ms":5000},"timeout_ms":10000},"signature":"7bJxyqTgfOxDqvkyGS0g67kRy4zVQLJ7lYmUUL6UDB4"}');
+  const env = decodeEnvelopeBytes(JSON.stringify(obj));
+  const now = 1798360000000;
+  await natsVerify(vecKTool, HOST_ID, obj.subject, env, now);
+  const resigned = await natsSign(vecKTool, obj);
+  assert.equal(resigned.signature, obj.signature);
+  await assert.rejects(natsVerify(vecKTool, HOST_ID, obj.subject, { ...env, agent_id: "agent-002" }, now), /signature/i);
+  await assert.rejects(natsVerify(vecKTool, HOST_ID, obj.subject, { ...env, agent_id: "bad id" }, now), /unauthorized|validity/i);
+});
+
 test("NatsRelayVerify binds child target and parent route", async () => {
   const child = HOST_ID.slice(0, -4) + "0002";
   const unsigned = {

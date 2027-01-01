@@ -72,7 +72,6 @@ type hostExecParams struct {
 	Workdir   string `json:"workdir,omitempty"`
 	Stdin     string `json:"stdin,omitempty"`
 	TimeoutMS int64  `json:"timeout_ms,omitempty"`
-	NoSandbox bool   `json:"nosandbox,omitempty"`
 }
 
 // hostToolExec 由 Host.Call("host_tool_exec") 调用：返回 {result} 或 {fault}，由页面侧组装 execCall 语义。
@@ -95,16 +94,62 @@ func hostToolExec(target string, params hostExecParams) (map[string]any, error) 
 		Action:    protocol.ActionExec,
 		TimeoutMS: timeoutMS,
 		Exec: &protocol.ExecPayload{
-			Script:    params.Script,
-			Workdir:   params.Workdir,
-			Stdin:     params.Stdin,
-			NoSandbox: params.NoSandbox,
-			WaitMS:    waitMS,
+			Script:  params.Script,
+			Workdir: params.Workdir,
+			Stdin:   params.Stdin,
+			WaitMS:  waitMS,
 		},
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMS+10000)*time.Millisecond)
 	defer cancel()
-	resp, err := client.CallHost(ctx, target, req, false)
+	resp, err := client.CallHost(ctx, target, req)
+	if err != nil {
+		return map[string]any{"fault": protocol.AsFault(err)}, nil
+	}
+	if resp.Error != nil {
+		return map[string]any{"fault": resp.Error}, nil
+	}
+	return map[string]any{"result": resp.Result}, nil
+}
+
+type hostFSParams struct {
+	Target    string         `json:"target"`
+	Method    string         `json:"method"`
+	Args      map[string]any `json:"args"`
+	TimeoutMS int64          `json:"timeout_ms,omitempty"`
+}
+
+// hostFSCall 由 Host.Call("host_fs_call") 调用：走统一 Client.CallHost 的 typed fs 方法
+// （本机目标本地 HandleTool，远端走 aic_rtc/1），页面不感知传输。
+func hostFSCall(p hostFSParams) (map[string]any, error) {
+	client := host.CurrentClient()
+	if client == nil {
+		return map[string]any{"fault": protocol.Fail("unavailable", "本机 Host 尚未连接（请先登录并确认本机已上线）")}, nil
+	}
+	if p.Method == "" || p.Method == "text" {
+		return map[string]any{"fault": protocol.Fail("invalid_argument", "host_fs_call requires a typed fs method")}, nil
+	}
+	if p.Args == nil {
+		p.Args = map[string]any{}
+	}
+	rawArgs, err := json.Marshal(p.Args)
+	if err != nil {
+		return map[string]any{"fault": protocol.AsFault(err)}, nil
+	}
+	timeoutMS := p.TimeoutMS
+	if timeoutMS <= 0 {
+		timeoutMS = 30000
+	}
+	req := protocol.Request{
+		Protocol:  protocol.ToolProtocol,
+		ID:        protocol.NewID("r_"),
+		Action:    protocol.ActionFS,
+		TimeoutMS: timeoutMS,
+		FS:        &protocol.FSInvocation{Method: p.Method, Args: rawArgs},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMS+10000)*time.Millisecond)
+	defer cancel()
+	resp, err := client.CallHost(ctx, p.Target, req)
 	if err != nil {
 		return map[string]any{"fault": protocol.AsFault(err)}, nil
 	}

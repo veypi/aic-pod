@@ -314,7 +314,7 @@ static int emit_request_obj(const aic_json_node_t *req, aic_jw_t *w) {
 int aic_nats_preimage_from_root(const aic_json_node_t *root, aic_jw_t *out,
                                 char *err, size_t err_cap) {
     static const char *const allowed[] = {
-        "host_id", "relay_host_id", "subject", "caller", "origin", "scope", "authorization_until_ms",
+        "host_id", "relay_host_id", "subject", "caller", "origin", "agent_id", "scope", "authorization_until_ms",
         "grant_approved", "nonce", "deadline_ms", "request", "signature",
     };
     if (!root || root->type != AIC_JSON_OBJ) { set_err(err, err_cap, "envelope must be JSON object"); return 0; }
@@ -327,6 +327,7 @@ int aic_nats_preimage_from_root(const aic_json_node_t *root, aic_jw_t *out,
              emit_str_field(root, "subject", out, &first, 0) &&
              emit_str_field(root, "caller", out, &first, 0) &&
              emit_str_omitempty(root, "origin", out, &first) &&
+             emit_str_omitempty(root, "agent_id", out, &first) &&
              emit_str_omitempty(root, "scope", out, &first) &&
              emit_int_field(root, "authorization_until_ms", out, &first, 0);
     if (ok) {

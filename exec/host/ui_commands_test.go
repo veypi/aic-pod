@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/veypi/aic-pod/core/cfg"
 	"github.com/veypi/vsh/commands"
 )
 
@@ -80,6 +81,27 @@ func TestUITabsAndScriptCommands(t *testing.T) {
 	}
 	if got[3].TabID != 3 || got[3].Script != "return 7" {
 		t.Fatalf("unexpected req[3]: %+v", got[3])
+	}
+}
+
+func TestUICommandCarriesExecIdentityFromContext(t *testing.T) {
+	saved := cfg.Global
+	cfg.Global = cfg.NewOptions()
+	t.Cleanup(func() { cfg.Global = saved })
+	c, _ := testClient(t)
+	var got UICommandRequest
+	c.uiHandler = func(ctx context.Context, req UICommandRequest) (string, error) {
+		got = req
+		return "ok", nil
+	}
+	caller := testCaller()
+	caller.AgentID = "agent_ui_1"
+	r := callTool(t, c, context.Background(), caller, execRequest("ui --script 'return 1'", 10000))
+	if r.Error != nil {
+		t.Fatalf("ui exec failed: %+v", r.Error)
+	}
+	if got.UserID != "owner" || got.SessionID != "s1" || got.AgentID != "agent_ui_1" {
+		t.Fatalf("UICommandRequest identity = %+v, want owner/s1/agent_ui_1", got)
 	}
 }
 

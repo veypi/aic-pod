@@ -93,7 +93,7 @@ func TestHostToHostDialAndRequest(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	resp, err := conn.Request(ctx, protocol.Request{ID: protocol.NewID("r_"), Action: protocol.ActionExec, Exec: &protocol.ExecPayload{Script: "hello"}}, false)
+	resp, err := conn.Request(ctx, protocol.Request{ID: protocol.NewID("r_"), Action: protocol.ActionExec, Exec: &protocol.ExecPayload{Script: "hello"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestHostToHostDialAndRequest(t *testing.T) {
 		t.Fatalf("unexpected fault: %+v", resp)
 	}
 	// 再发一次，验证连接可复用
-	resp2, err := conn.Request(ctx, protocol.Request{ID: protocol.NewID("r_"), Action: protocol.ActionExec, Exec: &protocol.ExecPayload{Script: "second"}}, false)
+	resp2, err := conn.Request(ctx, protocol.Request{ID: protocol.NewID("r_"), Action: protocol.ActionExec, Exec: &protocol.ExecPayload{Script: "second"}})
 	if err != nil || resp2.Error != nil {
 		t.Fatalf("second call failed: %v %+v", err, resp2)
 	}
@@ -116,7 +116,7 @@ func TestHostToHostDialAndRequest(t *testing.T) {
 		t.Fatalf("expected 1 renewal ticket fetch, got %d", renewed.Load())
 	}
 	// 取消请求分发
-	cancelResp, err := conn.Request(ctx, protocol.Request{ID: protocol.NewID("r_"), Action: protocol.ActionCancel, CancelID: "some_req"}, false)
+	cancelResp, err := conn.Request(ctx, protocol.Request{ID: protocol.NewID("r_"), Action: protocol.ActionCancel, CancelID: "some_req"})
 	if err != nil || cancelResp.Error != nil {
 		t.Fatalf("cancel failed: %v %+v", err, cancelResp)
 	}

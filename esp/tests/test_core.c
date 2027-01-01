@@ -88,7 +88,7 @@ static void test_sign_and_verify_vectors(void) {
 
         /* Also directly verify preimage byte equality for valid canonical vectors */
         aic_json_node_t *root = NULL;
-        if (i < 4) {
+        if (v->expect_ok) {
             if (!aic_json_parse(v->wire_json, strlen(v->wire_json), &parse_arena, &root, err, sizeof(err))) {
                 fprintf(stderr, "JSON parse failed on %s: %s\njson=%s\n", v->name, err, v->wire_json);
                 exit(1);

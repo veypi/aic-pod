@@ -77,11 +77,10 @@ npm test && npm run build
 
 协议以 [`docs/reference/client-bridge.md`](../../docs/reference/client-bridge.md) 为准。iOS `AicHostBridge.swift` 注入：
 
-- `capabilities`：`auth: true`、`accountDelete: true`、`settings: true`、`screenshot: true`、`nearby: true`、`pageStorage: true`、`theme: true`、`locale: true`；`share/clipboard/files/notify/external/deeplink` 当前均为 `false`。
+- `capabilities`：`auth: true`、`accountDelete: true`、`settings: true`、`screenshot: true`、`nearby: true`、`theme: true`、`locale: true`；`share/clipboard/files/notify/external/deeplink` 当前均为 `false`。
 - `aicHost.call` 已处理：`app_info`、`auth_state`、`auth_refresh`、`auth_sign_out`、`auth_open_login`、`account_delete`、`settings_open`、`screenshot`（`WKWebView.takeSnapshot` PNG data URL）、`theme_get/set`、`locale_get/set`、`page_error`、`tab_session_save`、`nearby_scan`、`nearby_configure`、`nearby_detach`。
 - 便捷子对象：
-  - `aicHost.nearby.scan(timeout)` / `configure(params)` / `detach(hostID)`（对应上述 `nearby_*` 调用）；
-  - `aicHost.fs.*`（对应原生 `fs_stat` / `fs_list` 等 10 个 PageFS 原语，落盘在 App 沙盒 `Library/Application Support/page_storage/`，不按账号/服务器分目录）。
+  - `aicHost.nearby.scan(timeout)` / `configure(params)` / `detach(hostID)`（对应上述 `nearby_*` 调用）。
 - 事件：`auth.changed`、`navigate` 以及偏好同步的 `theme.changed`/`locale.changed`；关键状态变化后前端仍会重读校准。
 
 **不要混淆**：日历增删改查（`calendar_*`）与电池/设备信息等原生方法属于**隐藏 WebView 的 JS Host 原生桥**（`window.aicMobileHost` ↔ `invoke.method`，见 `mobile-host.md`），不是工作区 `window.aicHost.call` 的方法。

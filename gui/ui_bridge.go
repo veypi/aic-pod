@@ -26,9 +26,20 @@ func workspaceUICommandHandler(ctx context.Context, req host.UICommandRequest) (
 		code = fmt.Sprintf("const u = globalThis.aicHost && globalThis.aicHost.ui; if (!u || typeof u.tabs !== 'function') { throw new Error('window.aicHost.ui bridge is not ready on workspace page'); }\nreturn JSON.stringify(await u.tabs(%s));", string(tabJSON))
 	} else {
 		scriptJSON, _ := json.Marshal(req.Script)
+		ctxObj := map[string]string{}
+		if req.UserID != "" {
+			ctxObj["userId"] = req.UserID
+		}
+		if req.SessionID != "" {
+			ctxObj["sessionId"] = req.SessionID
+		}
+		if req.AgentID != "" {
+			ctxObj["agentId"] = req.AgentID
+		}
+		ctxJSON, _ := json.Marshal(ctxObj)
 		code = fmt.Sprintf(
-			"const u = globalThis.aicHost && globalThis.aicHost.ui; if (!u || typeof u.exec !== 'function') { throw new Error('window.aicHost.ui bridge is not ready on workspace page'); }\nreturn await u.exec(%s, %s);",
-			string(tabJSON), string(scriptJSON),
+			"const u = globalThis.aicHost && globalThis.aicHost.ui; if (!u || typeof u.exec !== 'function') { throw new Error('window.aicHost.ui bridge is not ready on workspace page'); }\nreturn await u.exec(%s, %s, %s);",
+			string(tabJSON), string(scriptJSON), string(ctxJSON),
 		)
 	}
 	res, err := win.Page().EvalContext(ctx, code)

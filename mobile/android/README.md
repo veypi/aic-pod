@@ -35,7 +35,7 @@ mobile/android/
 
 统一协议见 [`docs/reference/client-bridge.md`](../../docs/reference/client-bridge.md)。Android 当前注入：
 
-- `window.aicHost`：`version: 1`、`platform: "android"`、`capabilities`（`auth: true, accountDelete: true`，`settings/share/clipboard/files/notify/external/deeplink/theme/locale` 均为 `false`；**不声明** `pageStorage`、`nearby`、`screenshot`）、`preferences`、`call(method, params)`、`on(event, handler)`、`off(event, handler)`。`window.aicHost.fs` / `nearby` 子对象不提供。
+- `window.aicHost`：`version: 1`、`platform: "android"`、`capabilities`（`auth: true, accountDelete: true`，`settings/share/clipboard/files/notify/external/deeplink/theme/locale` 均为 `false`；**不声明** `nearby`、`screenshot`）、`preferences`、`call(method, params)`、`on(event, handler)`、`off(event, handler)`。`window.aicHost.nearby` 子对象不提供。
 - 原生 `call` switch 实际处理：`app_info`、`auth_state`、`auth_refresh`、`auth_sign_out`、`auth_open_login`、`account_delete`、`page_error`（其它方法如 `settings_open` 明确返回 `unsupported aicHost method` 错误）。
 - 事件通道支持 `on`/`off` 订阅；原生侧调用方在登录/切服等关键动作后应主动重读 `auth_state`（平台适配层也会刷新 Cookie）。
 

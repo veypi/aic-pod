@@ -17,6 +17,7 @@ type Caller struct {
 	Subject       string
 	ConnectionID  string
 	Origin        string
+	AgentID       string
 	GrantApproved bool
 	ExpiresAt     time.Time
 	// Check is supplied by the authenticated adapter, never decoded from tool args.

@@ -92,10 +92,10 @@ type Client struct {
 	allowUnsigned   bool   // 会话模式 true：tools.req 走平台专属 ACL 免 HMAC；零值 false 默认强制验签
 	natsTokenFn     func(context.Context) (string, error)
 	bearerFn        TokenProvider
-	rtcPubMu        sync.Mutex
-	rtcPubKey       []byte
+	rtcPubKey       []byte // 当前 rtcSvc 使用的平台验签公钥（rtcMu 守卫）
+	rtcEpoch        uint64 // stopRTC 递增；startRTC 锁外拉公钥后据此丢弃过期结果（rtcMu 守卫）
 	rtcConnsMu      sync.Mutex
-	rtcConns        map[string]*rtc.ToolConn
+	rtcConns        map[string]remoteToolConn
 	uiMu            sync.RWMutex
 	uiHandler       UICommandHandler
 	replay          *replayCache
@@ -338,38 +338,68 @@ func (c *Client) Close() error {
 // ---- RTC 直连应答（2026-09-10，libs/rtc） ----
 
 // startRTC 启动 RTC 应答服务：对称信令向对端 rtc.in 发布，票据由平台 Ed25519 私钥
-// 签发、本端用平台公钥验签（不依赖静态 client_secret）。幂等（重连不重复启动）。
+// 签发、本端用平台公钥验签（不依赖静态 client_secret）。公钥未变时幂等复用；
+// 平台重启换钥（如未配固定 issuer_seed 时随机密钥）后，重连自动换用新公钥重建服务。
 func (c *Client) startRTC() error {
 	c.rtcMu.Lock()
-	defer c.rtcMu.Unlock()
-	if c.rtcSvc != nil {
-		return nil
+	epoch := c.rtcEpoch
+	c.rtcMu.Unlock()
+
+	pub, fetchErr := fetchRTCTicketPublicKey(resolveProtocolInfoURL(c.options().Host))
+	if fetchErr != nil {
+		c.rtcMu.RLock()
+		hasSvc := c.rtcSvc != nil
+		c.rtcMu.RUnlock()
+		if hasSvc {
+			c.logf("rtc ticket pubkey refresh failed, keep current service: %v", fetchErr)
+			return nil
+		}
+		return fetchErr
 	}
-	pub, err := c.ticketPublicKey()
-	if err != nil {
-		return err
+	c.rtcMu.Lock()
+	if c.rtcEpoch != epoch {
+		c.rtcMu.Unlock()
+		return fmt.Errorf("rtc start superseded by concurrent stop")
+	}
+	if c.rtcSvc != nil && string(c.rtcPubKey) == string(pub) {
+		c.rtcMu.Unlock()
+		return nil
 	}
 	svc, err := rtc.New(c.newRTCConfig(pub))
 	if err != nil {
+		c.rtcMu.Unlock()
 		return err
 	}
+	old := c.rtcSvc
 	c.rtcSvc = svc
+	c.rtcPubKey = append([]byte(nil), pub...)
+	c.rtcMu.Unlock()
+	if old != nil {
+		old.Close()
+		c.clearRemoteConns(old)
+	}
 	return nil
 }
 
-// ticketPublicKey 拉取并缓存平台 Ed25519 票据公钥。
-func (c *Client) ticketPublicKey() (ed25519.PublicKey, error) {
-	c.rtcPubMu.Lock()
-	defer c.rtcPubMu.Unlock()
-	if len(c.rtcPubKey) == ed25519.PublicKeySize {
-		return ed25519.PublicKey(c.rtcPubKey), nil
+// ensureRTC 返回当前可用的 rtcSvc：已有实例直接复用（外呼缓存未命中不再额外打 HTTP 拉公钥）；
+// 公钥轮换刷新只发生在 NATS 重连 startRTC 或本地尚无实例时。
+func (c *Client) ensureRTC() (*rtc.Service, error) {
+	c.rtcMu.RLock()
+	svc := c.rtcSvc
+	c.rtcMu.RUnlock()
+	if svc != nil {
+		return svc, nil
 	}
-	pub, err := fetchRTCTicketPublicKey(resolveProtocolInfoURL(c.options().Host))
-	if err != nil {
+	if err := c.startRTC(); err != nil {
 		return nil, err
 	}
-	c.rtcPubKey = append([]byte(nil), pub...)
-	return pub, nil
+	c.rtcMu.RLock()
+	svc = c.rtcSvc
+	c.rtcMu.RUnlock()
+	if svc == nil {
+		return nil, fmt.Errorf("RTC service unavailable")
+	}
+	return svc, nil
 }
 
 // newRTCConfig 装配 RTC 应答服务配置（抽出以便锁定关键接线）。
@@ -453,9 +483,12 @@ func (c *Client) stopRTC() {
 	c.rtcMu.Lock()
 	svc := c.rtcSvc
 	c.rtcSvc = nil
+	c.rtcPubKey = nil
+	c.rtcEpoch++
 	c.rtcMu.Unlock()
 	if svc != nil {
 		svc.Close()
+		c.clearRemoteConns(svc)
 	}
 }
 

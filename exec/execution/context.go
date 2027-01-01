@@ -9,6 +9,8 @@ import (
 // cloud 多用户进程不可用进程级并集——跨用户泄漏授权）。
 type netSessionKey struct{}
 
+type agentKey struct{}
+
 // ownerKey 把任务归属（用户身份）经 ctx 透传。
 type ownerKey struct{}
 
@@ -36,6 +38,12 @@ func OwnerFromContext(ctx context.Context) string {
 func SessionFromContext(ctx context.Context) string {
 	sid, _ := ctx.Value(netSessionKey{}).(string)
 	return sid
+}
+
+// AgentFromContext 返回平台注入的 Agent id（无注入 = 空串），只取自认证信封与 ExecRequest。
+func AgentFromContext(ctx context.Context) string {
+	id, _ := ctx.Value(agentKey{}).(string)
+	return id
 }
 
 // GrantApprovedFromContext 取本次执行的 grant 审批事实（默认 false）。

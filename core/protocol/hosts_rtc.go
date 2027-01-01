@@ -23,12 +23,13 @@ const RtcToolResponseLimit = 16 << 20
 const RtcToolResponseChunkSize = 16 << 10
 
 // Exactly one authentication or platform request per frame.
+// RtcRequest 是 aic_rtc/1 帧：只携带认证或工具载荷，不含 grant_approved。
+// 人工审批事实只能来自平台签名/平台专属发布的 NATS 信封，RTC 客户端不得自报审批。
 type RtcRequest struct {
-	Tool          *Request `json:"tool,omitempty"`
-	ID            string   `json:"id,omitempty"`
-	Auth          string   `json:"auth,omitempty"`
-	Ticket        string   `json:"ticket,omitempty"`
-	GrantApproved bool     `json:"grant_approved,omitempty"`
+	Tool   *Request `json:"tool,omitempty"`
+	ID     string   `json:"id,omitempty"`
+	Auth   string   `json:"auth,omitempty"`
+	Ticket string   `json:"ticket,omitempty"`
 }
 type RtcAuthResult struct {
 	ID     string `json:"id"`
@@ -37,13 +38,10 @@ type RtcAuthResult struct {
 }
 
 func (r RtcRequest) Validate() error {
-	if r.GrantApproved && (r.Tool == nil || r.Tool.Action != ActionExec) {
-		return Fail("invalid_argument", "Approval belongs to an exec request")
-	}
 	count := 0
 	if r.Auth != "" {
 		count++
-		if !ValidID(r.ID) || r.Ticket == "" || r.GrantApproved {
+		if !ValidID(r.ID) || r.Ticket == "" {
 			return Fail("invalid_argument", "Invalid authentication frame")
 		}
 	}

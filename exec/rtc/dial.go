@@ -221,6 +221,13 @@ func (t *ToolConn) Close() error {
 	return nil
 }
 
+// Closed 报告连接是否已关闭（供宿主侧出站连接池在复用缓存前校验）。
+func (t *ToolConn) Closed() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.closed
+}
+
 // ConnectionID 返回本次连接的认证租约 connection_id。
 func (t *ToolConn) ConnectionID() string {
 	t.mu.Lock()
@@ -280,13 +287,13 @@ func (t *ToolConn) authCall(ctx context.Context, id string, frame protocol.RtcRe
 }
 
 // Request 发送一个工具请求（exec/fs/cancel）并等待响应。
-// grantApproved 对应平台侧已审批事实（仅 exec 有效），由调用方按上层已完成的审批传入。
-func (t *ToolConn) Request(ctx context.Context, req protocol.Request, grantApproved bool) (*protocol.Response, error) {
+// RTC 直连不携带人工审批事实（GrantApproved 恒 false）。
+func (t *ToolConn) Request(ctx context.Context, req protocol.Request) (*protocol.Response, error) {
 	if req.ID == "" {
 		req.ID = protocol.NewID("r_")
 	}
 	req.Protocol = protocol.RtcToolProtocol
-	frame := protocol.RtcRequest{Tool: &req, GrantApproved: grantApproved}
+	frame := protocol.RtcRequest{Tool: &req}
 	if err := frame.Validate(); err != nil {
 		return nil, err
 	}

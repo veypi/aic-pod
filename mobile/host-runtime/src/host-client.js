@@ -11,6 +11,7 @@ import { deriveKTool } from "./crypto.js";
 import { FaultError, asFault, fsFault } from "./errors.js";
 import { JSScriptSandbox } from "./sandbox.js";
 import { TextFS } from "./fs-text.js";
+import { TypedFS } from "./fs-typed.js";
 
 const PRESENCE_INTERVAL_MS = 15000;
 const CLOCK_SYNC_INTERVAL_MS = 30 * 60 * 1000;
@@ -74,7 +75,9 @@ export class MobileHostClient {
     this.config = this.#normalizeConfig(config);
     this.identity = parseDeviceCredential(this.config.credential);
     this.kTool = await deriveKTool(this.identity.secret, this.identity.hostID);
-    this.textFS = new TextFS((method, params) => this.bridge.invoke(method, params), { workdir: "/" });
+    const nativeFS = (method, params) => this.bridge.invoke(method, params);
+    this.textFS = new TextFS(nativeFS, { workdir: "/" });
+    this.typedFS = new TypedFS(nativeFS, { workdir: "/" });
     this.retryMs = 2000;
     this.nextConnectAt = 0;
     this.#emitStatus("starting");
@@ -379,7 +382,7 @@ export class MobileHostClient {
         throw new FaultError("permission_denied", "File proxy only permits fs");
       }
       if (r.action === ActionExec) {
-        const out = await this.#runExec(r, { uid: env.caller, origin, grantApproved: !!env.grant_approved, deadlineLocal });
+        const out = await this.#runExec(r, { uid: env.caller, origin, agentId: env.agent_id || "", grantApproved: !!env.grant_approved, deadlineLocal });
         reply(replyOK(reqID, out));
       } else if (r.action === ActionFS) {
         const result = await this.#runFS(r.fs);
@@ -411,7 +414,7 @@ export class MobileHostClient {
     const bridgeCall = (method, params) => this.bridge.invoke(method, params, { timeoutMs: budget });
     const sandbox = this.sandboxFactory({
       bridgeCall,
-      identity: { userId: caller.uid, sessionId: caller.origin, stdin: p.stdin || "" },
+      identity: { userId: caller.uid, sessionId: caller.origin, agentId: caller.agentId || "", stdin: p.stdin || "" },
       timeoutMs: budget,
     });
     this.activeRuns.set(r.request_id, { sandbox, uid: caller.uid, origin: caller.origin });
@@ -429,10 +432,10 @@ export class MobileHostClient {
   }
 
   async #runFS(f) {
-    if (f.method !== "text") {
-      throw fsFault("unsupported", `structured fs method ${f.method} is not supported on mobile JS host`);
-    }
     if (!this.fsEnabled) throw fsFault("unsupported", "mobile fs capability is disabled");
+    if (f.method !== "text") {
+      return await this.typedFS.run(f.method, f.args);
+    }
     const res = await this.textFS.run(f.action, f.args);
     const attrs = {};
     for (const [k, v] of Object.entries(res.attrs || {})) attrs[k] = String(v);

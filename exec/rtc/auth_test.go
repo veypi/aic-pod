@@ -53,7 +53,7 @@ func TestPeerAdmitAndReplay(t *testing.T) {
 	svc, key := authTestService(t)
 	p1 := authTestPeer(svc, "pc_1")
 	p1.callerHostID = "host_caller"
-	ticket := sign(t, key, protocol.RtcTicket{HostID: "host_1", CallerHostID: "host_caller", UserID: "owner", PCID: "pc_1", Fingerprint: testFingerprint, SessionID: "s1"})
+	ticket := sign(t, key, protocol.RtcTicket{HostID: "host_1", CallerHostID: "host_caller", UserID: "owner", PCID: "pc_1", Fingerprint: testFingerprint, SessionID: "s1", AgentID: "agent_1"})
 	value, err := p1.admit(ticket, testFingerprint)
 	if err != nil {
 		t.Fatal(err)
@@ -72,8 +72,12 @@ func TestPeerAdmitAndReplay(t *testing.T) {
 	}
 	// 租约可读且绑定票据字段。
 	lease := p1.currentLease()
-	if lease == nil || lease.subject != "owner" || lease.sessionID != "s1" || lease.connectionID != value["connection_id"] {
+	if lease == nil || lease.subject != "owner" || lease.sessionID != "s1" || lease.agentID != "agent_1" || lease.connectionID != value["connection_id"] {
 		t.Fatalf("lease = %+v", lease)
+	}
+	tc, err := p1.toolCaller()
+	if err != nil || tc.AgentID != "agent_1" || tc.Origin != "s1" {
+		t.Fatalf("toolCaller = %+v, err=%v", tc, err)
 	}
 }
 

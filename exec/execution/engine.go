@@ -185,6 +185,7 @@ func (e *Engine) Registry() *commands.Registry { return e.reg }
 // ExecRequest 一次脚本执行。
 type ExecRequest struct {
 	SessionKey string // 会话键（cloud/host = sid）
+	AgentID    string // 平台 Agent id（无则空）
 	// Owner 任务归属的用户身份（cloud="u:"+uid 或 uid；host=host owner uid；
 	// 空=匿名共池）。bg 归属 = (Owner, SessionKey)。
 	Owner  string
@@ -251,6 +252,7 @@ func (e *Engine) Exec(ctx context.Context, req ExecRequest) (res *ExecResult, er
 	}
 	// 可信身份与审批事实注入 ctx（不从脚本可修改的 env 取授权信息）。
 	ctx = context.WithValue(ctx, netSessionKey{}, baseKey)
+	ctx = context.WithValue(ctx, agentKey{}, req.AgentID)
 	ctx = WithIdentity(ctx, req.Owner, req.GrantApproved)
 	ctx = context.WithValue(ctx, noSandboxKey{}, req.NoSandbox)
 	if req.WaitBudget > 0 {

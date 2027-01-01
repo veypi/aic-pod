@@ -29,7 +29,9 @@ type RtcTicket struct {
 	Fingerprint  string `json:"fingerprint"`
 	ConnectionID string `json:"connection_id,omitempty"`
 	// SessionID 绑定调用方会话 id（云端/上层归属事实，不能由脚本冒认）。
-	SessionID  string `json:"session_id,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	// AgentID 绑定调用方 Agent id（随租约进入被叫 caller.AgentID 与 AIC_AGENTID）。
+	AgentID    string `json:"agent_id,omitempty"`
 	ID         string `json:"jti"`
 	IssuedAt   int64  `json:"issued_at"`
 	ExpiresAt  int64  `json:"expires_at"`
@@ -128,6 +130,9 @@ func (t RtcTicket) validate(now time.Time) error {
 	}
 	if t.SessionID != "" && !ValidID(t.SessionID) {
 		return Fail("invalid_argument", "Invalid conversation identity")
+	}
+	if t.AgentID != "" && !ValidID(t.AgentID) {
+		return Fail("invalid_argument", "Invalid agent identity")
 	}
 	fp, err := NormalizeFingerprint(t.Fingerprint)
 	if err != nil || !bytes.Equal([]byte(fp), []byte(t.Fingerprint)) {

@@ -19,9 +19,9 @@
   - **不声明 `Mgmt`**（不开启 `/api/hosts/{id}/proxy` HTTP 文件代理；AI `exec`/`fs` 走标准 NATS 签名信封，protocol 为 `"aic/1"`）
 - 平台侧表现：
   - `host_list` 的 `caps` 列对 JS Host 显示 `fs,exec[js]`（不虚报 `commands/bg/grant/skill/mcp`），`type` 列显示 `ios`/`harmonyos`。
-  - **接入协议版本在 CONNECT 声明并按完整标签数值门禁 `client >= server.min`**：JS 客户端 `wsconnect` 的 `name` 传 `connectClientName(hostID)`（返回 `${CONNECT_PROTOCOL_VERSION}/${hostID}`，当前线上形如 `aic/1/<host_id>`，未来 `CONNECT_PROTOCOL_VERSION` 改为 `"aic/1.1"` 时线上即为 `aic/1.1/<host_id>`）。常量 `CONNECT_PROTOCOL_VERSION`（当前 `"aic/1"`）与 Go `protocol.ConnectProtocolVersion` 同义；门禁函数 `protocolVersionAtLeast` 与 `parseConnectProtocolVersion` 的返回/入参都使用带 `aic/` 前缀的完整标签（裸数字非法）。平台在鉴权阶段要求 `client >= min`：`min="aic/1.1"` 时客户端 `aic/1` 被拒，`aic/1.1`/`aic/1.2` 放行。平台不做软件版本门禁，`client_version` 原样写入 `hosts.version` 展示。
+  - **接入协议版本在 CONNECT 声明并按完整标签数值门禁 `client >= server.min`**：JS 客户端 `wsconnect` 的 `name` 传 `connectClientName(hostID)`（返回 `${CONNECT_PROTOCOL_VERSION}/${hostID}`，当前线上形如 `aic/1/<host_id>`）。常量 `CONNECT_PROTOCOL_VERSION`（当前 `"aic/1"`）与 Go `protocol.ConnectProtocolVersion` 同义；门禁函数 `protocolVersionAtLeast` 与 `parseConnectProtocolVersion` 的返回/入参都使用带 `aic/` 前缀的完整标签（裸数字非法）。平台在鉴权阶段要求 `client >= min`：`min="aic/1.1"` 时客户端 `aic/1` 被拒，`aic/1.1`/`aic/1.2` 放行。平台不做软件版本门禁，`client_version` 原样写入 `hosts.version` 展示。
   - `exec` 工具预检与执行：`ExecLang(hostID)=="js"` 时跳过 vsh `execution.Analyze`（JS 方言无脚本内 `grant` 命令），`Preflight` 与 `Run` 均拒绝 `nosandbox:true`。`exec.Spec` 与 `script`/`stdin` schema 已说明 `exec[js]` 脚本形态。
-  - 身份注入：`AIC_USERID` / `AIC_SESSIONID` / `AIC_STDIN` 为沙箱内字符串常量，来自已认证签名信封（非脚本参数）。
+  - 身份注入：`AIC_USERID` / `AIC_SESSIONID` / `AIC_AGENTID` / `AIC_STDIN` 为沙箱内字符串常量，来自已认证签名信封（`agent_id` 对应信封字段 `agent_id`），非脚本参数。
 
 ## 二、原生壳职责（Swift / ArkTS）
 
@@ -77,7 +77,7 @@ JS → 原生：
 **协议过旧确认与 `upgrade_required` 状态闭环**：
 
 - 触发条件：连接失败文本含 `protocol_upgrade_required` 标记，或属于凭证类连接错误时由 JS 用 `fetch(serverOrigin + "/api/link/protocol", {cache:"no-store"})`（5s 超时）查询公开端点。仅当返回的 `min_protocol_version` 通过 `isProtocolVersionLabel`（完整 `"aic/x.y"` 标签）且本地 `protocolVersionAtLeast(CONNECT_PROTOCOL_VERSION, minVer)` 为 false 时判升级；接口 404/超时/返回裸数字或坏格式一律返回 null 并回落普通重试，不误锁升级。
-- 确认过旧时：置 `upgradeRequired=true`、清退避定时器，发出 `state:"error"`、`upgrade_required:true`、`last_error:"客户端协议版本过旧，请升级客户端（服务端要求协议 >= aic/1.1，当前客户端协议为 aic/1）"` 的 status（该中文文案不含凭证错误关键词，`credential_invalid` 为 false）。`ensureConnected`、`tick()` 与连接关闭回调都检查 `upgradeRequired`，**不再自动重连**；`start(config)` 重新启动时会先 `stop()` 并把 `upgradeRequired` 重置为 `false`。
+- 确认过旧时：置 `upgradeRequired=true`、清退避定时器，发出 `state:"error"`、`upgrade_required:true`、`last_error:"客户端协议版本过旧，请升级客户端（服务端要求协议 >= aic/1.2，当前客户端协议为 aic/1）"` 的 status（该中文文案不含凭证错误关键词，`credential_invalid` 为 false）。`ensureConnected`、`tick()` 与连接关闭回调都检查 `upgradeRequired`，**不再自动重连**；`start(config)` 重新启动时会先 `stop()` 并把 `upgradeRequired` 重置为 `false`。
 - 原生壳对 `type:"status"` 的当前处理：iOS `MobileHostRuntime.swift` 存入 `lastStatus` 并打 debug 日志（`statusJSON()` 可读出 `upgrade_required`）；鸿蒙 `MobileHostController.ets` 缓存 `lastStatusJSON`、调用 `onStatusChange` 回调，仅在 `state=="error" && credential_invalid===true` 时触发 `scheduleCredentialRecovery()`。**两端原生界面目前均未专门读取 `upgrade_required` 弹升级弹窗**——状态数据面已具备，原生可见提示展示列为待办（见 `../development/todo.md`）。
 
 运行期连接失败统一由 JS Host 进入指数退避并发出 `error/retrying`；`error` 中的
@@ -133,7 +133,7 @@ JS 侧 `src/fs-text.js` 在这 7 个原语上实现 `fs` 工具 `Method="text"` 
 
 脚本为 async 函数体，支持顶层 `return`；返回字符串直接作 `content`，其它值 `JSON.stringify`（`undefined` 输出空串）。结果上限 64 KiB（截断标 `attrs.truncated="true"`）。
 
-- 常量：`AIC_USERID`、`AIC_SESSIONID`、`AIC_STDIN`
+- 常量：`AIC_USERID`、`AIC_SESSIONID`、`AIC_AGENTID`、`AIC_STDIN`
 - `commands()` → `[{name, desc}]`（设备函数与 `tabs`/`ui` 命令发现面，包含下述全部条目）
 - 统一 UI 全局函数（与 Web `webjs` 同形）：`tabs(tab_id?)`（`ui_tabs` 的 `value_json` 解析结果）、`ui(tab_id, script)`（`ui_script` 的 `content` 字符串；空脚本抛 `code="invalid_argument"`）
 - `phone.info()`、`phone.battery()`、`phone.calendars()`（返回数组）、`phone.calendarEvents(params)`（返回数组）、`phone.calendarCreate(params)`、`phone.calendarUpdate(params)`、`phone.calendarDelete(params)` — 原生桥错误抛 `Error(message)` 并带 `e.code`。

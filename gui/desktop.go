@@ -94,6 +94,24 @@ func (d *Desktop) Local(name string, args json.RawMessage) (any, error) {
 	return nil, fmt.Errorf("unsupported local method: %s", name)
 }
 
+// Shortcuts 同步平台页 OS 快捷键表到原生窗口加速键（Windows 走 WebView2 AcceleratorKeyPressed）。
+func (d *Desktop) Shortcuts(action string, args json.RawMessage) (any, error) {
+	switch action {
+	case "set":
+		var km desktopKeymap
+		if err := decode(args, &km); err != nil {
+			return nil, err
+		}
+		w := d.host.window()
+		if w == nil {
+			return nil, errors.New("窗口未就绪")
+		}
+		applyDesktopKeymap(w, km)
+		return map[string]any{"ok": true}, nil
+	}
+	return nil, fmt.Errorf("unsupported shortcuts method: %s", action)
+}
+
 func (d *Desktop) state() map[string]any {
 	st, _ := host.ReadState()
 	name, _ := os.Hostname()

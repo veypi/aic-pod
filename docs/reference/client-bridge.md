@@ -43,7 +43,6 @@ window.aicHost = {
 | `accountDelete` | false | true | true | true |
 | `screenshot`（经 `aicHost.call`） | 未声明 | true | true | 未声明 |
 | `theme` / `locale` | true | true | true | false |
-| `pageStorage` | true | true | 未声明 | 未声明 |
 | `nearby` | `BLESupported()` | true | 未声明 | 未声明 |
 | `files` / `clipboard` / `notify` / `external` | true | false | false | false |
 | `share` / `deeplink` | false | false | false | false |
@@ -91,27 +90,7 @@ Desktop 与 iOS 还额外提供语法糖子对象：
 - `aicHost.nearby.scan(timeout)`、`aicHost.nearby.configure(params)`、`aicHost.nearby.detach(hostID)`（iOS `detach` 包装传 `{host_id}`）——等价调用上表 `nearby_*`。
 - `nearby_configure` 的 direct 流程与 `server_origin`、Wi-Fi 参数细节见 [nearby.md](nearby.md)。
 
-## 四、原生 page 存储（`aicHost.fs`）
-
-当 `capabilities.pageStorage === true` 时，网页 `/fs/page` 的原生 provider 通过 `aicHost.fs` 读写壳提供的本地空间（与 `files` 能力相互独立）：
-
-| `aicHost.fs` 方法 | 参数 | 结果 |
-| --- | --- | --- |
-| `stat` | `path` | `{kind: 'file'\|'directory'\|'none', size?, mtime?}` |
-| `list` | `path` | `{items: [{name, kind, size?, mtime?}]}` |
-| `mkdir` / `create_file` / `remove` | `path` | `{ok}`（`create_file` 不截断已有文件；`remove` 删文件或空目录） |
-| `read_chunk` | `path, offset, length` | `{data, size, mtime}`（base64 分块读） |
-| `begin_write` | `path` | `{id}`（同目录临时写入句柄） |
-| `write_chunk` | `id, data` | `{ok}`（追加 base64 块） |
-| `commit_write` / `abort_write` | `id` | `{ok}`（提交原子替换 / 中止保留旧文件） |
-
-约束：
-
-- 只接受 `/` 开头的 page 逻辑路径，拒绝 `.` / `..` / NUL 与符号链接逃逸，不向网页暴露原生绝对路径或 `file://`。分块大小上限与 `PageFS` 前端契约一致。
-- 该空间是**设备级本地空间**，不按服务器或 uid 分目录，切服/切账号不迁移不删除。物理根：Desktop = `<状态根>/page_storage/`（默认 `~/.aic/page_storage/`）；iOS = App 沙盒 `Library/Application Support/page_storage/`。未声明 `pageStorage` 的端走 Web OPFS 路径。
-- 原生 `pageStorage` 调用失败显式报错，不静默回退 OPFS 造成双写分叉。
-
-## 五、事件
+## 四、事件
 
 事件名使用点分层级，`on(event, handler)` 返回取消订阅函数（与 `off(event, handler)` 等价）。协议事件词汇表：
 
@@ -124,7 +103,7 @@ Desktop 与 iOS 还额外提供语法糖子对象：
 
 注意：**并非每端都会广播表中的每个事件**。调用方必须处理「冷启动/切服/重连后主动重读 `auth_state`、`preferences` 与页面数据」，不能只靠事件驱动状态收敛。
 
-## 六、单标签会话与恢复
+## 五、单标签会话与恢复
 
 Desktop、iOS、HarmonyOS 的工作区 WebView 等价浏览器的一个标签：
 
@@ -133,7 +112,7 @@ Desktop、iOS、HarmonyOS 的工作区 WebView 等价浏览器的一个标签：
 - **保存与隔离**：壳内注入脚本监听 `history.pushState/replaceState`、`popstate`、`hashchange`、`sessionStorage` 对应键变化及 `pagehide`，防抖（Desktop 150ms）调用 `tab_session_save`。原生侧 `uid` 取当前原生登录态（不信任页面自报 uid），校验地址为本服务器相对站内路径（拒绝 `//`、`/login`、`/logout`、`/vb/*`）且会话 JSON 为 `v:1`。按服务器 origin 分键持久化；登出或换号后不匹配不恢复，登出清除当前服务器存档。
 - **存储落点**：Desktop = `<状态根>/tab_sessions.json`；iOS = `UserDefaults`（按 canonical origin 分键）；HarmonyOS = Preferences `ivec_ai_tab_session`。正式 Profile 档只由用户显式保存写 UFS，标签会话不写正式档。
 
-## 七、认证、origin 与 l10n 边界
+## 六、认证、origin 与 l10n 边界
 
 1. **Host 身份与寻址**：真实 `host.id` 是 36 位完整 ID；只有 AI `fs`/`exec` 的 `_host` 使用 4 位短引用（按会话 owner uid 解析）。`device_uuid` 只是创建/复用 Host 的参考元数据，不是秘密、不签发权限。
 2. **登录态与设备凭证（Desktop 已切会话票据，移动端仍为静态 Key）**：原生壳是 access/refresh token 所有者，Cookie（HttpOnly `vb_access`）只是镜像。
@@ -143,7 +122,7 @@ Desktop、iOS、HarmonyOS 的工作区 WebView 等价浏览器的一个标签：
 4. **只信受信任 origin 的主框架**：桥只注入并响应平台服务器完整 origin（scheme + host + port，含路径部署校验）的主框架调用；iframe 或站外页面直接发原生消息会被拒绝。跳转外部不可信页面不携带桥能力。
 5. **文案单一源**：原生壳共享文案统一来自 `client-bridge/l10n.json`（构建或运行期打包/读取），各端不维护第二份手工文案表；网页无桥时使用平台自身的语言包。
 
-## 八、Desktop 专属桥（`window.aicDesktop`，非跨端契约）
+## 七、Desktop 专属桥（`window.aicDesktop`，非跨端契约）
 
 Desktop 在 `window.aicHost` 之外注入 `window.aicDesktop`，供桌面窗口/本地执行层管理使用：
 

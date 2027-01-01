@@ -26,12 +26,8 @@ func (c *Client) OpenHostStream(ctx context.Context, targetHostID, command, name
 		if !ok {
 			return protocol.Fail("not_found", "Stream is not available: "+label)
 		}
-		sid := execution.SessionFromContext(ctx)
-		if sid == "" {
-			sid = "local-ui"
-		}
 		caller := protocol.Caller{
-			Direct: true, Scope: "", Subject: c.uid, ConnectionID: "local-ui", Origin: sid,
+			Direct: true, Scope: "", Subject: c.uid, ConnectionID: "local-ui", Origin: execution.SessionFromContext(ctx),
 			Expiry: func() time.Time { return time.Now().Add(time.Minute) },
 		}
 		return relay(ctx, caller, input, send)

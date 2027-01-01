@@ -24,7 +24,6 @@ final class AppCoordinator: ObservableObject {
     let config: ServerConfig
     /// 偏好对外接口：网页与原生设置页共用。
     let preferences: PreferenceHub
-    private let pageStorage = PageStorage()
     private let watch: WatchConnectivityService
     private let mobileHost: MobileHostLifecycleController
     private let nearbyTransport = NearbyBLETransport()
@@ -248,33 +247,6 @@ final class AppCoordinator: ObservableObject {
                 )
             }
             return ["ok": true]
-        case "fs_stat":
-            return try pageStorage.stat(path: params["path"] as? String ?? "")
-        case "fs_list":
-            return try pageStorage.list(path: params["path"] as? String ?? "")
-        case "fs_mkdir":
-            return try pageStorage.mkdir(path: params["path"] as? String ?? "")
-        case "fs_create_file":
-            return try pageStorage.createFile(path: params["path"] as? String ?? "")
-        case "fs_remove":
-            return try pageStorage.remove(path: params["path"] as? String ?? "")
-        case "fs_read_chunk":
-            return try pageStorage.readChunk(
-                path: params["path"] as? String ?? "",
-                offset: params["offset"] as? Int ?? 0,
-                length: params["length"] as? Int ?? PageStorage.chunkSize
-            )
-        case "fs_begin_write":
-            return try pageStorage.beginWrite(path: params["path"] as? String ?? "")
-        case "fs_write_chunk":
-            return try pageStorage.writeChunk(
-                id: params["id"] as? String ?? "",
-                data: params["data"] as? String ?? ""
-            )
-        case "fs_commit_write":
-            return try pageStorage.commitWrite(id: params["id"] as? String ?? "")
-        case "fs_abort_write":
-            return try pageStorage.abortWrite(id: params["id"] as? String ?? "")
         default:
             AicLog.debug("bridge unsupported method \(method)")
             throw BridgeError.unsupported(method)

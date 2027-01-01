@@ -53,6 +53,7 @@ function makeFakeNats() {
 function makeBridgeMock() {
   const calls = [];
   const files = new Map();
+  const dirs = new Set(["/"]);
   const bridge = {
     calls,
     async invoke(method, params) {
@@ -60,7 +61,12 @@ function makeBridgeMock() {
       if (method === "server_time") return { server_ms: Date.now() };
       if (method === "battery") return { level: 0.66, charging: true, state: "charging" };
       if (method === "device_info") return { os: "ios", model: "iPhone", os_version: "18.0" };
-      if (method === "fs_stat") return files.has(params.path) ? { kind: "file", size: files.get(params.path).length } : { kind: "none" };
+      if (method === "fs_stat") {
+        if (files.has(params.path)) return { kind: "file", size: files.get(params.path).length };
+        if (dirs.has(params.path)) return { kind: "directory", size: 0 };
+        return { kind: "none" };
+      }
+      if (method === "fs_mkdir") { dirs.add(params.path); return { ok: true }; }
       if (method === "fs_write") { files.set(params.path, Buffer.from(params.dataBase64, "base64").toString("utf8")); return { size: files.get(params.path).length }; }
       if (method === "fs_read") {
         const text = files.get(params.path) || "";
@@ -217,7 +223,7 @@ test("protocol version gate: old client discovers server min version, reports up
   globalThis.fetch = async (url) => {
     fetchCalls++;
     assert.equal(String(url), "https://ivec-ai.com/api/link/protocol");
-    return { ok: true, async json() { return { min_protocol_version: "aic/1.1" }; } };
+    return { ok: true, async json() { return { min_protocol_version: "aic/1.2" }; } };
   };
   t.after(() => { globalThis.fetch = originalFetch; });
 
@@ -238,11 +244,47 @@ test("protocol version gate: old client discovers server min version, reports up
   assert.equal(client.status().upgrade_required, true);
   assert.ok(statuses.some((s) => s.state === "error" && s.upgrade_required && /升级客户端/.test(s.last_error || "")));
   const upgradeStatus = statuses.find((s) => s.upgrade_required && s.last_error);
-  assert.ok(upgradeStatus.last_error.includes(">= aic/1.1") && upgradeStatus.last_error.includes("当前客户端协议为 aic/1"));
+  assert.ok(upgradeStatus.last_error.includes(">= aic/1.2") && upgradeStatus.last_error.includes("当前客户端协议为 aic/1"));
   assert.ok(!upgradeStatus.last_error.includes("aic/aic/"));
   client.tick();
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(attempts, 1);
   assert.equal(fetchCalls, 1);
   await client.stop();
+});
+
+test("MobileHostClient typed fs method over signed envelope and scope=fs boundary", async () => {
+  const fake = makeFakeNats();
+  const bridge = makeBridgeMock();
+  const client = new MobileHostClient({
+    bridge,
+    connectFn: async () => fake.nc,
+    onStatus: () => {},
+  });
+  await client.start({
+    serverOrigin: "https://ivec-ai.com",
+    credential: makeComposite(),
+    deviceType: "ios",
+    deviceName: "My iPhone",
+    hostname: "My-iPhone",
+    version: "0.1.0",
+  });
+  try {
+    const id = parseDeviceCredential(client.config.credential);
+    const kTool = await deriveKTool(id.secret, HOST_ID);
+    const mk = await fake.sendRequest(await signedEnvelope(kTool, UID, "", {
+      request_id: "r_mk_typed", action: "fs", timeout_ms: 30000,
+      fs: { method: "mkdir", args: { path: { root_id: "mobile", segments: ["typed-dir"] } } },
+    }, { scope: "fs" }));
+    assert.equal(mk.error, undefined);
+    assert.equal(mk.result.kind, "directory");
+    assert.deepEqual(mk.result.path, { root_id: "mobile", segments: ["typed-dir"] });
+
+    const deniedExec = await fake.sendRequest(await signedEnvelope(kTool, UID, "", {
+      request_id: "r_scope_exec", action: "exec", timeout_ms: 30000, exec: { script: "return 1;" },
+    }, { scope: "fs" }));
+    assert.equal(deniedExec.error?.code, "permission_denied");
+  } finally {
+    await client.stop();
+  }
 });

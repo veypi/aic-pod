@@ -17,8 +17,8 @@ import (
 
 // peerLease 是 peer 的认证租约（p.mu 守卫；until 续租可延长）。
 type peerLease struct {
-	subject, connectionID, sessionID, fingerprint string
-	until                                         time.Time
+	subject, connectionID, sessionID, agentID, fingerprint string
+	until                                                  time.Time
 }
 
 func (s *Service) now() time.Time {
@@ -80,7 +80,7 @@ func (p *peer) admit(ticket, fingerprint string) (map[string]any, error) {
 	}
 	lease := &peerLease{
 		subject: t.UserID, connectionID: protocol.NewID("conn_"),
-		sessionID: t.SessionID, fingerprint: t.Fingerprint,
+		sessionID: t.SessionID, agentID: t.AgentID, fingerprint: t.Fingerprint,
 		until: time.Unix(t.LeaseUntil, 0),
 	}
 	p.lease = lease

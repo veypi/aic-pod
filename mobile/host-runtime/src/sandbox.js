@@ -143,6 +143,7 @@ export class JSScriptSandbox {
       for (const [name, value] of [
         ["AIC_USERID", String(this.identity.userId ?? "")],
         ["AIC_SESSIONID", String(this.identity.sessionId ?? "")],
+        ["AIC_AGENTID", String(this.identity.agentId ?? "")],
         ["AIC_STDIN", String(this.identity.stdin ?? "")],
       ]) {
         const h = vm.newString(value);

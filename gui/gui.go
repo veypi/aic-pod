@@ -66,11 +66,7 @@ func Run() error {
 	}
 	installCLI()
 	registerOpaque()
-	pages, err := newPageStorage()
-	if err != nil {
-		return err
-	}
-	appHost = newHost(pages, loadPreferences())
+	appHost = newHost(loadPreferences())
 	appAuth = &authClient{web: appHost.session, opaque: &opaqueBridge{}}
 	applyTheme(appHost.preference("theme"))
 	applyLocale(appHost.preference("locale"))
@@ -86,14 +82,13 @@ func Run() error {
 	stop := func() {
 		once.Do(func() {
 			appHost.nearby.close()
-			pages.close()
 			pod.Stop()
 		})
 	}
 	mygo.App.OnQuit(stop)
 	mygo.App.OnSecondInstance(func([]string, string) { show() })
 	mygo.App.WhenReady(open)
-	err = mygo.App.Run()
+	err := mygo.App.Run()
 	stop()
 	if err != nil {
 		return fmt.Errorf("界面启动失败（当前会话可能没有图形环境）：%w", err)

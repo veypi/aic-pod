@@ -26,7 +26,7 @@ cmd/aic（唯一 Go main）
 | `servers/<key>/config.yaml` | 该服务器地址的 `key`（设备凭证）与授权域配置（`exec_policy/exec_rules`、`fs_*`、`net_*`、`ssh_*`）；`<key>` 由 scheme、非默认端口与路径部署哈希规范化生成，不同平台或同机不同端口/路径不串凭证 |
 | `state.json` | 执行层运行状态与 pid/exe 核验信息（供 `start`/`stop`/`status` 判活） |
 | `tab_sessions.json` | 按服务器 origin 与 uid 隔离的标签会话存档 |
-| `page_storage/`、`packages/`、`browser/`、`sessions/` 等 | page 本地空间、预装包释放目录、浏览器状态与会话工作目录 |
+| `packages/`、`browser/`、`sessions/` 等 | 预装包释放目录、浏览器状态与会话工作目录 |
 
 规则：
 

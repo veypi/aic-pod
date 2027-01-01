@@ -116,6 +116,39 @@ func TestPreinstallWithoutShippedBinariesKeepsSource(t *testing.T) {
 	}
 }
 
+func TestPreinstallWithoutDriverResourcesPreservesBundledDriver(t *testing.T) {
+	// 强制走「当前构建不释放内嵌驱动」分支（同时覆盖非 aic_desktop 测试二进制）。
+	t.Setenv("AIC_SKILL_BIN_DIR", filepath.Join(t.TempDir(), "missing"))
+	c, _ := testClient(t)
+	root, err := c.commandPackageRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	driverDir := filepath.Join(root, "cua", "aic_cua")
+	if err := os.MkdirAll(driverDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(driverDir, "cua-driver"), []byte("bundled-driver"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	state, err := c.loadCommandPackageState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := state.Packages["cua"].Revision
+	if _, err := c.preinstallCommandPackage(root, &state, "cua"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "cua", "aic_cua", "cua-driver"))
+	if err != nil || string(data) != "bundled-driver" {
+		t.Fatalf("bundled driver lost after preinstall without driver resources: %q, %v", data, err)
+	}
+	if state.Packages["cua"].Revision != before+1 {
+		t.Fatalf("revision = %d, want %d", state.Packages["cua"].Revision, before+1)
+	}
+}
+
 // 预装包的默认沙箱姿态：Windows 上 Chrome/CuaDriver 与受限令牌沙箱不兼容，
 // 安装即视为同意其免沙箱运行；owner 显式定过的定义不动。
 func TestPreinstalledSandboxDefaults(t *testing.T) {

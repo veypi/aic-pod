@@ -77,7 +77,6 @@
 		EAD44CC515FCE4F142210542 /* IvecWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 716CA416B88A2D520C688B62 /* IvecWatchApp.swift */; };
 		F13865DD8D6985A89C043823 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F60E6EEE5308948CBAAA4132 /* PrivacyInfo.xcprivacy */; };
 		F16491F262069F6E3B56578A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 24EFD06A904C7FD8B3B167B6 /* Assets.xcassets */; };
-		F4D252AD57D788D6542547AC /* PageStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC42E5DA8B17BB687E588A85 /* PageStorage.swift */; };
 		F7F482BB4B60DDA51986833B /* AuthModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = D667D0B7B88D676DF883191C /* AuthModels.swift */; };
 		F834D589AB62F6FF1397E27F /* OAuthWebSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80DB4C6903EBD51B2671E278 /* OAuthWebSheet.swift */; };
 		FCA2BF4768F5718D04DE20F2 /* IvecAIApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA9BFFB0CA49BCA1038F5402 /* IvecAIApp.swift */; };
@@ -169,7 +168,6 @@
 		D452FEA2BBE00326C4B6DC8E /* IvecAI.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = IvecAI.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		D667D0B7B88D676DF883191C /* AuthModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthModels.swift; sourceTree = "<group>"; };
 		D9646528FC126328374F95CB /* WatchRealtimeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchRealtimeView.swift; sourceTree = "<group>"; };
-		DC42E5DA8B17BB687E588A85 /* PageStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PageStorage.swift; sourceTree = "<group>"; };
 		DEA4833F5A19E9CF20670791 /* WatchContract.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchContract.swift; sourceTree = "<group>"; };
 		E1D08E93221D0A5CD3DBC0E3 /* AuthManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthManager.swift; sourceTree = "<group>"; };
 		E892030014BD6A51CF586021 /* BridgeError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeError.swift; sourceTree = "<group>"; };
@@ -290,7 +288,6 @@
 				1BC32113E4BB9BB42CD06A93 /* LegalDocumentSheet.swift */,
 				F067E3658F0C60E0F7276C0C /* LegalDocuments.swift */,
 				6229F37DDBB502D5F24B77E5 /* OpaqueClient.swift */,
-				DC42E5DA8B17BB687E588A85 /* PageStorage.swift */,
 				93D581A7E65B5476AD718F7C /* PreferenceHub.swift */,
 				EEC4594E00222C9C5A4E7A75 /* PreferenceStore.swift */,
 				917EE3382B769EAD8E01091B /* Preferences.swift */,
@@ -619,7 +616,6 @@
 				21639214BB50B5D7622ED530 /* LegalDocumentSheet.swift in Sources */,
 				3162A3A291F81C6AA96FFEA4 /* LegalDocuments.swift in Sources */,
 				EAA6F80CA9861E1F4363FE3C /* OpaqueClient.swift in Sources */,
-				F4D252AD57D788D6542547AC /* PageStorage.swift in Sources */,
 				AA806B23673FCFA22E49D397 /* PreferenceHub.swift in Sources */,
 				CEC2052F51FA0D9553B7969F /* PreferenceStore.swift in Sources */,
 				B87A85B2DC8381DFAFE3D209 /* Preferences.swift in Sources */,

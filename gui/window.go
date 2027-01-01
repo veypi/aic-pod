@@ -48,6 +48,8 @@ func open() {
 		},
 	})
 	main.Store(win)
+	// Windows 下 WebView2 原生加速器层吃掉 Alt 组合键：挂隐藏菜单加速键表截住后推回页面 keymap。
+	installDesktopKeyFilter(win)
 	appHost.attach(web, win)
 	watchPlatform(win, home)
 	// 渲染进程崩了（WebKit 崩 / 内存压力）就重载，别停在白屏。
