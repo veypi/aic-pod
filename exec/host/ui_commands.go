@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/veypi/aic-pod/core/protocol"
 	"github.com/veypi/aic-pod/exec/execution"
@@ -207,7 +208,21 @@ func (c *Client) runUICommand(ctx context.Context, inv *commands.Invocation) err
 // 上层不感知直连还是 WebRTC。
 func (c *Client) CallHost(ctx context.Context, targetHostID string, req protocol.Request, grantApproved bool) (*protocol.Response, error) {
 	if targetHostID == "" || targetHostID == c.hostID {
-		caller := protocol.Caller{Subject: c.uid, Origin: execution.SessionFromContext(ctx), ConnectionID: "local", GrantApproved: grantApproved}
+		sid := execution.SessionFromContext(ctx)
+		if sid == "" {
+			sid = "local-ui"
+		}
+		caller := protocol.Caller{
+			Direct: true, Subject: c.uid, Origin: sid, ConnectionID: "local-ui",
+			GrantApproved: grantApproved,
+			Expiry:        func() time.Time { return time.Now().Add(time.Minute) },
+		}
+		if req.Protocol == "" {
+			req.Protocol = protocol.ToolProtocol
+		}
+		if req.ID == "" {
+			req.ID = protocol.NewID("r_")
+		}
 		r := c.HandleTool(ctx, caller, req)
 		return &r, nil
 	}

@@ -421,6 +421,151 @@ func (t *ToolConn) renewLoop() {
 	}
 }
 
+// OpenStream 在已认证的外呼连接上按标签（<command>:<name>）打开一条字节流通道。
+// 从 input 读取的每条原始字节（1..64KiB）作为一条 DataChannel 消息写入；
+// 对端回推的 [4B 大端长度][payload] 分片重组后，逐条完整消息调用 send(payload)。
+// 阻塞至流结束（ctx 取消、input 关闭或对端断开时返回），帧格式与 peer.streamChannel 严格对称。
+func (t *ToolConn) OpenStream(ctx context.Context, label string, input <-chan []byte, send func([]byte) error) error {
+	if label == "" || len(label) > 128 {
+		return protocol.Fail("invalid_argument", "Invalid stream label")
+	}
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return protocol.Fail("unreachable", "Connection closed")
+	}
+	ordered := true
+	dc, err := t.pc.CreateDataChannel(label, &webrtc.DataChannelInit{Ordered: &ordered})
+	t.mu.Unlock()
+	if err != nil {
+		return protocol.Fail("unreachable", err.Error())
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer func() {
+		cancel()
+		_ = dc.Close()
+	}()
+
+	var errMu sync.Mutex
+	var firstErr error
+	fail := func(err error) {
+		errMu.Lock()
+		if firstErr == nil {
+			firstErr = err
+		}
+		errMu.Unlock()
+		cancel()
+	}
+	errResult := func() error {
+		errMu.Lock()
+		defer errMu.Unlock()
+		if firstErr != nil {
+			return firstErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return nil
+	}
+
+	opened := make(chan struct{})
+	var openOnce sync.Once
+	markOpen := func() { openOnce.Do(func() { close(opened) }) }
+	dc.OnOpen(markOpen)
+	if dc.ReadyState() == webrtc.DataChannelStateOpen {
+		markOpen()
+	}
+	dc.OnClose(func() { fail(protocol.Fail("unreachable", "Stream channel closed")) })
+
+	incoming := make(chan []byte, 256)
+	dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+		if len(msg.Data) == 0 || len(msg.Data) > protocol.RtcStreamMessageLimit*2 {
+			fail(protocol.Fail("overloaded", "Stream frame too large"))
+			return
+		}
+		cp := append([]byte(nil), msg.Data...)
+		select {
+		case incoming <- cp:
+		case <-ctx.Done():
+		}
+	})
+
+	openCtx, openCancel := context.WithTimeout(ctx, 15*time.Second)
+	defer openCancel()
+	select {
+	case <-opened:
+	case <-openCtx.Done():
+		if err := errResult(); err != nil && ctx.Err() == nil {
+			return err
+		}
+		return protocol.Fail("deadline_exceeded", "Stream channel open timed out")
+	}
+
+	// 上行写循环：input 关闭表示本地写入端结束，按半关闭语义关闭整条流。
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case raw, ok := <-input:
+				if !ok {
+					cancel()
+					return
+				}
+				if len(raw) == 0 {
+					continue
+				}
+				if len(raw) > 65536 {
+					fail(protocol.Fail("invalid_argument", "Stream input message too large"))
+					return
+				}
+				for dc.BufferedAmount() > 2<<20 {
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(5 * time.Millisecond):
+					}
+				}
+				if err := dc.Send(raw); err != nil {
+					fail(protocol.Fail("unreachable", err.Error()))
+					return
+				}
+			}
+		}
+	}()
+
+	// 下行重组循环：[uint32 大端长度][payload] 记录切分，逐条完整消息交 send。
+	var pending []byte
+	for {
+		select {
+		case <-ctx.Done():
+			if err := errResult(); err != nil {
+				return err
+			}
+			return nil
+		case chunk, ok := <-incoming:
+			if !ok {
+				return errResult()
+			}
+			pending = append(pending, chunk...)
+			for len(pending) >= 4 {
+				size := int(binary.BigEndian.Uint32(pending[:4]))
+				if size == 0 || size > protocol.RtcStreamMessageLimit {
+					return protocol.Fail("invalid_response", "Invalid stream record size")
+				}
+				if len(pending) < 4+size {
+					break
+				}
+				record := append([]byte(nil), pending[4:4+size]...)
+				pending = pending[4+size:]
+				if err := send(record); err != nil {
+					return err
+				}
+			}
+		}
+	}
+}
+
 // Renew 立即向平台拉取续租票据并续租当前连接租约。
 func (t *ToolConn) Renew(ctx context.Context) error {
 	t.mu.Lock()

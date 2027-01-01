@@ -120,6 +120,7 @@
     // 设备偏好变更：Go 侧广播，页面侧 attachClientPrefs 据此跟随。
     mygo.on("theme.changed", payload => dispatch("theme.changed", payload))
     mygo.on("locale.changed", payload => dispatch("locale.changed", payload))
+    mygo.on("host.stream", payload => dispatch("host.stream", payload))
   } catch (_) {
     /* 桥不可用：页面按纯 Web 降级 */
   }

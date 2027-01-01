@@ -74,6 +74,14 @@ func Start(o cfg.Options) error {
 	return StartOptions(opts)
 }
 
+// CurrentClient 返回进程内当前运行的 host Client（未启动或未登录时为 nil）。
+// 供同进程原生桥（gui）把本机 WebView 的调用交给这个客户端 host。
+func CurrentClient() *Client {
+	rtMu.Lock()
+	defer rtMu.Unlock()
+	return rtClient
+}
+
 // Running 报告 host 会话是否已在运行（进程内唯一 Client 存在）。
 func Running() bool {
 	rtMu.Lock()

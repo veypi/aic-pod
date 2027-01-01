@@ -82,18 +82,19 @@ func desktopScript(p preferences, boot *tabSessionBoot) string {
 type Host struct {
 	pages *pageStorage
 
-	mu     sync.Mutex
-	prefs  preferences
-	web    *mygo.Session
-	win    *mygo.Window
-	hostID string
-	logged bool
-	emit   func(kind, value string) // 偏好变更广播（测试可注入）
-	nearby *nearbyController
+	mu          sync.Mutex
+	prefs       preferences
+	web         *mygo.Session
+	win         *mygo.Window
+	hostID      string
+	logged      bool
+	emit        func(kind, value string) // 偏好变更广播（测试可注入）
+	nearby      *nearbyController
+	toolStreams *hostToolStreamTable
 }
 
 func newHost(pages *pageStorage, prefs preferences) *Host {
-	return &Host{pages: pages, prefs: prefs, emit: broadcastPreference, nearby: newNearbyController()}
+	return &Host{pages: pages, prefs: prefs, emit: broadcastPreference, nearby: newNearbyController(), toolStreams: newHostToolStreamTable()}
 }
 
 func broadcastPreference(kind, value string) {
@@ -157,6 +158,18 @@ func (h *Host) Call(method string, params json.RawMessage) (result any, err erro
 	h.note(method)
 	ok := map[string]any{"ok": true}
 	switch method {
+	case "host_tool_exec":
+		var p hostExecParams
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		return hostToolExec(p.Target, p)
+	case "host_stream_open":
+		return h.hostStreamOpen(params)
+	case "host_stream_send":
+		return h.hostStreamSend(params)
+	case "host_stream_close":
+		return h.hostStreamClose(params)
 	case "app_info":
 		origin, _ := platform()
 		nearbyOrigin, _ := nearbyServerOrigin(origin) // 仅作页面可编辑的初始建议，不作强制入口。
