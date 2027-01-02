@@ -242,7 +242,7 @@ jobs:
           shopt -s nullglob
           for f in ivec-ai-*-arm64.dmg; do mv -- "$f" ivec-ai-darwin-arm64.dmg; done
           for f in ivec-ai_*_amd64.deb; do mv -- "$f" ivec-ai-linux-amd64.deb; done
-          for f in ivec-ai-*-x86_64.rpm; do mv -- "$f" ivec-ai-linux-amd64.rpm; done
+          for f in ivec-ai-*.x86_64.rpm; do mv -- "$f" ivec-ai-linux-amd64.rpm; done
           for f in ivec-ai-*-linux-amd64.tar.gz; do mv -- "$f" ivec-ai-linux-amd64.tar.gz; done
           # 兜底：mygo 原生输出 "ivec ai.exe"，统一固定为无空格的 ivec.ai.exe
           if [ -f "ivec ai.exe" ]; then mv -- "ivec ai.exe" ivec.ai.exe; fi

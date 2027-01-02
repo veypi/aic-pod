@@ -1,0 +1,74 @@
+name: publish-release
+
+# 手动补发 GitHub Release（不重新构建、不改动已发布 tag）：
+# 用于 build.yml 各平台产物已构建成功、但打包/重命名/上传 Release 阶段失败的场景。
+# 只在远端 tag 存在且对应 Release 尚不存在时执行，绝不覆盖已有 Release。
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: '包含已构建 artifacts 的 workflow run ID'
+        required: true
+        type: string
+      version:
+        description: '要发布的已存在远端 tag（如 v0.15.0）'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: Publish existing build artifacts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify remote tag exists and Release does not exist yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view "$VERSION" --repo "$REPO" >/dev/null 2>&1; then
+            echo "Release $VERSION 已存在，拒绝覆盖"
+            exit 1
+          fi
+          gh api "repos/$REPO/git/ref/tags/$VERSION" > /dev/null
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Normalize asset names and verify all 10 assets
+        run: |
+          set -euo pipefail
+          cd artifacts
+          shopt -s nullglob
+          for f in ivec-ai-*-arm64.dmg; do mv -- "$f" ivec-ai-darwin-arm64.dmg; done
+          for f in ivec-ai_*_amd64.deb; do mv -- "$f" ivec-ai-linux-amd64.deb; done
+          for f in ivec-ai-*.x86_64.rpm; do mv -- "$f" ivec-ai-linux-amd64.rpm; done
+          for f in ivec-ai-*-linux-amd64.tar.gz; do mv -- "$f" ivec-ai-linux-amd64.tar.gz; done
+          if [ -f "ivec ai.exe" ]; then mv -- "ivec ai.exe" ivec.ai.exe; fi
+          for f in ivec-ai-darwin-arm64.dmg ivec.ai.exe ivec-ai-linux-amd64.tar.gz ivec-ai-linux-amd64.deb ivec-ai-linux-amd64.rpm aic-cli-darwin-amd64 aic-cli-darwin-arm64 aic-cli-linux-amd64 aic-cli-linux-arm64 aic-cli-windows-amd64.exe; do
+            test -f "$f"
+          done
+
+      - name: Generate checksums
+        run: (cd artifacts && sha256sum * > sha256sums.txt)
+
+      - name: Create Release on the existing remote tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd artifacts
+          gh release create "$VERSION" --repo "$REPO" --verify-tag --title "$VERSION" --generate-notes \
+            ivec-ai-darwin-arm64.dmg ivec.ai.exe ivec-ai-linux-amd64.tar.gz ivec-ai-linux-amd64.deb ivec-ai-linux-amd64.rpm \
+            aic-cli-darwin-amd64 aic-cli-darwin-arm64 aic-cli-linux-amd64 aic-cli-linux-arm64 aic-cli-windows-amd64.exe \
+            sha256sums.txt
