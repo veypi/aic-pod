@@ -22,7 +22,7 @@ type Caps struct {
 	// ExecLang 声明 exec.script 的方言（"vsh" / "js" / "webjs" / "cmd" 单命令行分发），仅作脚本格式提示与预检分支。
 	ExecLang string `json:"exec_lang,omitempty"`
 	// UIBridge 声明本 host 支持统一界面控制（tabs 查询页面/窗口、ui 在指定 tab 执行 UI JS）。
-	UIBridge bool `json:"ui_bridge,omitempty"`
+	UIBridge bool   `json:"ui_bridge,omitempty"`
 	FS       FSCaps `json:"fs"`
 	// Mgmt 分别声明已启动的 RTC / proxy 及开放命令；不包含凭据。
 	Mgmt *MgmtCaps `json:"mgmt,omitempty"`

@@ -50,6 +50,9 @@ type UFSAdapterConfig struct {
 	// MemPrefixes 内存层前缀集（cloud = /dev /proc）：伪系统目录，
 	// per-exec 内存层，用完即弃，UFS 零污染（红线）。
 	MemPrefixes []string
+	// MemMaxBytes 是内存层单次执行可占用的最大总字节数（防内存层 OOM 宿主
+	// 进程）；<=0 使用 DefaultMemMaxBytes。
+	MemMaxBytes int64
 	// Aliases 路径别名重定向（cloud = /tmp → 会话空间 tmp）：命中前缀的
 	// 路径在 resolve 期改写为目标，后续走 backing + 规则表门，与真实
 	// 目录同语义（跨 exec 持久、过配额闸门、随会话目录清理）。
@@ -73,7 +76,7 @@ type ufsAdapter struct {
 	rules         func() vbox.FSRuleSet
 	normalizePath func(string, bool) string
 	jails         []string
-	mem           *gbfs.MemoryFS
+	mem           memLayerFS
 	memPrefix     []string
 	aliases       map[string]string
 	sysFiles      map[string][]byte
@@ -91,7 +94,7 @@ func NewUFSAdapter(cfg UFSAdapterConfig) (gbfs.FileSystem, error) {
 		newFilePerm:   cfg.NewFilePerm,
 		rules:         cfg.Rules,
 		normalizePath: cfg.NormalizePath,
-		mem:           gbfs.NewMemory(),
+		mem:           newMemQuotaFS(gbfs.NewMemory(), cfg.MemMaxBytes),
 		memPrefix:     cfg.MemPrefixes,
 		aliases:       cfg.Aliases,
 		sysFiles:      cfg.SysFiles,
@@ -548,11 +551,13 @@ func (a *ufsAdapter) MkdirAll(ctx context.Context, name string, perm stdfs.FileM
 	if a.isMem(abs) {
 		return a.mem.MkdirAll(ctx, abs, perm)
 	}
-	// 幂等短路（对齐 os.MkdirAll 语义）：已存在的目录直接返回 nil——引擎 init
-	// 会 MkdirAll(workingDir)，根/会话目录多已存在，不该被写门拦下。
-	// 存在性检查不泄露内容，与读门分开记录。
-	if fi, err := a.backing.Stat(abs); err == nil && fi.IsDir() {
-		return nil
+	// 幂等短路（对齐 os.MkdirAll 语义）：jail 内已存在的目录直接返回 nil——
+	// 引擎 init 会 MkdirAll(workingDir)，根/会话目录多已存在，不该被写门拦下。
+	// 短路同样受 jail 约束，避免界外目录存在性被未过门预 Stat 探测。
+	if a.inJail(abs) {
+		if fi, err := a.backing.Stat(abs); err == nil && fi.IsDir() {
+			return nil
+		}
 	}
 	if err := a.gate(abs, vbox.OpWrite, false); err != nil {
 		return err

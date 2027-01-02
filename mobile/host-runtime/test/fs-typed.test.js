@@ -216,3 +216,54 @@ test("TypedFS strict write conditions, move overwrite and copy guards match Go c
   await assert.rejects(fs.run("copy", { src: fp(["adir"]), dst: fp([]), condition: { absent: true } }), (e) => e.code === "permission_denied");
   await assert.rejects(fs.run("copy", { src: fp(["adir"]), dst: fp(["adir2"]), condition: { any: true } }), (e) => e.code === "unsupported");
 });
+
+test("TypedFS move {any:true} never deletes destination when source missing or kind mismatched", async () => {
+  const { native, files, dirs } = makeNativeFS();
+  const fs = new TypedFS(native);
+  const mk = async (segs, text) => {
+    const up = await fs.run("upload.open", { size: Buffer.byteLength(text) });
+    await fs.run("upload.write", { ref: up.ref, offset: 0, data: Buffer.from(text).toString("base64") });
+    const s = await fs.run("upload.seal", { ref: up.ref });
+    await fs.run("write", { path: fp(segs), source: s.ref, condition: { any: true } });
+  };
+  await mk(["keep.txt"], "keep-me");
+  await mk(["fileSrc.txt"], "src-file");
+  await fs.run("mkdir", { path: fp(["nonempty"]) });
+  await mk(["nonempty", "child.txt"], "child-data");
+  await fs.run("mkdir", { path: fp(["emptyDst"]) });
+  await fs.run("mkdir", { path: fp(["dirSrc"]) });
+  await mk(["dirSrc", "inside.txt"], "inside-data");
+
+  // src 不存在：dst 必须原样保留
+  await assert.rejects(
+    fs.run("move", { src: fp(["missing-src"]), dst: fp(["keep.txt"]), condition: { any: true } }),
+    (e) => e.code === "not_found"
+  );
+  assert.equal(files.get("/keep.txt").toString(), "keep-me");
+
+  // 文件覆盖目录 / 目录覆盖文件：拒绝且不碰 dst
+  await assert.rejects(
+    fs.run("move", { src: fp(["fileSrc.txt"]), dst: fp(["nonempty"]), condition: { any: true } }),
+    (e) => e.code === "invalid_argument"
+  );
+  assert.equal(files.get("/nonempty/child.txt").toString(), "child-data");
+  await assert.rejects(
+    fs.run("move", { src: fp(["dirSrc"]), dst: fp(["keep.txt"]), condition: { any: true } }),
+    (e) => e.code === "invalid_argument"
+  );
+  assert.equal(files.get("/keep.txt").toString(), "keep-me");
+
+  // 目录覆盖非空目录：非递归删除安全失败，目标子树不丢
+  await assert.rejects(
+    fs.run("move", { src: fp(["dirSrc"]), dst: fp(["nonempty"]), condition: { any: true } })
+  );
+  assert.equal(files.get("/nonempty/child.txt").toString(), "child-data");
+  assert.equal(files.has("/dirSrc/inside.txt"), true);
+
+  // 目录覆盖空目录、文件覆盖文件：允许成功
+  await fs.run("move", { src: fp(["dirSrc"]), dst: fp(["emptyDst"]), condition: { any: true } });
+  assert.equal(files.get("/emptyDst/inside.txt").toString(), "inside-data");
+  assert.equal(dirs.has("/dirSrc"), false);
+  await fs.run("move", { src: fp(["fileSrc.txt"]), dst: fp(["keep.txt"]), condition: { any: true } });
+  assert.equal(files.get("/keep.txt").toString(), "src-file");
+});

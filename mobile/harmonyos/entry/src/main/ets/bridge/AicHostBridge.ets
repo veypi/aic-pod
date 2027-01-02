@@ -1,4 +1,4 @@
-import { common } from '@kit.AbilityKit';
+import { bundleManager, common } from '@kit.AbilityKit';
 import { webview } from '@kit.ArkWeb';
 import { image } from '@kit.ImageKit';
 import { util } from '@kit.ArkTS';
@@ -92,7 +92,7 @@ export class WorkspaceUI {
     }
   }
 
-  static invoke(tabID: number, script: string | null, ctx: Record<string, string> = {}): Promise<string> {
+  static invoke(tabID: number, script: string | null, ctx: Object = new Object()): Promise<string> {
     const c = WorkspaceUI.controller;
     if (c === null) {
       return Promise.reject(new Error('Workspace WebView is not ready'));
@@ -137,7 +137,7 @@ export class WorkspaceHostBridge {
       return Promise.reject(new Error('mobile host bridge is not attached'));
     }
     const callID: string = 'hb_' + (++WorkspaceHostBridge.seq).toString(36) + '_' + Date.now().toString(36);
-    const timeoutMs: number = method === 'host_request' ? Math.max(30000, Number(params['timeout_ms'] || 0) + 10000) : 20000;
+    const timeoutMs: number = 20000;
     return new Promise<Record<string, Object>>((resolve: (value: Record<string, Object>) => void, reject: (err: Error) => void) => {
       const timerId: number = setTimeout((): void => {
         WorkspaceHostBridge.pending.delete(callID);
@@ -173,7 +173,7 @@ export class WorkspaceHostBridge {
   }
 
   static pushEvent(params: Record<string, Object>): void {
-    const payload = params['payload'] ?? {};
+    const payload: Object = params['payload'] ?? new Object();
     HostEventBus.emit('host.notify', JSON.stringify(payload));
   }
 
@@ -277,6 +277,22 @@ export class AicHostBridge {
     this.controller.runJavaScript(script).catch((): void => {});
   }
 
+  private appVersionName(): string {
+    try {
+      return bundleManager.getBundleInfoForSelfSync(0).versionName || '0.2.0';
+    } catch (_) {
+      return '0.2.0';
+    }
+  }
+
+  private appVersionCode(): string {
+    try {
+      return String(bundleManager.getBundleInfoForSelfSync(0).versionCode);
+    } catch (_) {
+      return '1000003';
+    }
+  }
+
   private async handle(request: BridgeRequest, frameURL: string): Promise<string> {
     if (this.auth === null) {
       throw new AuthError('原生认证尚未就绪。');
@@ -294,9 +310,9 @@ export class AicHostBridge {
         return JSON.stringify({ 'ok': true });
       case 'app_info':
         return JSON.stringify({
-          'version': '0.1.0',
+          'version': this.appVersionName(),
           'platform': 'harmonyos',
-          'build': '1000000'
+          'build': this.appVersionCode()
         });
       case 'auth_state':
         return JSON.stringify(this.auth.state);
@@ -349,7 +365,6 @@ export class AicHostBridge {
       case 'host_sub':
       case 'host_unsub':
       case 'host_pub':
-      case 'host_request':
       case 'host_status':
         return JSON.stringify(await WorkspaceHostBridge.call(request.method, params));
       case 'tab_session_save':

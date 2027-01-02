@@ -37,11 +37,18 @@ func (s *hostStreamHandle) close() {
 	s.cancel()
 }
 
+// hostStreamSendTimeout 是消费端停滞时的上行背压上限：超时返回 false，绝不无限期挂住桥调用。
+var hostStreamSendTimeout = 2 * time.Second
+
 func (s *hostStreamHandle) send(data []byte) bool {
+	timer := time.NewTimer(hostStreamSendTimeout)
+	defer timer.Stop()
 	select {
 	case s.input <- data:
 		return true
 	case <-s.ctx.Done():
+		return false
+	case <-timer.C:
 		return false
 	}
 }
@@ -244,12 +251,22 @@ func (h *Host) hostStreamSend(params json.RawMessage) (map[string]any, error) {
 	}
 	if len(p.Data) > 65536 {
 		handle.close()
-		return map[string]any{"ok": false}, nil
+		h.toolStreams.remove(p.ID)
+		return map[string]any{"ok": false, "error": "host stream chunk exceeds 64KiB limit; stream closed"}, nil
 	}
 	if handle.send(append([]byte(nil), p.Data...)) {
 		return map[string]any{"ok": true}, nil
 	}
-	return map[string]any{"ok": false}, nil
+	// 发送失败（背压超时或流已关闭）必须立即关闭流：取消 ctx 让 OpenHostStream
+	// 退出并通知对端 close/done，同时从表中摘除，保证前端后续 chunk 不会写进半截流。
+	alreadyClosed := handle.ctx.Err() != nil
+	handle.close()
+	h.toolStreams.remove(p.ID)
+	msg := "host stream backpressure timeout; stream closed"
+	if alreadyClosed {
+		msg = "host stream already closed"
+	}
+	return map[string]any{"ok": false, "error": msg}, nil
 }
 
 func (h *Host) hostStreamClose(params json.RawMessage) (map[string]any, error) {

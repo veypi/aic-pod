@@ -59,10 +59,9 @@ const api = {
         const params = typeof paramsJSON === "string" ? JSON.parse(paramsJSON || "{}") : (paramsJSON || {});
         if (!current) throw new Error("mobile host is not running");
         if (method === "host_status") result = current.bridgeStatus();
-        else if (method === "host_sub") result = await current.bridgeSub(String(params.sub_id || ""), String(params.suffix || ""));
-        else if (method === "host_unsub") result = await current.bridgeUnsub(String(params.sub_id || ""));
+        else if (method === "host_sub") result = await current.bridgeSub(String(params.sub_id || ""), String(params.suffix || ""), String(params.owner || ""));
+        else if (method === "host_unsub") result = await current.bridgeUnsub(String(params.sub_id || ""), String(params.owner || ""));
         else if (method === "host_pub") result = await current.bridgePub(String(params.suffix || ""), String(params.data || ""));
-        else if (method === "host_request") result = await current.bridgeRequest(String(params.suffix || ""), String(params.data || ""), Number(params.timeout_ms || 0));
         else throw new Error("unsupported host bridge method: " + method);
       } catch (err) {
         ok = false;

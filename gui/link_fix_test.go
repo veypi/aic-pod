@@ -53,6 +53,28 @@ func TestHostStreamHandleConcurrentSendCloseNoPanic(t *testing.T) {
 	if time.Since(start) > 100*time.Millisecond {
 		t.Fatal("send after close blocked")
 	}
+
+	// ctx 未取消但缓冲满且消费端停滞：必须在有界超时内返回 false，而不是挂到 30 分钟流超时。
+	prevTimeout := hostStreamSendTimeout
+	hostStreamSendTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { hostStreamSendTimeout = prevTimeout })
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	h2 := &hostStreamHandle{ctx: ctx2, cancel: cancel2, input: make(chan []byte, 1)}
+	h2.input <- []byte("seed")
+	start = time.Now()
+	if h2.send([]byte("stalled")) {
+		t.Fatal("send to full stalled buffer must not report success")
+	}
+	if elapsed := time.Since(start); elapsed < 15*time.Millisecond || elapsed > 500*time.Millisecond {
+		t.Fatalf("stalled send elapsed %v, want bounded near 20ms", elapsed)
+	}
+}
+
+func TestHostBridgeRequestRemoved(t *testing.T) {
+	if _, err := hostBridgeCall("host_request", []byte(`{"suffix":"s.ping","data":"hi"}`)); err == nil || !strings.Contains(err.Error(), "unsupported host bridge method") {
+		t.Fatalf("host_request must be removed from host bridge, got %v", err)
+	}
 }
 
 func TestClampHostToolTimeout(t *testing.T) {

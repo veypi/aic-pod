@@ -239,7 +239,7 @@ final class AppCoordinator: ObservableObject {
         case "page_error":
             pageError = params["message"] as? String
             return ["ok": true]
-        case "host_sub", "host_unsub", "host_pub", "host_request", "host_status":
+        case "host_sub", "host_unsub", "host_pub", "host_status":
             return try await mobileHost.runtime.callBridge(method: method, params: params)
         case "tab_session_save":
             // 壳内标签会话（注入脚本直接上报）：只在已登录时保存，归属取原生当前 uid。

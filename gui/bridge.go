@@ -176,7 +176,7 @@ func (h *Host) Call(method string, params json.RawMessage) (result any, err erro
 		return h.hostStreamSend(params)
 	case "host_stream_close":
 		return h.hostStreamClose(params)
-	case "host_sub", "host_unsub", "host_pub", "host_request", "host_status":
+	case "host_sub", "host_unsub", "host_pub", "host_status":
 		return hostBridgeCall(method, params)
 	case "app_info":
 		origin, _ := platform()

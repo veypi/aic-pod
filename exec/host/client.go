@@ -101,6 +101,7 @@ type Client struct {
 	uiHandler       UICommandHandler
 	bridgeMu        sync.Mutex
 	bridgeSubs      map[string]bridgeSubEntry
+	bridgeOwner     string // 当前桥订阅归属的工作区页面代次（新 owner 订阅时接管清理旧代次）
 	replay          *replayCache
 	// auth 跟踪服务端拒凭证的连续次数与时间窗（见 authTracker）：
 	// 平台侧几十秒的临时鉴权故障不该打死一台健康设备。

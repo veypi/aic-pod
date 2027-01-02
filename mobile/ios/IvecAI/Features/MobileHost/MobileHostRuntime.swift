@@ -132,9 +132,7 @@ final class MobileHostRuntime: NSObject, ObservableObject {
         let paramsData = try JSONSerialization.data(withJSONObject: params, options: [.fragmentsAllowed])
         let paramsString = String(data: paramsData, encoding: .utf8) ?? "{}"
         let callID = UUID().uuidString
-        let timeoutSeconds: Double = method == "host_request"
-            ? max(30, Double((params["timeout_ms"] as? NSNumber)?.intValue ?? 0) / 1000.0 + 10)
-            : 20
+        let timeoutSeconds: Double = 20
 
         return try await withCheckedThrowingContinuation { continuation in
             pendingBridgeCalls[callID] = continuation

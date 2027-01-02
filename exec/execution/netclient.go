@@ -63,7 +63,8 @@ type NetClientConfig struct {
 	UseProxy bool
 	// Platform 支持 curl /xxx 平台相对 URL、按路径注入身份及可选进程内派发。
 	Platform *PlatformHTTPConfig
-	// DialContext/Resolver 测试注入；nil = 系统默认。
+	// DialContext/Resolver 测试注入；nil = 系统默认。传入的 addr 始终是
+	// 已通过 ssrfBlockedIP 校验的 IP 字面量:port（不会回传域名二次解析）。
 	DialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 	Resolver    interface {
 		LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error)
@@ -185,20 +186,10 @@ func (c *NetClient) round(ctx context.Context, req *vshnet.Request, rawURL strin
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 
 	transport := &http.Transport{
-		// 私网阻断双保险：目标检查（checkTarget）之外，dial 时对实际连接
-		// 地址再判一次——DNS rebinding（校验与连接解析结果不同）在此兜底。
+		// 私网阻断双保险 + 防 DNS rebinding：连接阶段自行解析、逐个校验
+		// 全部目标 IP，并直接向已验证的 IP 字面量拨号（不回传域名二次解析）。
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, _, err := net.SplitHostPort(addr)
-			if err == nil && !c.cfg.AllowPrivate {
-				if ip, perr := netip.ParseAddr(host); perr == nil && ssrfBlockedIP(ip) {
-					return nil, &vshnet.AccessDeniedError{URL: rawURL, Reason: "dial to loopback/private/link-local address blocked"}
-				}
-			}
-			if c.cfg.DialContext != nil {
-				return c.cfg.DialContext(ctx, network, addr)
-			}
-			var d net.Dialer
-			return d.DialContext(ctx, network, addr)
+			return c.dialChecked(ctx, network, addr, rawURL)
 		},
 	}
 	if c.cfg.UseProxy && req.ProxyURL != "" && !c.isPlatformURL(rawURL) {
@@ -341,10 +332,148 @@ func (c *NetClient) emit(a NetAudit) {
 	}
 }
 
-// ssrfBlockedIP 私网阻断判定（loopback/RFC1918/link-local/unspecified/multicast）。
+// dialChecked 在非 AllowPrivate（cloud）模式下完成解析、SSRF 判定与按已验证
+// IP 拨号，消除 checkTarget 与 Dialer 各自解析域名之间的 TOCTOU 窗口。
+func (c *NetClient) dialChecked(ctx context.Context, network, addr, rawURL string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	if c.cfg.AllowPrivate {
+		return c.dialDirect(ctx, network, addr)
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if ssrfBlockedIP(ip) {
+			return nil, &vshnet.AccessDeniedError{URL: rawURL, Reason: "dial to loopback/private/link-local address blocked"}
+		}
+		var dialCtx context.Context
+		var cancel context.CancelFunc
+		dialCtx, cancel = context.WithTimeout(ctx, dialPerIPTimeout)
+		defer cancel()
+		return c.dialDirect(dialCtx, network, addr)
+	}
+	resolver := c.cfg.Resolver
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
+	ips, err := resolver.LookupIPAddr(ctx, host)
+	if err != nil || len(ips) == 0 {
+		return nil, fmt.Errorf("cannot resolve %s", host)
+	}
+	verified := make([]string, 0, len(ips))
+	for _, ipa := range ips {
+		a, ok := netip.AddrFromSlice(ipa.IP)
+		if !ok {
+			return nil, &vshnet.AccessDeniedError{URL: rawURL, Reason: host + " returned invalid IP address"}
+		}
+		a = a.Unmap()
+		if ssrfBlockedIP(a) {
+			return nil, &vshnet.AccessDeniedError{URL: rawURL, Reason: host + " resolves to a disallowed address (loopback/private/link-local)"}
+		}
+		verified = append(verified, a.String())
+	}
+	return c.dialVerifiedRace(ctx, network, port, verified, rawURL)
+}
+
+// 多 IP 有界竞速参数：首 IP 黑洞（SYN DROP）时不再串行阻塞到父 ctx 超时。
+const (
+	dialMaxInFlight    = 4
+	dialPerIPTimeout   = 5 * time.Second
+	dialOverallTimeout = 15 * time.Second
+)
+
+type dialAttemptResult struct {
+	conn net.Conn
+	err  error
+}
+
+// dialVerifiedRace 对已校验的 IP 字面量做滑动窗口（最多 dialMaxInFlight 个并发）
+// 拨号竞速：每 IP 独立 5s 超时，整体预算不超过父 ctx deadline 与 15s。首个成功
+// 立即取消其余尝试并返回；所有迟到/未返回的连接由后台回收协程关闭，不泄漏。
+func (c *NetClient) dialVerifiedRace(ctx context.Context, network, port string, ips []string, rawURL string) (net.Conn, error) {
+	dialCtx, cancel := context.WithTimeout(ctx, dialOverallTimeout)
+	results := make(chan dialAttemptResult, len(ips)) // 缓冲容量 = 任务上限，发送方永不阻塞
+	var lastErr error
+	launched, finished, next := 0, 0, 0
+
+	finishRemaining := func() {
+		cancel()
+		if remaining := launched - finished; remaining > 0 {
+			go func(n int) {
+				for i := 0; i < n; i++ {
+					if r := <-results; r.conn != nil {
+						_ = r.conn.Close()
+					}
+				}
+			}(remaining)
+		}
+	}
+	launch := func() {
+		addr := net.JoinHostPort(ips[next], port)
+		next++
+		launched++
+		go func() {
+			attemptCtx, acancel := context.WithTimeout(dialCtx, dialPerIPTimeout)
+			conn, err := c.dialDirect(attemptCtx, network, addr)
+			acancel()
+			results <- dialAttemptResult{conn: conn, err: err}
+		}()
+	}
+
+	for next < len(ips) || finished < launched {
+		for next < len(ips) && launched-finished < dialMaxInFlight && dialCtx.Err() == nil {
+			launch()
+		}
+		if dialCtx.Err() != nil {
+			finishRemaining()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if lastErr == nil {
+				lastErr = dialCtx.Err()
+			}
+			return nil, lastErr
+		}
+		select {
+		case <-ctx.Done():
+			finishRemaining()
+			return nil, ctx.Err()
+		case res := <-results:
+			finished++
+			if res.err == nil {
+				finishRemaining()
+				return res.conn, nil
+			}
+			lastErr = res.err
+		}
+	}
+	cancel()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if lastErr == nil {
+		lastErr = &vshnet.AccessDeniedError{URL: rawURL, Reason: "no dialable address"}
+	}
+	return nil, lastErr
+}
+
+func (c *NetClient) dialDirect(ctx context.Context, network, addr string) (net.Conn, error) {
+	if c.cfg.DialContext != nil {
+		return c.cfg.DialContext(ctx, network, addr)
+	}
+	var d net.Dialer
+	return d.DialContext(ctx, network, addr)
+}
+
+// cgnatPrefix 是 RFC 6598 共享地址空间（100.64.0.0/10）——Tailscale/Headscale
+// 等 overlay 内网常用段，不属于 Go IsPrivate 的 RFC1918/ULA 范围，必须显式阻断。
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
+// ssrfBlockedIP 私网阻断判定（loopback/RFC1918/CGNAT/ULA/link-local/unspecified/multicast）。
 func ssrfBlockedIP(ip netip.Addr) bool {
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
+	ip = ip.Unmap()
+	return ip.IsLoopback() || ip.IsPrivate() || cgnatPrefix.Contains(ip) ||
+		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
 }
 
 func isRedirectStatus(code int) bool {

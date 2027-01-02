@@ -230,7 +230,7 @@ export function parseMobileUIResultParams(params: Record<string, Object>): Mobil
  * 否则执行 aicHost.ui.exec(tabID, script, ctx)。结果经现成的 aicHostNative.post 通道回传，不依赖 ArkWeb runJavaScript 的 Promise 返回值。
  */
 export function buildWorkspaceUIInvokeScript(callID: string, tabID: number, script: string | null,
-  ctx: Record<string, string> = {}): string {
+  ctx: Object = new Object()): string {
   if (!Number.isInteger(tabID) || tabID < 0) {
     throw new MobileHostError('invalid_argument', 'tab_id must be a non-negative integer');
   }

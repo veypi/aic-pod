@@ -81,6 +81,17 @@ export class MobileHostProxy {
  * 与登录后工作区 WebView 完全独立，只加载本地 $rawfile('mobile_host.html')。
  * 用户 access token 只在原生 HTTP 头里使用，绝不注入或回传给 WebView。
  */
+class UiScriptContext {
+  userId: string;
+  sessionId: string;
+  agentId: string;
+  constructor(userId: string, sessionId: string, agentId: string) {
+    this.userId = userId;
+    this.sessionId = sessionId;
+    this.agentId = agentId;
+  }
+}
+
 export class MobileHostController {
   readonly controller: webview.WebviewController = new webview.WebviewController();
   readonly proxyObject: MobileHostProxy;
@@ -469,11 +480,11 @@ export class MobileHostController {
       if (script.trim().length === 0) {
         throw new MobileHostError('invalid_argument', 'ui_script requires non-empty script');
       }
-      const ctx: Record<string, string> = {
-        userId: String(params['user_id'] ?? ''),
-        sessionId: String(params['session_id'] ?? ''),
-        agentId: String(params['agent_id'] ?? '')
-      };
+      const ctx = new UiScriptContext(
+        String(params['user_id'] ?? ''),
+        String(params['session_id'] ?? ''),
+        String(params['agent_id'] ?? '')
+      );
       const valueJSON = await WorkspaceUI.invoke(tabId, script, ctx);
       return { 'value_json': valueJSON };
     }

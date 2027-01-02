@@ -378,12 +378,18 @@ export class TypedFS {
         validateCondition(args.condition, false);
         const src = this.toLogical(args.src), dst = this.toLogical(args.dst);
         if (src === "/" || dst === "/") throw fsFault("permission_denied", "Cannot move or replace a root");
+        const srcStat = await this.#statRaw(src);
+        if (srcStat.kind === "none") throw fsFault("not_found", `path not found: ${src}`);
         const dstStat = await this.#statRaw(dst);
         if (args.condition.absent && dstStat.kind !== "none") throw fsFault("already_exists", `destination already exists: ${dst}`);
         if (args.condition.any && dstStat.kind !== "none") {
           if (src === dst) return this.toEntry(dst, baseName(dst), dstStat);
-          // 原生 fs_move 不覆盖已有目标：{any:true} 先删后移。
-          await this.native("fs_remove", { path: dst, recursive: true });
+          const srcDir = srcStat.kind === "directory", dstDir = dstStat.kind === "directory";
+          if (srcDir !== dstDir) {
+            throw fsFault("invalid_argument", `Cannot overwrite ${dstDir ? "directory" : "file"} with ${srcDir ? "directory" : "file"}: ${dst}`);
+          }
+          // 原生 fs_move 不覆盖已有目标：先验源存在与同类；目录只用非递归删（非空目录安全失败，绝不递归删光目标）。
+          await this.native("fs_remove", { path: dst, recursive: false });
         }
         await this.native("fs_move", { src, dst });
         const st = await this.#statRaw(dst);

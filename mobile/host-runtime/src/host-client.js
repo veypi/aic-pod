@@ -41,17 +41,41 @@ function isCredentialFailure(value) {
     detail.includes("invalid credential") || detail.includes("expired") || detail.includes("unauthorized");
 }
 
-const validHostBridgeSuffix = (suffix, allowWild) => {
+const validBridgeTokenList = (suffix, allowWild) => {
   if (typeof suffix !== "string" || !suffix || suffix.length > 512 || suffix !== suffix.trim()) return false;
   if (suffix.startsWith(".") || suffix.endsWith(".") || suffix.includes("..")) return false;
-  if (suffix.includes("tools.req") || suffix.startsWith("hup.") || suffix.includes(".hup.")) return false;
-  for (const ch of suffix) {
-    const ok = (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || (ch >= "0" && ch <= "9") ||
-      ch === "_" || ch === "-" || ch === "." || (allowWild && (ch === "*" || ch === ">"));
-    if (!ok) return false;
+  if (suffix.includes("tools.req") || suffix === "hup" || suffix.startsWith("hup.") || suffix.includes(".hup.")) return false;
+  const parts = suffix.split(".");
+  for (const part of parts) {
+    if (!part) return false;
+    if (part === "*") {
+      if (!allowWild) return false;
+      continue;
+    }
+    for (const ch of part) {
+      const ok = (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || (ch >= "0" && ch <= "9") || ch === "_" || ch === "-";
+      if (!ok) return false;
+    }
   }
   return true;
 };
+
+// 与 host JWT Sub.Allow 对齐：只放行 s./aigc. 通知流与自身精确 rtc.in，不支持 > 多级通配。
+const validHostBridgeSubSuffix = (suffix, selfHostID) => {
+  if (!validBridgeTokenList(suffix, true)) return false;
+  if (suffix.startsWith("s.") || suffix.startsWith("aigc.")) return true;
+  return !!selfHostID && suffix === `hdn.${selfHostID}.rtc.in`;
+};
+
+// 与 host JWT Pub.Allow 对齐：只放行 hdn.{targetHostID}.rtc.in 信令发布。
+const validHostBridgePubSuffix = (suffix) => {
+  if (!validBridgeTokenList(suffix, false)) return false;
+  const parts = suffix.split(".");
+  return parts.length === 4 && parts[0] === "hdn" && parts[1] !== "" && parts[2] === "rtc" && parts[3] === "in";
+};
+
+const validBridgeOwner = (owner) =>
+  typeof owner === "string" && owner.length > 0 && owner.length <= 128 && owner.trim() === owner;
 
 export class MobileHostClient {
   constructor(options) {
@@ -77,7 +101,8 @@ export class MobileHostClient {
     this.lastClockSync = 0;
     this.nonces = new Map();
     this.activeRuns = new Map();
-    this.bridgeSubs = new Map(); // subId -> {suffix, sub}
+    this.bridgeSubs = new Map(); // subId -> {suffix, sub, token}
+    this.bridgeOwner = ""; // 当前桥订阅归属的页面代次（新 owner 订阅时接管清理上一代）
     this.sandboxFactory = options.sandboxFactory || ((cfg) => new JSScriptSandbox(cfg));
   }
 
@@ -466,48 +491,59 @@ export class MobileHostClient {
     return { connected: !!(this.connected && this.nc && !this.nc.isClosed()), host_id: this.identity?.hostID || "" };
   }
 
-  async bridgeSub(subId, suffix) {
-    if (typeof subId !== "string" || !subId || subId.length > 128 || subId.trim() !== subId) {
-      throw new FaultError("invalid_argument", "invalid bridge sub_id");
+  async bridgeSub(subId, suffix, owner) {
+    if (typeof subId !== "string" || !subId || subId.length > 128 || subId.trim() !== subId || !validBridgeOwner(owner)) {
+      throw new FaultError("invalid_argument", "invalid bridge sub_id or owner");
     }
-    if (!validHostBridgeSuffix(suffix, true)) {
+    if (!validHostBridgeSubSuffix(suffix, this.identity?.hostID || "")) {
       throw new FaultError("invalid_argument", "invalid bridge suffix");
     }
     const nc = this.nc;
     if (!nc || !this.connected || nc.isClosed()) throw new FaultError("unavailable", "host NATS is not connected");
+    if (this.bridgeOwner !== owner) {
+      // 页面代次接管：整体回收上一代页面的桥订阅，不依赖旧页面卸载时的异步退订。
+      for (const id of [...this.bridgeSubs.keys()]) this.#unsubBridgeHandle(id);
+      this.bridgeSubs.clear();
+      this.bridgeOwner = owner;
+    }
     this.#unsubBridgeHandle(subId);
-    const sub = this.#bridgeSubOn(nc, subId, suffix);
-    this.bridgeSubs.set(subId, { suffix, sub });
+    const token = {};
+    const entry = { suffix, token, sub: null };
+    entry.sub = this.#bridgeSubOn(nc, subId, suffix, token);
+    this.bridgeSubs.set(subId, entry);
+    // 确认 SUB 到达服务端后再回成功，页面收到 sub_ready 时订阅已生效。
+    // flush 失败时回滚本次订阅（本地退订 + 按 token 删 map 项），避免页面认为失败却仍收到推送；
+    // owner 代次接管已生效，保留新 owner 不复活上一代订阅。
+    try {
+      if (typeof nc.flush === "function") await nc.flush();
+    } catch (err) {
+      try { entry.sub?.unsubscribe(); } catch { /* best effort */ }
+      if (this.bridgeSubs.get(subId)?.token === token) this.bridgeSubs.delete(subId);
+      throw err;
+    }
     return { ok: true };
   }
 
-  async bridgeUnsub(subId) {
+  async bridgeUnsub(subId, owner) {
+    // 旧页面代次迟到的退订不得误删新代次刚建立的订阅。
+    if (this.bridgeOwner !== owner) return { ok: true };
     this.#unsubBridgeHandle(subId);
     this.bridgeSubs.delete(subId);
     return { ok: true };
   }
 
   async bridgePub(suffix, data) {
-    if (!validHostBridgeSuffix(suffix, false)) throw new FaultError("invalid_argument", "invalid bridge suffix");
+    if (!validHostBridgePubSuffix(suffix)) throw new FaultError("invalid_argument", "invalid bridge suffix");
     if (!this.nc || !this.connected || this.nc.isClosed()) throw new FaultError("unavailable", "host NATS is not connected");
     this.nc.publish(`u.${this.identity.uid}.${suffix}`, String(data ?? ""));
     return { ok: true };
   }
 
-  async bridgeRequest(suffix, data, timeoutMs) {
-    if (!validHostBridgeSuffix(suffix, false)) throw new FaultError("invalid_argument", "invalid bridge suffix");
-    if (!this.nc || !this.connected || this.nc.isClosed()) throw new FaultError("unavailable", "host NATS is not connected");
-    const timeout = Math.max(1000, Math.min(Number(timeoutMs) || 30000, 180000));
-    const resp = await this.nc.request(`u.${this.identity.uid}.${suffix}`, String(data ?? ""), { timeout });
-    const text = typeof resp.data === "string" ? resp.data : new TextDecoder().decode(resp.data);
-    return { data: text };
-  }
-
-  #bridgeSubOn(nc, subId, suffix) {
+  #bridgeSubOn(nc, subId, suffix, token) {
     const full = `u.${this.identity.uid}.${suffix}`;
     return nc.subscribe(full, {
       callback: (err, msg) => {
-        if (err || !this.bridgeSubs.has(subId)) return;
+        if (err || this.bridgeSubs.get(subId)?.token !== token) return;
         const data = typeof msg.string === "function" ? msg.string() : new TextDecoder().decode(msg.data);
         this.#pushBridgeEvent({ type: "msg", sub_id: subId, subject: msg.subject, data });
       },
@@ -529,7 +565,9 @@ export class MobileHostClient {
   #resubscribeBridgeSubs(nc) {
     for (const [subId, entry] of this.bridgeSubs) {
       if (entry.sub) { try { entry.sub.unsubscribe(); } catch { /* ignore */ } }
-      try { entry.sub = this.#bridgeSubOn(nc, subId, entry.suffix); }
+      const token = {};
+      entry.token = token;
+      try { entry.sub = this.#bridgeSubOn(nc, subId, entry.suffix, token); }
       catch { entry.sub = null; }
     }
   }
@@ -561,6 +599,7 @@ export class MobileHostClient {
       this.#unsubBridgeHandle(id);
     }
     this.bridgeSubs.clear();
+    this.bridgeOwner = "";
     if (this.nc) this.#pushBridgeEvent({ type: "state", state: "disconnected" });
     const sub = this.sub, nc = this.nc;
     this.sub = null;
