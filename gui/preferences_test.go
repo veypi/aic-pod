@@ -59,7 +59,7 @@ func TestHostPreferenceProtocol(t *testing.T) {
 	t.Setenv("USERPROFILE", dir) // windows 上 os.UserHomeDir 取 USERPROFILE
 
 	var events []string
-	h := newHost(nil, defaultPreferences())
+	h := newHost(defaultPreferences())
 	h.emit = func(kind, value string) { events = append(events, kind+"="+value) }
 
 	// get 返回 {value}

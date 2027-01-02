@@ -75,6 +75,7 @@ core/cuares/embed/<os>-<arch>/
 - 所有统一服务根命令的调用门都是 **alias 本身**（如 `grant cmd cua` 放行 `cua` 工具面）；流标签权限同样按所属 alias 复查。
 - 技能包 manifest **不能声明**沙箱姿态；默认受沙箱约束，免沙箱只能由设备所有者配置或批准（`commands config <alias> --no-sandbox`）。browser / CUA 访问 Chrome 私有 profile 或系统桌面通常需要免沙箱。
 - 服务免沙箱不等于绕过 macOS 辅助功能/屏幕录制等系统 TCC 授权，也不让原生 `fs` 规则获得约束另一个 GUI 应用内部行为的能力。通用准入与沙箱公式见 [host-sandbox.md](../reference/host-sandbox.md)。
+- 桌面设置页「系统权限」分组用 MyGo `permissionflow` 检查宿主进程的辅助功能、屏幕录制与麦克风 TCC 状态，与 embedded CUA 归到宿主 `com.ivec.ai` 一致；裸 `go run` 开发态权限可能归到终端或临时二进制名下。辅助功能/屏幕录制「去授权」先触发系统申请写入 TCC 列表再打开对应设置页；窗口重新激活自动刷新。macOS 权限缓存未生效时需 ⌘Q 完全退出后重开（**需重新构建 Desktop 生效**）。
 
 ## 6. 构建与验证
 

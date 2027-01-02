@@ -199,19 +199,22 @@ func (c *Client) installCommandPackage(ctx context.Context, skillID string) erro
 	return c.cmds.reload()
 }
 
-// preserveCommandPackageArtifacts 把旧包里设备侧生成的构建产物带进新包。
-// 平台包只带源码，bin/ 由设备自己编译；安装/更新换目录时把它留下来。
+// preserveCommandPackageArtifacts 把旧包里的构建产物与驱动资源带进新包。
+// 平台包只带源码，bin/ 由设备自己编译；aic_cua/ 是桌面发行释放的驱动目录。
+// 安装/更新或无内嵌资源构建重定版换目录时把它们留下来，不能删掉已有驱动。
 func preserveCommandPackageArtifacts(oldRoot, newRoot string) {
-	oldBin := filepath.Join(oldRoot, "bin")
-	info, err := os.Stat(oldBin)
-	if err != nil || !info.IsDir() {
-		return
+	for _, dir := range []string{"bin", "aic_cua"} {
+		oldDir := filepath.Join(oldRoot, dir)
+		info, err := os.Stat(oldDir)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		newDir := filepath.Join(newRoot, dir)
+		if _, err := os.Stat(newDir); err == nil {
+			continue
+		}
+		_ = os.CopyFS(newDir, os.DirFS(oldDir))
 	}
-	newBin := filepath.Join(newRoot, "bin")
-	if _, err := os.Stat(newBin); err == nil {
-		return
-	}
-	_ = os.CopyFS(newBin, os.DirFS(oldBin))
 }
 
 func (c *Client) uninstallCommandPackage(skillID string) error {

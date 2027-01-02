@@ -314,7 +314,7 @@ static int emit_request_obj(const aic_json_node_t *req, aic_jw_t *w) {
 int aic_nats_preimage_from_root(const aic_json_node_t *root, aic_jw_t *out,
                                 char *err, size_t err_cap) {
     static const char *const allowed[] = {
-        "host_id", "relay_host_id", "subject", "caller", "origin", "scope", "authorization_until_ms",
+        "host_id", "relay_host_id", "subject", "caller", "origin", "agent_id", "scope", "authorization_until_ms",
         "grant_approved", "nonce", "deadline_ms", "request", "signature",
     };
     if (!root || root->type != AIC_JSON_OBJ) { set_err(err, err_cap, "envelope must be JSON object"); return 0; }
@@ -327,6 +327,7 @@ int aic_nats_preimage_from_root(const aic_json_node_t *root, aic_jw_t *out,
              emit_str_field(root, "subject", out, &first, 0) &&
              emit_str_field(root, "caller", out, &first, 0) &&
              emit_str_omitempty(root, "origin", out, &first) &&
+             emit_str_omitempty(root, "agent_id", out, &first) &&
              emit_str_omitempty(root, "scope", out, &first) &&
              emit_int_field(root, "authorization_until_ms", out, &first, 0);
     if (ok) {
@@ -518,10 +519,10 @@ int aic_nats_verify_inbound(const char *msg_subject,
     if (!aic_valid_req_id(caller_s, caller_n) || !aic_valid_req_id(nonce_s, nonce_n)) {
         set_err(err_msg, err_cap, "invalid caller or nonce"); return 0;
     }
-    /* subject must equal u.{caller}.h.host_{host}.tools.req */
+    /* subject must equal u.{caller}.hdn.{host}.tools.req */
     {
         char exp_subj[512];
-        int en = snprintf(exp_subj, sizeof(exp_subj), "u.%.*s.h.host_%s.tools.req", (int)caller_n, caller_s, expected_host_id);
+        int en = snprintf(exp_subj, sizeof(exp_subj), "u.%.*s.hdn.%s.tools.req", (int)caller_n, caller_s, expected_host_id);
         if (en <= 0 || (size_t)en != subj_n || memcmp(exp_subj, subj_s, subj_n) != 0) {
             set_err(err_msg, err_cap, "caller does not match subject uid"); return 0;
         }

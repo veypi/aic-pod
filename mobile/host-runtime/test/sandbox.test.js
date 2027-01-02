@@ -7,7 +7,7 @@ function makeRunner(bridgeCall, timeoutMs = 2000) {
   return new JSScriptSandbox({
     bridgeCall,
     timeoutMs,
-    identity: { userId: "u_test", sessionId: "s_test", stdin: "stdin-payload" },
+    identity: { userId: "u_test", sessionId: "s_test", agentId: "agent_test", stdin: "stdin-payload" },
   });
 }
 
@@ -30,6 +30,40 @@ test("sandbox executes async script, phone calls and commands discovery", async 
     level: 0.8, title: "Standup", hasCmd: true, uid: "u_test", stdin: "stdin-payload",
   });
   assert.deepEqual(calls.map((c) => c.method), ["battery", "calendar_events"]);
+});
+
+test("sandbox exposes global tabs(tab_id) and ui(tab_id, script) bridged to native ui_tabs/ui_script", async () => {
+  const calls = [];
+  const bridgeCall = async (method, args) => {
+    calls.push({ method, args });
+    if (method === "ui_tabs") {
+      return { value_json: args.tab_id ? JSON.stringify([{ id: "w1", title: "A" }]) : JSON.stringify([{ tab_id: 2, windows: [{ id: "w1" }] }]) };
+    }
+    if (method === "ui_script") {
+      return { value_json: JSON.stringify(`ran:${args.tab_id}:${args.script}`) };
+    }
+    throw new Error("unexpected " + method);
+  };
+  const sandbox = makeRunner(bridgeCall);
+  const out = await sandbox.run(`
+    const all = await tabs();
+    const ws = await tabs(2);
+    const r = await ui(0, "return 42");
+    const names = (await commands()).map(c => c.name);
+    return { tabId: all[0].tab_id, wCount: ws.length, r, hasTabsCmd: names.includes("tabs"), hasUICmd: names.includes("ui") };
+  `);
+  assert.equal(out.attrs.exit_code, "0");
+  assert.deepEqual(JSON.parse(out.content), {
+    tabId: 2, wCount: 1, r: "ran:0:return 42", hasTabsCmd: true, hasUICmd: true,
+  });
+  assert.deepEqual(calls, [
+    { method: "ui_tabs", args: { tab_id: 0 } },
+    { method: "ui_tabs", args: { tab_id: 2 } },
+    { method: "ui_script", args: { tab_id: 0, script: "return 42", user_id: "u_test", session_id: "s_test", agent_id: "agent_test" } },
+  ]);
+  // 空脚本直接以 invalid_argument 拒绝，不发原生调用
+  const bad = await makeRunner(bridgeCall).run(`try { await ui(0, "   "); return "no"; } catch (e) { return e.code; }`);
+  assert.equal(bad.content, "invalid_argument");
 });
 
 test("sandbox returns plain string return and truncates large output", async () => {

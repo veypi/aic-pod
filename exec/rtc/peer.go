@@ -27,6 +27,7 @@ type peer struct {
 	created       time.Time
 	closed        bool
 	requests      chan struct{}
+	callerHostID  string // offer 信令来源 host_id（空表示调用方未声明宿主）
 }
 
 func (p *peer) close() {
@@ -42,7 +43,7 @@ func (p *peer) close() {
 	p.mu.Unlock()
 	if lease != nil && p.s.cfg.Disconnect != nil {
 		// 断连清理按连接ID（租约过期也要清——前台执行按 connectionID 归属）。
-		p.s.cfg.Disconnect(protocol.Caller{Subject: lease.subject, ConnectionID: lease.connectionID, Origin: lease.sessionID})
+		p.s.cfg.Disconnect(protocol.Caller{Subject: lease.subject, ConnectionID: lease.connectionID, Origin: lease.sessionID, AgentID: lease.agentID})
 	}
 	_ = p.pc.Close()
 }

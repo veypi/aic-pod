@@ -200,8 +200,7 @@ func loginView() {
 	lang := loginLang()
 	t := func(key string) string { return clientbridge.T(lang, key) }
 
-	ready := ui.NewSignal(false)
-	conf := ui.NewSignalFunc(authConfig{}, nil)
+	conf := ui.NewSignalFunc(authConfig{PasswordLogin: true}, nil)
 	mode := ui.NewSignal(modePassword)
 	registering := ui.NewSignal(false)
 	username := ui.NewSignal("")
@@ -217,26 +216,41 @@ func loginView() {
 	busy := ui.NewSignal(false)
 	sending := ui.NewSignal(false)
 	failure := ui.NewSignal("")
+	connErr := ui.NewSignal("")
+	loading := ui.NewSignal(false)
 	docs := ui.NewSignalFunc([]legalDoc(nil), nil)
 	agreed := ui.NewSignal(false)
 	providers := ui.NewSignalFunc([]provider(nil), nil)
 
-	// reload 按当前服务器地址刷新登录方式、三方提供商与协议；拿不到配置也放行（至少能试密码登录）。
+	// reload 异步刷新登录方式、三方提供商与协议；表单首帧已按默认密码登录渲染，
+	// 服务器不可达时在顶部给出网络错误与重连入口，不把用户卡在空白壳上等超时。
 	reload := func() {
+		if loading.Get() {
+			return
+		}
+		loading.Set(true)
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			ac, legal, err := appAuth.fetchConfig(ctx)
 			if err != nil {
-				ac = authConfig{PasswordLogin: true}
+				c.Post(func() {
+					loading.Set(false)
+					conf.Set(authConfig{PasswordLogin: true})
+					docs.Set(nil)
+					providers.Set(nil)
+					connErr.Set(t("native.network_error"))
+				})
+				return
 			}
 			list, _ := appAuth.providers(ctx)
 			c.Post(func() {
+				loading.Set(false)
 				conf.Set(ac)
 				docs.Set(legal)
 				agreed.Set(loadConsent().covers(legal))
 				providers.Set(list)
-				ready.Set(true)
+				connErr.Set("")
 			})
 		}()
 	}
@@ -355,6 +369,12 @@ func loginView() {
 				ui.Text("ivec ai").Style(loginName)
 				ui.Text(t("login.subtitle")).Style(loginSub)
 			})
+			ui.Show(func() bool { return connErr.Get() != "" }, func() {
+				ui.Column().Style(s.Of(s.Width(s.Fill), s.Align(s.Center), s.Gap(6))).Children(func() {
+					ui.Text(connErr).Style(loginError)
+					loginTextButton(t("login.retry"), s.Of(loginLink, s.Align(s.Center)), reload)
+				})
+			})
 			ui.Row().Style(loginSocial).Children(func() {
 				ui.For(providers, func(p provider) string { return p.Code }, func(p provider) {
 					loginProviderBadge(assets, p, func() {
@@ -362,90 +382,88 @@ func loginView() {
 					})
 				})
 			})
-			// 表单等平台配置到了再搭：登录方式、注册要填什么、协议都由它决定。
-			ui.Show(ready, func() {
-				ui.Column().Style(loginFields).Children(func() {
-					ui.Show(func() bool { return !registering.Get() && conf.Get().codeLogin() }, func() {
-						segmented(mode, []segment{{modePassword, t("login.password")}, {modeCode, t("login.code")}}, func(v string) {
-							mode.Set(v)
-							failure.Set("")
-						})
+			// 表单先用默认配置立即渲染，服务器配置返回后按实际开关更新。
+			ui.Column().Style(loginFields).Children(func() {
+				ui.Show(func() bool { return !registering.Get() && conf.Get().codeLogin() }, func() {
+					segmented(mode, []segment{{modePassword, t("login.password")}, {modeCode, t("login.code")}}, func(v string) {
+						mode.Set(v)
+						failure.Set("")
 					})
-					ui.Show(func() bool { return registering.Get() || mode.Get() == modePassword }, func() {
-						ui.Column().Style(loginFields).Children(func() {
-							ui.TextInput(username).Placeholder(t("login.placeholder_account")).Autofill(ui.AutofillUsername).OnSubmit(submit).Style(loginInput)
-							passwordField(password, t("login.password_value"))
-							ui.Show(registering, func() { passwordField(confirm, t("login.confirm_password")) })
-						})
+				})
+				ui.Show(func() bool { return registering.Get() || mode.Get() == modePassword }, func() {
+					ui.Column().Style(loginFields).Children(func() {
+						ui.TextInput(username).Placeholder(t("login.placeholder_account")).Autofill(ui.AutofillUsername).OnSubmit(submit).Style(loginInput)
+						passwordField(password, t("login.password_value"))
+						ui.Show(registering, func() { passwordField(confirm, t("login.confirm_password")) })
 					})
-					ui.Show(func() bool { return !registering.Get() && mode.Get() == modeCode }, func() {
-						ui.Column().Style(loginFields).Children(func() {
-							ui.TextInput(target).Placeholder(targetPlaceholder).OnSubmit(submit).Style(loginInput)
-							codeRow(code, func() string { return codeKind(target.Get()) }, target.Get, "login")
-						})
+				})
+				ui.Show(func() bool { return !registering.Get() && mode.Get() == modeCode }, func() {
+					ui.Column().Style(loginFields).Children(func() {
+						ui.TextInput(target).Placeholder(targetPlaceholder).OnSubmit(submit).Style(loginInput)
+						codeRow(code, func() string { return codeKind(target.Get()) }, target.Get, "login")
 					})
-					ui.Show(func() bool { return registering.Get() && conf.Get().RequireEmail }, func() {
-						ui.Column().Style(loginFields).Children(func() {
-							ui.TextInput(email).Placeholder(t("login.placeholder_email")).OnSubmit(submit).Style(loginInput)
-							codeRow(emailCode, func() string { return "email" }, email.Get, "register")
-						})
+				})
+				ui.Show(func() bool { return registering.Get() && conf.Get().RequireEmail }, func() {
+					ui.Column().Style(loginFields).Children(func() {
+						ui.TextInput(email).Placeholder(t("login.placeholder_email")).OnSubmit(submit).Style(loginInput)
+						codeRow(emailCode, func() string { return "email" }, email.Get, "register")
 					})
-					ui.Show(func() bool { return registering.Get() && conf.Get().RequirePhone }, func() {
-						ui.Column().Style(loginFields).Children(func() {
-							ui.TextInput(phone).Placeholder(t("login.placeholder_phone")).OnSubmit(submit).Style(loginInput)
-							codeRow(phoneCode, func() string { return "sms" }, phone.Get, "register")
-						})
+				})
+				ui.Show(func() bool { return registering.Get() && conf.Get().RequirePhone }, func() {
+					ui.Column().Style(loginFields).Children(func() {
+						ui.TextInput(phone).Placeholder(t("login.placeholder_phone")).OnSubmit(submit).Style(loginInput)
+						codeRow(phoneCode, func() string { return "sms" }, phone.Get, "register")
 					})
-					ui.Show(func() bool { return !registering.Get() && mode.Get() == modePassword }, func() {
-						ui.Row().Style(loginLinks).Children(func() {
-							loginTextButton(func() string {
-								if showPassword.Get() {
-									return t("login.hide_password")
-								}
-								return t("login.show_password")
-							}, loginLink, func() { showPassword.Update(func(v bool) bool { return !v }) })
-							loginTextButton(t("login.forgot"), loginLink, forgotPassword)
-						})
+				})
+				ui.Show(func() bool { return !registering.Get() && mode.Get() == modePassword }, func() {
+					ui.Row().Style(loginLinks).Children(func() {
+						loginTextButton(func() string {
+							if showPassword.Get() {
+								return t("login.hide_password")
+							}
+							return t("login.show_password")
+						}, loginLink, func() { showPassword.Update(func(v bool) bool { return !v }) })
+						loginTextButton(t("login.forgot"), loginLink, forgotPassword)
 					})
-					ui.Show(func() bool { return len(docs.Get()) > 0 }, func() {
-						ui.Row().Style(loginConsent).Children(func() {
-							ui.Checkbox(agreed, "")
-							ui.Row().Style(s.Gap(4)).Children(func() {
-								ui.Text(t("login.agree")).Style(loginConsentText)
-								ui.For(docs, func(d legalDoc) string { return d.Kind }, func(d legalDoc) {
-									doc := d
-									ui.ButtonBase().Style(loginConsentLink).OnClick(func() { c.OpenURL(doc.URL) }).Children(func() {
-										ui.Text(t("login." + doc.Kind))
-									})
+				})
+				ui.Show(func() bool { return len(docs.Get()) > 0 }, func() {
+					ui.Row().Style(loginConsent).Children(func() {
+						ui.Checkbox(agreed, "")
+						ui.Row().Style(s.Gap(4)).Children(func() {
+							ui.Text(t("login.agree")).Style(loginConsentText)
+							ui.For(docs, func(d legalDoc) string { return d.Kind }, func(d legalDoc) {
+								doc := d
+								ui.ButtonBase().Style(loginConsentLink).OnClick(func() { c.OpenURL(doc.URL) }).Children(func() {
+									ui.Text(t("login." + doc.Kind))
 								})
 							})
 						})
 					})
-					ui.ButtonBase().Style(s.Of(loginPrimary, s.Dynamic(func() s.Attr {
-						if canSubmit() {
-							return s.Of(s.Background(s.LightDark(brandInk, brandField)), s.TextColor(s.LightDark(s.Hex("#ffffff"), brandInk)))
+				})
+				ui.ButtonBase().Style(s.Of(loginPrimary, s.Dynamic(func() s.Attr {
+					if canSubmit() {
+						return s.Of(s.Background(s.LightDark(brandInk, brandField)), s.TextColor(s.LightDark(s.Hex("#ffffff"), brandInk)))
+					}
+					return s.Of(s.Background(brandSurfaceHover), s.TextColor(s.Palette.TextMuted))
+				}))).OnClick(submit).Children(func() {
+					ui.Show(busy, func() { ui.Spinner().Style(s.Width(16), s.Height(16)) })
+					ui.Text(func() string {
+						if registering.Get() {
+							return t("login.register")
 						}
-						return s.Of(s.Background(brandSurfaceHover), s.TextColor(s.Palette.TextMuted))
-					}))).OnClick(submit).Children(func() {
-						ui.Show(busy, func() { ui.Spinner().Style(s.Width(16), s.Height(16)) })
-						ui.Text(func() string {
-							if registering.Get() {
-								return t("login.register")
-							}
-							return t("login.submit")
-						}).Style(s.FontSize(16), s.FontWeight(s.Semibold))
-					})
-					ui.Show(func() bool { return conf.Get().Registration }, func() {
-						loginTextButton(func() string {
-							if registering.Get() {
-								return t("login.have_account")
-							}
-							return t("login.no_account")
-						}, s.Of(loginLink, s.Justify(s.Center)), func() {
-							registering.Update(func(v bool) bool { return !v })
-							mode.Set(modePassword)
-							failure.Set("")
-						})
+						return t("login.submit")
+					}).Style(s.FontSize(16), s.FontWeight(s.Semibold))
+				})
+				ui.Show(func() bool { return conf.Get().Registration }, func() {
+					loginTextButton(func() string {
+						if registering.Get() {
+							return t("login.have_account")
+						}
+						return t("login.no_account")
+					}, s.Of(loginLink, s.Justify(s.Center)), func() {
+						registering.Update(func(v bool) bool { return !v })
+						mode.Set(modePassword)
+						failure.Set("")
 					})
 				})
 			})
@@ -630,40 +648,7 @@ func enterWorkspace() {
 	}
 	win.Show()
 	win.Focus()
-	ensureKeepalive()
 	closeLogin()
-}
-
-// ensureKeepalive 建隐藏的 SharedWorker 保活窗（与平台页同源、同 session）：
-// 持有 nc SharedWorker 的端口，使它的 NATS 连接跨平台页刷新 / 隐藏保持存活
-// （与旧壳 worker-keep.html 同职责）。
-func ensureKeepalive() {
-	if keepalive.Swap(true) {
-		return
-	}
-	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:  "aic worker",
-		Hidden: true,
-		URL:    originOf(cfg.Global.HomeURL()) + "/worker-keep.html",
-		Page:   mygo.PageOptions{Session: appHost.session(), BackgroundThrottling: mygo.ThrottlingOff},
-	})
-	// 保活窗的渲染进程崩了就重载（旧壳 render-process-gone 的等价物）。
-	win.Page().OnRenderProcessGone(func(reason string) {
-		logv.Warn().Msgf("keepalive render process gone (%s) — reloading", reason)
-		win.Page().Reload()
-	})
-	keepaliveWin.Store(win)
-}
-
-// keepaliveWin 是保活窗句柄（切换服务器时随工作区一起销毁重建）。
-var keepaliveWin atomic.Pointer[mygo.Window]
-
-// closeKeepalive 销毁保活窗并复位标记（restartWorkspace 用）。
-func closeKeepalive() {
-	keepalive.Store(false)
-	if w := keepaliveWin.Swap(nil); w != nil && !w.IsDestroyed() {
-		w.Destroy()
-	}
 }
 
 // signOutAll：会话没了就等于登出——停执行层、清设备凭证、收起工作区、回到登录窗。
@@ -683,7 +668,8 @@ func signOutAll() {
 
 // thirdParty 在主窗口 webview 里完成三方授权：授权成功平台回跳首页，主窗自然落在
 // 已登录的平台页，无需独立授权小窗与关窗时机判断。授权期间保留原生登录窗作为取消
-// 授权的退路；授权成功后由主窗导航收尾（见 window.go 的 OnDidNavigate）关闭登录窗。
+// 授权的退路；授权成功后由 link goroutine 的 reconcileSession 调 enterWorkspace 收尾关闭登录窗
+// （window.go 的 OnDidNavigate 只发 trigger 信号，不在导航回调里直接关窗）。
 func thirdParty(code string, fail func(string)) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

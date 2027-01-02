@@ -88,19 +88,20 @@ export function natsSubject(uid, hostID) {
   if (!uid || !hostID || /[.*>\s]/.test(uid + hostID)) {
     throw new FaultError("invalid_argument", "invalid destination");
   }
-  return `u.${uid}.h.host_${hostID}.tools.req`;
+  return `u.${uid}.hdn.${hostID}.tools.req`;
 }
 
+// 工具收件订阅统一为精确 tools.req（不再用 > 通配把信令混在一起）。
 export function hostInboxSubject(uid, hostID) {
-  return `u.${uid}.h.host_${hostID}.>`;
+  return natsSubject(uid, hostID);
 }
 
-export function capsSubject(uid, hostID, credVer) {
-  return `u.${uid}.h.${hostID}.${credVer}.caps`;
+export function capsSubject(uid, hostID, _credVer) {
+  return `u.${uid}.hup.${hostID}.caps`;
 }
 
-export function presenceSubject(uid, hostID, credVer) {
-  return `u.${uid}.h.${hostID}.${credVer}.presence`;
+export function presenceSubject(uid, hostID, _credVer) {
+  return `u.${uid}.hup.${hostID}.presence`;
 }
 
 function decodeJWTPart(part) {
@@ -168,7 +169,7 @@ function checkAllowedKeys(obj, allowed, label) {
 }
 
 const ENVELOPE_KEYS = new Set([
-  "host_id", "relay_host_id", "subject", "caller", "origin", "scope", "authorization_until_ms",
+  "host_id", "relay_host_id", "subject", "caller", "origin", "agent_id", "scope", "authorization_until_ms",
   "grant_approved", "nonce", "deadline_ms", "request", "signature",
 ]);
 const REQUEST_KEYS = new Set([
@@ -239,6 +240,7 @@ export function canonicalEnvelope(env, signatureText = "") {
   out.subject = String(env.subject);
   out.caller = String(env.caller);
   if (env.origin) out.origin = String(env.origin);
+  if (env.agent_id) out.agent_id = String(env.agent_id);
   if (env.scope) out.scope = String(env.scope);
   out.authorization_until_ms = Number(env.authorization_until_ms);
   if (env.grant_approved) out.grant_approved = true;
@@ -329,6 +331,7 @@ export async function natsRelayVerify(kTool, hostID, subject, env, nowMs) {
 async function verifyNatsEnvelope(kTool, hostID, subject, env, nowMs, relay) {
   const scope = env.scope || "";
   const origin = env.origin || "";
+  const agentId = env.agent_id || "";
   const relayHost = env.relay_host_id || "";
   const validTarget = relay
     ? relayHost === hostID && env.host_id && env.host_id !== hostID
@@ -336,7 +339,7 @@ async function verifyNatsEnvelope(kTool, hostID, subject, env, nowMs, relay) {
   const slack = 2 * 60 * 1000;
   const authWindow = 30 * 60 * 1000 + slack;
   const deadlineHorizon = 15 * 60 * 1000;
-  if ((scope && scope !== "fs") || (origin && !validID(origin)) ||
+  if ((scope && scope !== "fs") || (origin && !validID(origin)) || (agentId && !validID(agentId)) ||
     env.authorization_until_ms < env.deadline_ms ||
     env.authorization_until_ms > nowMs + authWindow || !validTarget || env.subject !== subject ||
     !validID(env.caller) || !validID(env.nonce) ||
@@ -346,13 +349,19 @@ async function verifyNatsEnvelope(kTool, hostID, subject, env, nowMs, relay) {
   if (env.subject !== natsSubject(env.caller, hostID)) {
     throw new FaultError("unauthorized", "Caller does not match request destination");
   }
-  const payload = TOOL_PROTOCOL + "\n" + goJSONMarshal(canonicalEnvelope(env, ""));
-  const ok = await hmacVerify(kTool, env.signature, payload);
-  if (!ok) throw new FaultError("unauthorized", "Invalid request signature");
   if (!env.request || env.request.protocol !== TOOL_PROTOCOL) {
     throw new FaultError("unsupported", "Invalid request protocol");
   }
   validateToolRequest(env.request);
+  if (kTool === null || kTool === undefined) return; // 会话票据模式：免 HMAC（tools.req 仅平台可发布）
+  const payload = TOOL_PROTOCOL + "\n" + goJSONMarshal(canonicalEnvelope(env, ""));
+  const ok = await hmacVerify(kTool, env.signature, payload);
+  if (!ok) throw new FaultError("unauthorized", "Invalid request signature");
+}
+
+export async function natsVerifyUnsigned(hostID, subject, env, nowMs) {
+  if (env.signature) throw new FaultError("unauthorized", "Unexpected signature on unsigned channel");
+  return verifyNatsEnvelope(null, hostID, subject, env, nowMs, false);
 }
 
 function canonicalFault(fault) {

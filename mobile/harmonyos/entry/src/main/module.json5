@@ -60,6 +60,15 @@
           "abilities": ["EntryAbility"],
           "when": "inuse"
         }
+      },
+      // 工作区网页语音输入与实时对话麦克风（运行时经 abilityAccessCtrl 请求）。
+      {
+        "name": "ohos.permission.MICROPHONE",
+        "reason": "$string:permission_reason_microphone",
+        "usedScene": {
+          "abilities": ["EntryAbility"],
+          "when": "inuse"
+        }
       }
     ]
   }

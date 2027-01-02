@@ -26,6 +26,23 @@ final class AicHostBridge: NSObject, WKScriptMessageHandler {
     /// 承载页面的 WebView（回执与事件都走它）。
     weak var webView: WKWebView?
 
+    private static weak var activeInstance: AicHostBridge?
+
+    override init() {
+        super.init()
+        AicHostBridge.activeInstance = self
+    }
+
+    /// 本壳常驻 host_id（写入 UserDefaults 供下次 documentStart 同步注入，同时实时写回已加载页面，uiBridge 恒开不另注册 web_ host）。
+    static var nativeHostID: String = UserDefaults.standard.string(forKey: "aic.native_host_id") ?? "" {
+        didSet {
+            UserDefaults.standard.set(nativeHostID, forKey: "aic.native_host_id")
+            if !nativeHostID.isEmpty {
+                AicHostBridge.activeInstance?.evaluate("if (window.aicHost) window.aicHost.host_id = \(AicHostBridge.literal(nativeHostID));")
+            }
+        }
+    }
+
     /// 当前设备偏好快照（壳是唯一事实源）。
     /// 注入脚本用它，页面也能直接读 window.aicHost.preferences。
     private(set) var preferences: PreferenceSnapshot = .default
@@ -165,8 +182,10 @@ final class AicHostBridge: NSObject, WKScriptMessageHandler {
       window.aicHost = {
         version: 1,
         platform: 'ios',
+        host_id: \(AicHostBridge.literal(nativeHostID)),
         preferences: \(snapshot),
         capabilities: {
+          uiBridge: true,
           auth: true,
           accountDelete: true,
           settings: true,
@@ -175,7 +194,6 @@ final class AicHostBridge: NSObject, WKScriptMessageHandler {
           share: false,
           clipboard: false,
           files: false,
-          pageStorage: true,
           notify: false,
           external: false,
           deeplink: false,
@@ -187,20 +205,6 @@ final class AicHostBridge: NSObject, WKScriptMessageHandler {
           scan: function (timeout) { return post('nearby_scan', {timeout: timeout || 5}); },
           configure: function (params) { return post('nearby_configure', params || {}); },
           detach: function (hostID) { return post('nearby_detach', {host_id: hostID}); }
-        },
-        fs: {
-          stat: function (path) { return post('fs_stat', {path: path}); },
-          list: function (path) { return post('fs_list', {path: path}); },
-          mkdir: function (path) { return post('fs_mkdir', {path: path}); },
-          create_file: function (path) { return post('fs_create_file', {path: path}); },
-          remove: function (path) { return post('fs_remove', {path: path}); },
-          read_chunk: function (path, offset, length) {
-            return post('fs_read_chunk', {path: path, offset: offset, length: length});
-          },
-          begin_write: function (path) { return post('fs_begin_write', {path: path}); },
-          write_chunk: function (id, data) { return post('fs_write_chunk', {id: id, data: data}); },
-          commit_write: function (id) { return post('fs_commit_write', {id: id}); },
-          abort_write: function (id) { return post('fs_abort_write', {id: id}); }
         },
         on: function (event, handler) {
           if (typeof handler !== 'function') throw new TypeError('aicHost event handler must be a function');

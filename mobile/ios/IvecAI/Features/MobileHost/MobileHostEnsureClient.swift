@@ -2,8 +2,8 @@
 //  MobileHostEnsureClient.swift
 //  aic-pod · mobile/ios
 //
-//  移动端顶级 Host 接入：POST /api/nc/ensure 注册/复用 Host，仅在本地无匹配凭证时
-//  调 POST /api/nc/issue 获取稳定 Key（默认 ttl_seconds=315360000，10 年，不是派生模式）。
+//  移动端顶级 Host 接入：POST /api/link/ensure 注册/复用 Host，仅在本地无匹配凭证时
+//  调 POST /api/link/issue 获取稳定 Key（默认 ttl_seconds=315360000，10 年，不是派生模式）。
 //  - deviceUUID：每安装实例一个 36 位 UUID，持久化于 Keychain；
 //  - composite `<36位host_id>.<4段credential>`：按 serverOrigin + uid 存 Keychain；
 //  - access token 只在原生请求头使用，绝不出现在 WebView / JS 侧。
@@ -82,7 +82,7 @@ final class MobileHostEnsureClient {
         }
 
         let ensureObj = try await post(
-            origin: origin, path: "/api/nc/ensure", accessToken: accessToken,
+            origin: origin, path: "/api/link/ensure", accessToken: accessToken,
             body: [
                 "device_uuid": deviceUUID,
                 "name": deviceNameProvider?() ?? InstallIdentity.deviceName,
@@ -102,7 +102,7 @@ final class MobileHostEnsureClient {
 
         let issueTTL = ttlSeconds == 0 ? mobileHostDefaultIssueTTLSeconds : ttlSeconds
         let issueObj = try await post(
-            origin: origin, path: "/api/nc/issue", accessToken: accessToken,
+            origin: origin, path: "/api/link/issue", accessToken: accessToken,
             body: ["host_id": hostID, "ttl_seconds": issueTTL]
         )
         if let issuedHostID = issueObj["host_id"] as? String, !issuedHostID.isEmpty, issuedHostID != hostID {

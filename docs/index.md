@@ -24,7 +24,7 @@
 
 | 文档 | 内容 | 何时读 |
 | --- | --- | --- |
-| [reference/hosts-tools.md](reference/hosts-tools.md) | 设备 exec/fs 与工具契约唯一源：协议三标签（`ConnectProtocolVersion` / `ToolProtocol` / `NearbyProtocol`）、数值门禁、`/api/nc/protocol` 升级发现、NATS/RTC 信封、`commands` 管理面 | 改协议命名、exec/fs/线协议或接入调用方前必读 |
+| [reference/hosts-tools.md](reference/hosts-tools.md) | 设备 exec/fs 与工具契约唯一源：协议三标签（`ConnectProtocolVersion` / `ToolProtocol` / `NearbyProtocol`）、数值门禁、`/api/link/protocol` 升级发现、NATS/RTC 信封、`commands` 管理面 | 改协议命名、exec/fs/线协议或接入调用方前必读 |
 | [reference/host-sandbox.md](reference/host-sandbox.md) | Host 权限与原生沙箱：`exec_policy` 准入、grant 审批、level 规则、vbox 沙箱 | 改权限/沙箱前必读 |
 | [reference/host-vtools.md](reference/host-vtools.md) | 服务注册与 MCP 调用面：`vtools` 参数映射、`commands` 子命令、技能 `host` manifest 与 RTC 流 | 新增设备服务或改注册/flag 映射前 |
 | [reference/client-bridge.md](reference/client-bridge.md) | 工作区 `window.aicHost` v1 契约（分端 capabilities 真值、方法、fs、事件、标签会话、`window.aicDesktop`） | 改壳桥、网页原生适配或标签恢复前必读 |

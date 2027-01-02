@@ -17,12 +17,12 @@ require (
 	github.com/pkg/sftp v1.13.11
 	github.com/rs/zerolog v1.34.0
 	github.com/saltosystems/winrt-go v0.0.0-20261015065339-8ef619c103a3
-	github.com/veypi/aic-skills v0.4.19
+	github.com/veypi/aic-skills v0.4.20
 	github.com/veypi/vbox v0.5.0
-	github.com/veypi/vfs v0.1.0
-	github.com/veypi/vhtml v0.14.2
+	github.com/veypi/vfs v0.1.2
+	github.com/veypi/vhtml v0.14.4
 	github.com/veypi/vigo v0.9.2
-	github.com/veypi/vsh v0.4.0
+	github.com/veypi/vsh v0.4.1
 	github.com/veypi/vsh/contrib/awk v0.1.1
 	github.com/veypi/vsh/contrib/htmltomarkdown v0.1.0
 	github.com/veypi/vsh/contrib/jq v0.1.1

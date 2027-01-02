@@ -24,7 +24,6 @@ final class AppCoordinator: ObservableObject {
     let config: ServerConfig
     /// 偏好对外接口：网页与原生设置页共用。
     let preferences: PreferenceHub
-    private let pageStorage = PageStorage()
     private let watch: WatchConnectivityService
     private let mobileHost: MobileHostLifecycleController
     private let nearbyTransport = NearbyBLETransport()
@@ -45,6 +44,19 @@ final class AppCoordinator: ObservableObject {
         })
         mobileHost.runtime.setNearbyAttached { [weak self] in
             self?.nearbyService?.attachedPresence() ?? []
+        }
+        mobileHost.onHostIDResolved = { hostID in
+            AicHostBridge.nativeHostID = hostID
+        }
+        mobileHost.runtime.setUIBridgeHandlers(tabs: { [weak self] tabID in
+            guard let self else { throw MobileHostFault.unavailable("app coordinator released") }
+            return try await self.evalWorkspaceJS(MobileHostUI.workspaceTabsBody(tabID: tabID))
+        }, script: { [weak self] tabID, script, ctx in
+            guard let self else { throw MobileHostFault.unavailable("app coordinator released") }
+            return try await self.evalWorkspaceJS(MobileHostUI.workspaceScriptBody(tabID: tabID, script: script, ctx: ctx))
+        })
+        mobileHost.runtime.onBridgeEvent = { [weak self] payload in
+            self?.bridge.emit("host.notify", payload)
         }
         bridge.trustedServer = config.server
         bridge.handler = { [weak self] method, params in
@@ -67,6 +79,24 @@ final class AppCoordinator: ObservableObject {
         mobileHost.startObserving()
         auth.restore()
         watch.start()
+    }
+
+    /// 在工作区 WebView 页面世界（.page）执行 async 函数体并等待结果（arguments 恒传空字典，参数内联为字面量）。
+    private func evalWorkspaceJS(_ body: String) async throws -> String {
+        guard let webView = bridge.webView else {
+            throw MobileHostFault.unavailable("workspace WebView is not ready")
+        }
+        do {
+            let value = try await webView.callAsyncJavaScript(body, arguments: [:], in: nil, contentWorld: .page)
+            guard let s = value as? String else {
+                throw MobileHostFault.internalError("workspace UI bridge returned non-string result")
+            }
+            return s
+        } catch let fault as MobileHostFault {
+            throw fault
+        } catch {
+            throw MobileHostFault.unavailable("workspace UI bridge error: \(error.localizedDescription)")
+        }
     }
 
     /// 平台地址变化：换服务器即换登录档案。
@@ -209,6 +239,8 @@ final class AppCoordinator: ObservableObject {
         case "page_error":
             pageError = params["message"] as? String
             return ["ok": true]
+        case "host_sub", "host_unsub", "host_pub", "host_status":
+            return try await mobileHost.runtime.callBridge(method: method, params: params)
         case "tab_session_save":
             // 壳内标签会话（注入脚本直接上报）：只在已登录时保存，归属取原生当前 uid。
             if auth.isSignedIn, let uid = auth.state.user?.id {
@@ -220,33 +252,6 @@ final class AppCoordinator: ObservableObject {
                 )
             }
             return ["ok": true]
-        case "fs_stat":
-            return try pageStorage.stat(path: params["path"] as? String ?? "")
-        case "fs_list":
-            return try pageStorage.list(path: params["path"] as? String ?? "")
-        case "fs_mkdir":
-            return try pageStorage.mkdir(path: params["path"] as? String ?? "")
-        case "fs_create_file":
-            return try pageStorage.createFile(path: params["path"] as? String ?? "")
-        case "fs_remove":
-            return try pageStorage.remove(path: params["path"] as? String ?? "")
-        case "fs_read_chunk":
-            return try pageStorage.readChunk(
-                path: params["path"] as? String ?? "",
-                offset: params["offset"] as? Int ?? 0,
-                length: params["length"] as? Int ?? PageStorage.chunkSize
-            )
-        case "fs_begin_write":
-            return try pageStorage.beginWrite(path: params["path"] as? String ?? "")
-        case "fs_write_chunk":
-            return try pageStorage.writeChunk(
-                id: params["id"] as? String ?? "",
-                data: params["data"] as? String ?? ""
-            )
-        case "fs_commit_write":
-            return try pageStorage.commitWrite(id: params["id"] as? String ?? "")
-        case "fs_abort_write":
-            return try pageStorage.abortWrite(id: params["id"] as? String ?? "")
         default:
             AicLog.debug("bridge unsupported method \(method)")
             throw BridgeError.unsupported(method)

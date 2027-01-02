@@ -151,7 +151,7 @@ int aic_client_derive_nats_url(const char *server_url, char *out, size_t out_cap
     else if (strncmp(rest, "ws://", 5) == 0) { rest += 5; ws_scheme = "ws://"; }
     else { ws_scheme = "wss://"; }
     if (!rest[0]) return 0;
-    int len = snprintf(out, out_cap, "%s%s/api/nc", ws_scheme, rest);
+    int len = snprintf(out, out_cap, "%s%s/api/link", ws_scheme, rest);
     return len > 0 && (size_t)len < out_cap;
 }
 
@@ -230,6 +230,7 @@ static int build_caps(aic_client_handle_t h, char *buf, size_t cap) {
     aic_jw_int64(&w, (int64_t)h->cred.ver);
     aic_jw_kv_str(&w, &f, "client_version", h->client_version, strlen(h->client_version));
     aic_jw_kv_str(&w, &f, "device_type", h->device_type, strlen(h->device_type));
+    aic_jw_kv_str(&w, &f, "exec_lang", "cmd", 3); /* 单命令行分发（非 vsh shell）：commands 发现，禁管道 */
     aic_jw_kv_str(&w, &f, "hostname", h->device_name, strlen(h->device_name));
     aic_jw_field_prefix(&w, &f, "device_info");
     JW_LIT(&w, "{\"os\":\"freertos\",\"arch\":\"xtensa\",\"num_cpu\":2}");
@@ -264,13 +265,13 @@ static int build_presence(aic_client_handle_t h, char *buf, size_t cap) {
 
 static void publish_caps_presence(aic_client_handle_t h) {
     char subj[256];
-    snprintf(subj, sizeof(subj), "u.%s.h.%s.%llu.caps", h->cred.uid, h->cred.host_id, (unsigned long long)h->cred.ver);
+    snprintf(subj, sizeof(subj), "u.%s.hup.%s.caps", h->cred.uid, h->cred.host_id);
     /* Use local heap small payload buffer to avoid clobbering shared tx_buf during build */
     char *body = (char *)malloc(2048);
     if (!body) return;
     if (build_caps(h, body, 2048) > 0) nats_publish(h, subj, NULL, (const uint8_t *)body, strlen(body));
 
-    snprintf(subj, sizeof(subj), "u.%s.h.%s.%llu.presence", h->cred.uid, h->cred.host_id, (unsigned long long)h->cred.ver);
+    snprintf(subj, sizeof(subj), "u.%s.hup.%s.presence", h->cred.uid, h->cred.host_id);
     if (build_presence(h, body, 2048) > 0) nats_publish(h, subj, NULL, (const uint8_t *)body, strlen(body));
     free(body);
 }
@@ -278,7 +279,7 @@ static void publish_caps_presence(aic_client_handle_t h) {
 static void publish_heartbeat_only(aic_client_handle_t h) {
     char subj[256];
     char body[256];
-    snprintf(subj, sizeof(subj), "u.%s.h.%s.%llu.presence", h->cred.uid, h->cred.host_id, (unsigned long long)h->cred.ver);
+    snprintf(subj, sizeof(subj), "u.%s.hup.%s.presence", h->cred.uid, h->cred.host_id);
     if (build_presence(h, body, sizeof(body)) > 0) nats_publish(h, subj, NULL, (const uint8_t *)body, strlen(body));
 }
 
@@ -341,7 +342,7 @@ static void clock_sync_once(aic_client_handle_t h) {
     free(ar_buf);
 }
 
-/* ---- protocol min version query via GET /api/nc/protocol ---- */
+/* ---- protocol min version query via GET /api/link/protocol ---- */
 
 static int check_protocol_upgrade_required(aic_client_handle_t h) {
     if (!h->protocol_url) return 0;
@@ -792,10 +793,10 @@ static void sup_task(void *arg) {
             continue;
         }
 
-        /* NATS connected & authenticated: SUB inbox + caps + presence */
+        /* NATS connected & authenticated: SUB 精确 tools.req + caps + presence */
         {
             char subj[160];
-            snprintf(subj, sizeof(subj), "u.%s.h.host_%s.>", h->cred.uid, h->cred.host_id);
+            snprintf(subj, sizeof(subj), "u.%s.hdn.%s.tools.req", h->cred.uid, h->cred.host_id);
             char sbuf[192];
             int sn = aic_nats_build_sub(sbuf, sizeof(sbuf), subj, 1);
             if (sn > 0) nats_send_bytes(h, (const uint8_t *)sbuf, (size_t)sn);
@@ -881,7 +882,7 @@ esp_err_t aic_client_init(const aic_client_config_t *cfg, aic_client_handle_t *o
     }
     h->wss_url = strdup(wss);
     h->time_url = derive_http_url(h->server_url, "/api/time");
-    h->protocol_url = derive_http_url(h->server_url, "/api/nc/protocol");
+    h->protocol_url = derive_http_url(h->server_url, "/api/link/protocol");
     if (!h->wss_url || !h->time_url || !h->protocol_url) { aic_client_destroy(h); return ESP_ERR_NO_MEM; }
 
     if (cfg->device_name) snprintf(h->device_name, sizeof(h->device_name), "%s", cfg->device_name);

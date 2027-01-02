@@ -77,16 +77,15 @@ npm test && npm run build
 
 协议以 [`docs/reference/client-bridge.md`](../../docs/reference/client-bridge.md) 为准。iOS `AicHostBridge.swift` 注入：
 
-- `capabilities`：`auth: true`、`accountDelete: true`、`settings: true`、`screenshot: true`、`nearby: true`、`pageStorage: true`、`theme: true`、`locale: true`；`share/clipboard/files/notify/external/deeplink` 当前均为 `false`。
+- `capabilities`：`auth: true`、`accountDelete: true`、`settings: true`、`screenshot: true`、`nearby: true`、`theme: true`、`locale: true`；`share/clipboard/files/notify/external/deeplink` 当前均为 `false`。
 - `aicHost.call` 已处理：`app_info`、`auth_state`、`auth_refresh`、`auth_sign_out`、`auth_open_login`、`account_delete`、`settings_open`、`screenshot`（`WKWebView.takeSnapshot` PNG data URL）、`theme_get/set`、`locale_get/set`、`page_error`、`tab_session_save`、`nearby_scan`、`nearby_configure`、`nearby_detach`。
 - 便捷子对象：
-  - `aicHost.nearby.scan(timeout)` / `configure(params)` / `detach(hostID)`（对应上述 `nearby_*` 调用）；
-  - `aicHost.fs.*`（对应原生 `fs_stat` / `fs_list` 等 10 个 PageFS 原语，落盘在 App 沙盒 `Library/Application Support/page_storage/`，不按账号/服务器分目录）。
+  - `aicHost.nearby.scan(timeout)` / `configure(params)` / `detach(hostID)`（对应上述 `nearby_*` 调用）。
 - 事件：`auth.changed`、`navigate` 以及偏好同步的 `theme.changed`/`locale.changed`；关键状态变化后前端仍会重读校准。
 
 **不要混淆**：日历增删改查（`calendar_*`）与电池/设备信息等原生方法属于**隐藏 WebView 的 JS Host 原生桥**（`window.aicMobileHost` ↔ `invoke.method`，见 `mobile-host.md`），不是工作区 `window.aicHost.call` 的方法。
 
-隐藏 JS Host 的 `status` / `statusJSON()` 对象带有 `upgrade_required` 字段：当服务端最低协议版本（公开 `GET /api/nc/protocol` 返回的完整标签 `min_protocol_version`）高于本机 `CONNECT_PROTOCOL_VERSION`（如 min `"aic/1.1"` > 本机 `"aic/1"`）且确认过旧时，JS Host 发 `state:"error"`、`upgrade_required:true` 状态并停止自动重连（重新 `start()` 重置）。iOS 壳当前在 `MobileHostRuntime.swift` 中仅保存 `lastStatus` 与打日志，尚未弹专门的 `upgrade_required` 原生升级提示（待办见 `docs/development/todo.md`）。协议与常量唯一说明见 [`docs/reference/hosts-tools.md`](../../docs/reference/hosts-tools.md) 与 [`docs/reference/mobile-host.md`](../../docs/reference/mobile-host.md)。
+隐藏 JS Host 的 `status` / `statusJSON()` 对象带有 `upgrade_required` 字段：当服务端最低协议版本（公开 `GET /api/link/protocol` 返回的完整标签 `min_protocol_version`）高于本机 `CONNECT_PROTOCOL_VERSION`（如 min `"aic/1.1"` > 本机 `"aic/1"`）且确认过旧时，JS Host 发 `state:"error"`、`upgrade_required:true` 状态并停止自动重连（重新 `start()` 重置）。iOS 壳当前在 `MobileHostRuntime.swift` 中仅保存 `lastStatus` 与打日志，尚未弹专门的 `upgrade_required` 原生升级提示（待办见 `docs/development/todo.md`）。协议与常量唯一说明见 [`docs/reference/hosts-tools.md`](../../docs/reference/hosts-tools.md) 与 [`docs/reference/mobile-host.md`](../../docs/reference/mobile-host.md)。
 
 ## Watch 附属端（`IvecWatch/`）
 
@@ -121,5 +120,6 @@ bash scripts/test-apple-signin.sh         # Apple 登录控制器生命周期与
 - `NSBluetoothAlwaysUsageDescription`：发现附近设备并通过同一 BLE 通道完成网络配置与设备密钥写入（`Features/Nearby`）。
 - `NSCalendarsUsageDescription` 与 `NSCalendarsFullAccessUsageDescription`：内嵌 JS Host 的 `phone.calendars` / 日程查询与增删改查能力在用户授权后使用日历。
 - `PrivacyInfo.xcprivacy`：声明 required reason API（`CA92.1`）；不采集 IDFA，未声明通讯录或定位权限（如后续新增功能需同步更新 plist、`PrivacyInfo` 与 App Store 隐私问卷）。
+- 原生设置页「系统权限」分组展示并申请这三项权限：麦克风/日历未决定（`undetermined`）时进入页面自动按序请求一次系统授权，蓝牙用只读 `CBManager.authorization` 查询、未决定时由临时 `CBCentralManager` 触发系统弹窗（不启动扫描、请求完即释放）；被拒后按钮变「去设置」跳 App 系统设置页，App 回前台自动刷新状态。
 - 文案单一源 `client-bridge/l10n.json`（构建打进 App 资源）；只用标准 HTTPS 加密，`ITSAppUsesNonExemptEncryption = false`。
 - 工程文件由脚本生成，不手工改 `project.pbxproj`；私钥/证书/Profile 一律放 gitignore 的 `signing/`，不入库。

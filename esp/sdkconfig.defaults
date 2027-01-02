@@ -46,6 +46,10 @@ CONFIG_AIC_CLIENT_WORKERS=1
 CONFIG_AIC_REALTIME_TASK_STACK=16384
 CONFIG_AIC_REALTIME_CB_STACK=6144
 
+# Software AES at 240MHz matches hardware AES speed without GDMA descriptor allocations in internal DMA RAM.
+# Hardware AES GCM failed with 'esp-aes: Failed to allocate memory' when NATS/Realtime/Avatar TLS ran concurrently.
+# CONFIG_MBEDTLS_HARDWARE_AES is not set
+
 # Certificate bundle for TLS server verification
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y

@@ -1,7 +1,12 @@
-// 已认证设备数据通道（RTC）信封，工具 protocol 与 NATS 信封统一为 ToolProtocol。
+// 已认证 host ↔ host 数据通道（WebRTC `aic_rtc/1`）信封。云端 ↔ host NATS 使用 ToolProtocol（"aic/1"）。
 package protocol
 
-const RtcChannel = "aic-tools"
+const (
+	// RtcToolProtocol 是 WebRTC 工具帧内层 Request/Response.protocol 值（host ↔ host）。
+	RtcToolProtocol = "aic_rtc/1"
+	// RtcChannel 是 WebRTC 工具 DataChannel 标签。
+	RtcChannel = "aic_rtc/1"
+)
 
 // RtcBrowserChannel 是前端宿主 Browser UI 的默认流标签（历史内置 browser
 // 清单的清单值）。生产侧已无登记方：技能包的流通道由 command hub 以
@@ -18,12 +23,13 @@ const RtcToolResponseLimit = 16 << 20
 const RtcToolResponseChunkSize = 16 << 10
 
 // Exactly one authentication or platform request per frame.
+// RtcRequest 是 aic_rtc/1 帧：只携带认证或工具载荷，不含 grant_approved。
+// 人工审批事实只能来自平台签名/平台专属发布的 NATS 信封，RTC 客户端不得自报审批。
 type RtcRequest struct {
-	Tool          *Request `json:"tool,omitempty"`
-	ID            string   `json:"id,omitempty"`
-	Auth          string   `json:"auth,omitempty"`
-	Ticket        string   `json:"ticket,omitempty"`
-	GrantApproved bool     `json:"grant_approved,omitempty"`
+	Tool   *Request `json:"tool,omitempty"`
+	ID     string   `json:"id,omitempty"`
+	Auth   string   `json:"auth,omitempty"`
+	Ticket string   `json:"ticket,omitempty"`
 }
 type RtcAuthResult struct {
 	ID     string `json:"id"`
@@ -32,20 +38,17 @@ type RtcAuthResult struct {
 }
 
 func (r RtcRequest) Validate() error {
-	if r.GrantApproved && (r.Tool == nil || r.Tool.Action != ActionExec) {
-		return Fail("invalid_argument", "Approval belongs to an exec request")
-	}
 	count := 0
 	if r.Auth != "" {
 		count++
-		if !ValidID(r.ID) || r.Ticket == "" || r.GrantApproved {
+		if !ValidID(r.ID) || r.Ticket == "" {
 			return Fail("invalid_argument", "Invalid authentication frame")
 		}
 	}
 	if r.Tool != nil {
 		count++
-		if r.Tool.Protocol != ToolProtocol {
-			return Fail("unsupported", "Invalid device protocol")
+		if r.Tool.Protocol != RtcToolProtocol {
+			return Fail("unsupported", "Invalid RTC protocol")
 		}
 		if err := r.Tool.Validate(); err != nil {
 			return err

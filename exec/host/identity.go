@@ -1,14 +1,15 @@
-// identity.go — 静态设备凭证的连接身份解析。
+// identity.go — 客户端连接身份解析（静态设备 Key 或登录会话 Session ticket）。
 //
-// pod 只认一种认证形态：vbase 静态设备凭证 <36位host_id>.<四段credential>
-// （ensure 从登录会话派生签发，或设备页手工创建）。前 3 段 JWT 用于 NATS CONNECT
-// 与 HTTP Bearer，第 4 段 client_secret 只在本地派生 K_tool / RTC 票据，绝不出设备。
+// 静态 Key 模式：vbase 静态设备凭证 <host_id>.<四段 credential>，前 3 段 JWT 用于
+// NATS CONNECT 与 HTTP Bearer，第 4 段 client_secret 只在本地派生 K_tool，NATS 工具信封强制 HMAC。
+// 会话模式（Cookie / access token 换签发的 NATS ticket）：由平台票据绑定 host_id，
+// tools.req 只允许平台发布，免 HMAC 验签；NATS CONNECT token 每次连接/重连动态拉取。
 package host
 
 import (
 	"context"
 	"fmt"
-	"strings"
+	"time"
 
 	"github.com/veypi/aic-pod/core/protocol"
 )
@@ -16,19 +17,42 @@ import (
 // TokenProvider 返回普通 HTTP 使用的凭证（cloud FS 等面）。
 type TokenProvider func(context.Context) (string, error)
 
-// connectionIdentity 是设备凭证解析出的稳定连接身份。
+// SessionAuth 登录会话模式的连接参数（无静态 client_secret）。
+type SessionAuth struct {
+	HostID string
+	UID    string
+	// NatsToken 返回平台签发的绑定 host_id 的 NATS CONNECT ticket（每次连接/重连调用）。
+	NatsToken func(ctx context.Context) (string, error)
+	// Bearer 返回调平台 HTTP 接口（direct-tickets / fs 等）用的 access token；nil 时回落 NatsToken。
+	Bearer TokenProvider
+}
+
+// connectionIdentity 是连接身份解析结果。
 type connectionIdentity struct {
 	hostID    string
 	uid       string
 	credVer   uint64
-	authToken string // 前 3 段 JWT
-	secret    string // 第 4 段 client_secret（HKDF 根）
+	authToken string
+	secret    string // 仅静态 Key：client_secret（HKDF 根）
 	kTool     string
+	session   bool
+	natsToken func(context.Context) (string, error)
+	bearer    TokenProvider
 }
 
-// identityFromOptions 解析静态设备凭证。
+// identityFromOptions 解析连接身份（Session 优先；否则静态 Key）。
 func identityFromOptions(opts Options) (connectionIdentity, error) {
-	if strings.TrimSpace(opts.Key) == "" {
+	if opts.Session != nil {
+		s := opts.Session
+		if !protocol.ValidID(s.HostID) || !protocol.ValidID(s.UID) || s.NatsToken == nil {
+			return connectionIdentity{}, fmt.Errorf("invalid session connection identity")
+		}
+		return connectionIdentity{
+			hostID: s.HostID, uid: s.UID, session: true,
+			natsToken: s.NatsToken, bearer: s.Bearer,
+		}, nil
+	}
+	if opts.Key == "" || len(opts.Key) == 0 {
 		return connectionIdentity{}, fmt.Errorf("device credential is required")
 	}
 	dc, err := protocol.ParseDeviceCredential(opts.Key)
@@ -52,15 +76,36 @@ func (c *Client) installIdentity(identity connectionIdentity) {
 	c.authToken = identity.authToken
 	c.secret = identity.secret
 	c.kTool = identity.kTool
+	c.allowUnsigned = identity.session
+	c.natsTokenFn = identity.natsToken
+	c.bearerFn = identity.bearer
 }
 
-// bearerToken 返回普通 HTTP 使用的凭证前 3 段 JWT。
-func (c *Client) bearerToken(context.Context) (string, error) {
+// bearerToken 返回普通 HTTP 使用的 access token。
+func (c *Client) bearerToken(ctx context.Context) (string, error) {
+	if c.bearerFn != nil {
+		return c.bearerFn(ctx)
+	}
+	if c.natsTokenFn != nil {
+		return c.natsTokenFn(ctx)
+	}
 	if c.authToken == "" {
-		return "", fmt.Errorf("device credential is not configured")
+		return "", fmt.Errorf("bearer credential is not configured")
 	}
 	return c.authToken, nil
 }
 
-// natsTokenHandler 是 nats.TokenHandler 的适配器：静态凭证不需要动态取 token。
-func (c *Client) natsTokenHandler() string { return c.authToken }
+// natsTokenHandler 是 nats.TokenHandler 的适配器：静态模式返回常量，会话模式动态拉取 ticket。
+func (c *Client) natsTokenHandler() string {
+	if c.natsTokenFn != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		tok, err := c.natsTokenFn(ctx)
+		if err != nil {
+			c.logf("session NATS token refresh failed: %v", err)
+			return ""
+		}
+		return tok
+	}
+	return c.authToken
+}

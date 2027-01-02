@@ -15,6 +15,8 @@ final class MobileHostCapabilityHandler {
     var serverOrigin: String?
     var nearbyRelay: (([String: Any]) async throws -> [String: Any])?
     var nearbyAttached: (() -> [[String: Any]])?
+    var uiTabsRunner: ((Int) async throws -> String)?
+    var uiScriptRunner: ((Int, String, [String: String]) async throws -> String)?
     private let files: MobileHostFileStore
     private let store = EKEventStore()
 
@@ -24,6 +26,8 @@ final class MobileHostCapabilityHandler {
 
     func handle(method: String, params: [String: Any]) async throws -> Any {
         switch method {
+        case "ui_tabs", "ui_script":
+            return try await MobileHostUI.handle(method: method, params: params, tabsRunner: uiTabsRunner, scriptRunner: uiScriptRunner)
         case "device_info":
             return deviceInfo()
         case "battery":

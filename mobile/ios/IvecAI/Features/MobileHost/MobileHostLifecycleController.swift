@@ -18,6 +18,7 @@ final class MobileHostLifecycleController {
     private let auth: AuthManager
     let runtime: MobileHostRuntime
     private let ensureClient: MobileHostEnsureClient
+    var onHostIDResolved: ((String) -> Void)?
 
     private var cancellables: Set<AnyCancellable> = []
     private var ensureTask: Task<Void, Never>?
@@ -120,6 +121,7 @@ final class MobileHostLifecycleController {
                       self.auth.server == expectedServer,
                       self.auth.state.user?.id == uid else { return }
 
+                self.onHostIDResolved?(info.hostID)
                 self.runtime.start(config: self.makeStartConfig(origin: origin, credential: info.composite))
                 self.startedOrigin = origin
                 self.startedUID = uid

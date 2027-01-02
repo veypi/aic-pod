@@ -61,6 +61,8 @@ func TestOpenRejectsUsageMissingAndDeniedPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	withGlobal(t, func(o *cfg.Options) { o.FsRules = []string{"deny:" + hostCanonical(workdir)} })
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(cfg.StateDirEnv, t.TempDir())
 	c := New(Options{WorkDir: workdir})
 	t.Cleanup(func() { c.Close() })
 	called := false

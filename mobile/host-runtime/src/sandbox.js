@@ -18,13 +18,19 @@ export const PHONE_METHODS = [
   { name: "phone.calendarDelete", fn: "calendarDelete", nativeMethod: "calendar_delete", desc: "Delete event by {id}." },
 ];
 
+// 统一界面控制入口：与 Web webjs 同形的全局 tabs(tab_id?) / ui(tab_id, script)，经原生桥转发到工作区页面。
+export const UI_HOST_COMMANDS = [
+  { name: "tabs", desc: "tabs(tab_id?): without arg returns tabs [{tab_id,title,url,active,windows}]; with tab_id returns that tab's windows [{id,title,url,mode,minimized}]." },
+  { name: "ui", desc: "ui(tab_id, script): run UI JavaScript in the given tab (0 = active tab); script uses that page's commands()/open/win() and returns content string." },
+];
+
 let sharedEnginePromise;
 export function getQuickJSEngine() {
   if (!sharedEnginePromise) sharedEnginePromise = newQuickJSWASMModuleFromVariant(quickjsVariant);
   return sharedEnginePromise;
 }
 
-function buildBootstrap() {
+function buildBootstrap(identity = {}) {
   const lines = PHONE_METHODS.map((m) => {
     const call = `__call(${JSON.stringify(m.nativeMethod)}, args)`;
     const body = m.unwrap
@@ -35,7 +41,8 @@ function buildBootstrap() {
   return `
 (function() {
   "use strict";
-  var descriptors = ${JSON.stringify(PHONE_METHODS.map((m) => ({ name: m.name, desc: m.desc })))};
+  var descriptors = ${JSON.stringify([...PHONE_METHODS, ...UI_HOST_COMMANDS].map((m) => ({ name: m.name, desc: m.desc })))};
+  var uiCallCtx = ${JSON.stringify({ userId: String(identity.userId ?? ""), sessionId: String(identity.sessionId ?? ""), agentId: String(identity.agentId ?? "") })};
   var __call = function(method, args) {
     return __aicNativeInvoke(method, JSON.stringify(args === undefined ? {} : args)).then(function(text) {
       var envelope = JSON.parse(text);
@@ -48,6 +55,19 @@ function buildBootstrap() {
   var phone = {};
   ${lines.join("\n  ")}
   globalThis.phone = phone;
+  globalThis.tabs = function(tab_id) {
+    return __call("ui_tabs", { tab_id: Number(tab_id) || 0 }).then(function(r) {
+      return r && r.value_json ? JSON.parse(r.value_json) : [];
+    });
+  };
+  globalThis.ui = function(tab_id, script) {
+    if (typeof script !== "string" || !script.trim()) {
+      return Promise.reject(Object.assign(new Error('ui: script must be a non-empty string'), { code: 'invalid_argument' }));
+    }
+    return __call("ui_script", { tab_id: Number(tab_id) || 0, script: script, user_id: uiCallCtx.userId, session_id: uiCallCtx.sessionId, agent_id: uiCallCtx.agentId }).then(function(r) {
+      return r && r.value_json ? JSON.parse(r.value_json) : '';
+    });
+  };
   globalThis.commands = function() { return descriptors.slice(); };
   globalThis.console = {
     log: function() { __aicGuestLog("log", Array.prototype.map.call(arguments, String).join(" ")); },
@@ -124,6 +144,7 @@ export class JSScriptSandbox {
       for (const [name, value] of [
         ["AIC_USERID", String(this.identity.userId ?? "")],
         ["AIC_SESSIONID", String(this.identity.sessionId ?? "")],
+        ["AIC_AGENTID", String(this.identity.agentId ?? "")],
         ["AIC_STDIN", String(this.identity.stdin ?? "")],
       ]) {
         const h = vm.newString(value);
@@ -158,7 +179,7 @@ export class JSScriptSandbox {
       vm.setProp(vm.global, "__aicGuestLog", logFn);
       logFn.dispose();
 
-      const bootHandle = this.#take(vm, vm.evalCode(buildBootstrap(), "aic-bootstrap.js"));
+      const bootHandle = this.#take(vm, vm.evalCode(buildBootstrap(this.identity), "aic-bootstrap.js"));
       bootHandle.dispose();
 
       const wrapped = `(async function() {\n"use strict";\n${script}\n})()`;

@@ -1,8 +1,16 @@
-import { common } from '@kit.AbilityKit';
+import { common, Permissions } from '@kit.AbilityKit';
 import { AuthManager } from '../shared/AuthManager';
 import { L10n } from '../shared/L10n';
 import { AuthConfig, emptyAuthConfig, sitePath } from '../shared/Models';
-import { openExternal } from '../shared/System';
+import {
+  CALENDAR_READ_PERMISSION,
+  CALENDAR_WRITE_PERMISSION,
+  MIC_PERMISSION,
+  hasAppPermissions,
+  openAppPermissionSettings,
+  openExternal,
+  requestAppPermissions
+} from '../shared/System';
 
 @Component
 export struct SettingsView {
@@ -11,6 +19,7 @@ export struct SettingsView {
   server: string = '';
   @Prop theme: string = 'auto';
   @Prop language: string = 'system';
+  @Prop @Watch('onRefreshTick') refreshTick: number = 0;
   signedIn: boolean = false;
   userName: string = '';
   history: string[] = [];
@@ -23,10 +32,90 @@ export struct SettingsView {
   @State private config: AuthConfig = emptyAuthConfig();
   @State private error: string = '';
   @State private busy: boolean = false;
+  @State private micGranted: boolean = false;
+  @State private calGranted: boolean = false;
+  @State private permBusy: boolean = false;
+  private autoRequestedPerms: boolean = false;
 
   aboutToAppear(): void {
     this.serverText = this.server;
     this.loadDocuments();
+    this.refreshPermissions();
+    this.requestMissingPermsOnce();
+  }
+
+  private onRefreshTick(): void {
+    this.refreshPermissions();
+  }
+
+  private refreshPermissions(): void {
+    this.micGranted = hasAppPermissions([MIC_PERMISSION]);
+    this.calGranted = hasAppPermissions([CALENDAR_READ_PERMISSION, CALENDAR_WRITE_PERMISSION]);
+  }
+
+  private requestMissingPermsOnce(): void {
+    if (this.autoRequestedPerms) {
+      return;
+    }
+    this.autoRequestedPerms = true;
+    this.requestPerms([MIC_PERMISSION, CALENDAR_READ_PERMISSION, CALENDAR_WRITE_PERMISSION]);
+  }
+
+  private async requestPerms(perms: Permissions[]): Promise<void> {
+    if (this.permBusy) {
+      return;
+    }
+    this.permBusy = true;
+    try {
+      await requestAppPermissions(this.context, perms);
+    } finally {
+      this.permBusy = false;
+      this.refreshPermissions();
+    }
+  }
+
+  private permState(kind: string): boolean {
+    return kind === 'mic' ? this.micGranted : this.calGranted;
+  }
+
+  @Builder
+  PermissionRow(kind: string, titleKey: string, perms: Permissions[]) {
+    Row() {
+      Text(this.t(titleKey))
+        .fontSize(17)
+        .fontColor($r('app.color.text_primary'))
+      Blank()
+      Text(this.t(this.permState(kind) ? 'settings.perm_granted' : 'settings.perm_denied'))
+        .fontSize(15)
+        .fontColor(this.permState(kind) ? $r('app.color.success') : $r('app.color.text_secondary'))
+      if (!this.permState(kind)) {
+        Button(this.t('settings.perm_request'))
+          .fontSize(13)
+          .height(30)
+          .margin({ left: 10 })
+          .padding({ left: 10, right: 10 })
+          .enabled(!this.permBusy)
+          .onClick((): void => {
+            this.requestPerms(perms);
+          })
+        Button(this.t('settings.perm_open_settings'))
+          .fontSize(13)
+          .height(30)
+          .margin({ left: 6 })
+          .padding({ left: 8, right: 8 })
+          .backgroundColor(Color.Transparent)
+          .fontColor($r('app.color.ink'))
+          .enabled(!this.permBusy)
+          .onClick((): void => {
+            openAppPermissionSettings(this.context).catch((error: Error): void => {
+              this.error = error.message;
+            });
+          })
+      }
+    }
+    .width('100%')
+    .height(52)
+    .padding({ left: 14, right: 14 })
   }
 
   private t(key: string): string {
@@ -324,6 +413,23 @@ export struct SettingsView {
                 this.signOut();
               })
             }
+          }
+          .width('100%')
+          .borderRadius(10)
+          .clip(true)
+          .backgroundColor($r('app.color.surface'))
+
+          this.SectionTitle('settings.permissions')
+          Column() {
+            this.PermissionRow('mic', 'settings.perm_microphone', [MIC_PERMISSION])
+            this.RowDivider()
+            this.PermissionRow('cal', 'settings.perm_calendar', [CALENDAR_READ_PERMISSION, CALENDAR_WRITE_PERMISSION])
+            this.RowDivider()
+            Text(this.t('settings.perm_hint_mobile'))
+              .width('100%')
+              .fontSize(12)
+              .fontColor($r('app.color.text_secondary'))
+              .padding({ left: 14, right: 14, top: 8, bottom: 10 })
           }
           .width('100%')
           .borderRadius(10)

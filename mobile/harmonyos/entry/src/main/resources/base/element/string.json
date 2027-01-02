@@ -19,6 +19,10 @@
     {
       "name": "permission_reason_write_calendar",
       "value": "用于在你的指令下创建、修改或删除设备日程。"
+    },
+    {
+      "name": "permission_reason_microphone",
+      "value": "用于在你使用语音输入或实时语音对话时采集麦克风音频。"
     }
   ]
 }

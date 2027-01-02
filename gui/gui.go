@@ -1,7 +1,7 @@
 // Package gui 是桌面界面：与执行层同进程（MyGo 窗口）。
 //
 // aic start 在「交互式终端 + 有桌面会话」时进入这里：pod.Start() 起执行层，
-// MyGo 起平台页窗口与 SharedWorker 保活窗；退出（关窗 / Cmd+Q / Ctrl+C / SIGTERM）
+// MyGo 起平台页窗口；退出（关窗 / Cmd+Q / Ctrl+C / SIGTERM）
 // 时 pod.Stop()。无界面形态（aic start -foreground、托管服务、无头环境）不经过本包。
 package gui
 
@@ -66,11 +66,7 @@ func Run() error {
 	}
 	installCLI()
 	registerOpaque()
-	pages, err := newPageStorage()
-	if err != nil {
-		return err
-	}
-	appHost = newHost(pages, loadPreferences())
+	appHost = newHost(loadPreferences())
 	appAuth = &authClient{web: appHost.session, opaque: &opaqueBridge{}}
 	applyTheme(appHost.preference("theme"))
 	applyLocale(appHost.preference("locale"))
@@ -86,14 +82,13 @@ func Run() error {
 	stop := func() {
 		once.Do(func() {
 			appHost.nearby.close()
-			pages.close()
 			pod.Stop()
 		})
 	}
 	mygo.App.OnQuit(stop)
 	mygo.App.OnSecondInstance(func([]string, string) { show() })
 	mygo.App.WhenReady(open)
-	err = mygo.App.Run()
+	err := mygo.App.Run()
 	stop()
 	if err != nil {
 		return fmt.Errorf("界面启动失败（当前会话可能没有图形环境）：%w", err)

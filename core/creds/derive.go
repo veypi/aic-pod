@@ -31,7 +31,7 @@ const (
 	DefaultIssueTTLSeconds int64 = protocol.DefaultIssueTTLSeconds
 )
 
-// Ensure 先通过 /api/nc/ensure 注册/复用顶级 Host，再按需通过 /api/nc/issue 获取稳定 Key。
+// Ensure 先通过 /api/link/ensure 注册/复用顶级 Host，再按需通过 /api/link/issue 获取稳定 Key。
 // 日常本地已有归属同一 Host 的 Credential 时不重复 Issue；缺失或归属变化时才 Issue。
 // access token 只走请求头，不落盘、不进日志，也不进入 issue body。
 func Ensure(ctx context.Context, platformHost, accessToken string) (*Result, error) {
@@ -59,7 +59,7 @@ func ensure(ctx context.Context, platformHost, accessToken string, forceIssue bo
 		HostRef string `json:"host_ref"`
 		UID     string `json:"uid"`
 	}
-	if err := postSessionAPI(ctx, platformHost, accessToken, "/api/nc/ensure", map[string]any{
+	if err := postSessionAPI(ctx, platformHost, accessToken, "/api/link/ensure", map[string]any{
 		"device_uuid": uuid, "name": clientName(), "type": clientType,
 		"os": runtime.GOOS, "parent_host_id": "",
 	}, &ensured); err != nil {
@@ -82,7 +82,7 @@ func ensure(ctx context.Context, platformHost, accessToken string, forceIssue bo
 		HostID     string `json:"host_id"`
 		Credential string `json:"credential"`
 	}
-	if err := postSessionAPI(ctx, platformHost, accessToken, "/api/nc/issue", map[string]any{
+	if err := postSessionAPI(ctx, platformHost, accessToken, "/api/link/issue", map[string]any{
 		"host_id": ensured.HostID, "ttl_seconds": ttlSeconds,
 	}, &issued); err != nil {
 		return nil, err
@@ -106,6 +106,34 @@ func ensure(ctx context.Context, platformHost, accessToken string, forceIssue bo
 	return &Result{HostID: ensured.HostID}, nil
 }
 
+// EnsureHostOnly 仅调用 /api/link/ensure 取得常驻 host_id（不 Issue 静态 Key，不写 config.yaml）。
+// 供登录态 Desktop 使用 Cookie 会话直连 NATS 时解析稳定的宿主身份。
+func EnsureHostOnly(ctx context.Context, platformHost, accessToken, deviceType string) (hostID, uid string, err error) {
+	uuid, err := deviceUUID()
+	if err != nil {
+		return "", "", err
+	}
+	if deviceType == "" {
+		deviceType = "app"
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var ensured struct {
+		HostID string `json:"host_id"`
+		UID    string `json:"uid"`
+	}
+	if err := postSessionAPI(ctx, platformHost, accessToken, "/api/link/ensure", map[string]any{
+		"device_uuid": uuid, "name": clientName(), "type": deviceType,
+		"os": runtime.GOOS, "parent_host_id": "",
+	}, &ensured); err != nil {
+		return "", "", err
+	}
+	if ensured.HostID == "" || ensured.UID == "" {
+		return "", "", errors.New("ensure: response missing host_id or uid")
+	}
+	return ensured.HostID, ensured.UID, nil
+}
+
 func postSessionAPI(ctx context.Context, platformHost, accessToken, path string, body any, out any) error {
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -126,7 +154,7 @@ func postSessionAPI(ctx context.Context, platformHost, accessToken, path string,
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("%s: HTTP %d: %s", strings.TrimPrefix(path, "/api/nc/"), resp.StatusCode, strings.TrimSpace(string(b)))
+		return fmt.Errorf("%s: HTTP %d: %s", strings.TrimPrefix(path, "/api/link/"), resp.StatusCode, strings.TrimSpace(string(b)))
 	}
 	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
 		return err

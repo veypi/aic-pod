@@ -71,10 +71,10 @@
     const handlers = listeners.get(event)
     if (handlers) for (const handler of [...handlers]) handler(payload)
   }
-  const fsCall = (method, args) => mygo.call("Host.FS", method, args)
   window.aicHost = {
     version: 1,
     platform: "desktop",
+    host_id: __HOST_ID__,
     capabilities: __CAPABILITIES__,
     preferences: __PREFERENCES__,
     call: (method, params) => mygo.call("Host.Call", method, params === undefined ? null : params),
@@ -82,18 +82,6 @@
       scan: timeout => mygo.call("Host.Call", "nearby_scan", { timeout: timeout || 5 }),
       configure: params => mygo.call("Host.Call", "nearby_configure", params || {}),
       detach: hostID => mygo.call("Host.Call", "nearby_detach", { host_id: hostID }),
-    },
-    fs: {
-      stat: path => fsCall("stat", [path]),
-      list: path => fsCall("list", [path]),
-      mkdir: path => fsCall("mkdir", [path]),
-      create_file: path => fsCall("create_file", [path]),
-      remove: path => fsCall("remove", [path]),
-      read_chunk: (path, offset, length) => fsCall("read_chunk", [path, offset, length]),
-      begin_write: path => fsCall("begin_write", [path]),
-      write_chunk: (id, data) => fsCall("write_chunk", [id, data]),
-      commit_write: id => fsCall("commit_write", [id]),
-      abort_write: id => fsCall("abort_write", [id]),
     },
     on: (event, handler) => {
       if (typeof handler !== "function") throw new TypeError("handler must be a function")
@@ -119,6 +107,34 @@
     // 设备偏好变更：Go 侧广播，页面侧 attachClientPrefs 据此跟随。
     mygo.on("theme.changed", payload => dispatch("theme.changed", payload))
     mygo.on("locale.changed", payload => dispatch("locale.changed", payload))
+    mygo.on("host.stream", payload => dispatch("host.stream", payload))
+    mygo.on("host.notify", payload => dispatch("host.notify", payload))
+    // Windows 菜单加速键（AcceleratorKeyPressed）截住 Alt 组合键后推回标准 KeyboardEvent，交给 os.html 现有 keymap。
+    mygo.on("desktop.nativekey", ev => {
+      try {
+        document.dispatchEvent(new KeyboardEvent(ev.type, {
+          key: ev.key || "", code: ev.code || "",
+          altKey: !!ev.altKey, ctrlKey: !!ev.ctrlKey, shiftKey: !!ev.shiftKey, metaKey: !!ev.metaKey,
+          bubbles: true, cancelable: true,
+        }))
+      } catch (_) {}
+    })
+    // 同步当前 OS keymap（含用户自定义 leader / 绑定）到原生加速键表。
+    const DEFAULT_KEYMAP = { leader: ["alt"], bindings: { space: "launcher", f: "max_window", r: "reload_page", w: "close_window" } }
+    const syncNativeKeymap = () => {
+      try {
+        let km = null
+        try { km = JSON.parse(localStorage.getItem("aic-keymap-v2") || "null") } catch (_) {}
+        if (!km || !Array.isArray(km.leader) || !km.leader.length || !km.bindings || typeof km.bindings !== "object") {
+          km = DEFAULT_KEYMAP
+        }
+        mygo.call("Desktop.Shortcuts", "set", km).catch(() => {})
+      } catch (_) {}
+    }
+    syncNativeKeymap()
+    document.addEventListener("DOMContentLoaded", syncNativeKeymap, { once: true })
+    window.addEventListener("aic:keymap-changed", syncNativeKeymap)
+    window.addEventListener("storage", e => { if (e.key === "aic-keymap-v2") syncNativeKeymap() })
   } catch (_) {
     /* 桥不可用：页面按纯 Web 降级 */
   }

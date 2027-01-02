@@ -6,8 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
-	"strings"
 	"time"
 )
 
@@ -19,6 +17,7 @@ type NatsRequest struct {
 	Subject            string `json:"subject"`
 	Caller             string `json:"caller"`
 	Origin             string `json:"origin,omitempty"`
+	AgentID            string `json:"agent_id,omitempty"`
 	Scope              string `json:"scope,omitempty"`
 	AuthorizationUntil int64  `json:"authorization_until_ms"`
 	// GrantApproved 是服务端审批结果事实（默认 false）：本次脚本可通过 grant
@@ -30,14 +29,6 @@ type NatsRequest struct {
 	Signature     string  `json:"signature"`
 }
 
-// NatsSubject 构造发往某物理 Host 工具请求的主题：u.{uid}.h.host_{host}.tools.req
-// （6 段；session_id 在签名信封 origin 字段，不在主题段）。
-func NatsSubject(uid, host string) (string, error) {
-	if uid == "" || host == "" || strings.ContainsAny(uid+host, ".*> \t\n\r") {
-		return "", fmt.Errorf("invalid destination")
-	}
-	return "u." + uid + ".h.host_" + host + ".tools.req", nil
-}
 func signature(key string, r NatsRequest) string {
 	r.Signature = ""
 	b, _ := json.Marshal(r)
@@ -73,24 +64,43 @@ func NatsRelayVerify(key, host, subject string, r NatsRequest, now time.Time) er
 }
 
 func natsVerify(key, host, subject string, r NatsRequest, now time.Time, relay bool) error {
-	validTarget := r.RelayHostID == "" && r.HostID == host
-	if relay {
-		validTarget = r.RelayHostID == host && r.HostID != "" && r.HostID != host
-	}
-	if (r.Scope != "" && r.Scope != "fs") || (r.Origin != "" && !ValidID(r.Origin)) || r.AuthorizationUntil < r.Deadline || r.AuthorizationUntil > now.Add(authorizationWindow).UnixMilli() || !validTarget || r.Subject != subject || !ValidID(r.Caller) || !ValidID(r.Nonce) || r.Deadline <= now.Add(-clockSlack).UnixMilli() || r.Deadline > now.Add(deadlineHorizon).UnixMilli() {
-		return Fail("unauthorized", "Invalid request destination, identity or validity window")
-	}
-	// Caller 必须与签名 subject 目的地中的 uid 一致：执行归属统一从
-	// caller.Subject 派生（exec/任务表/取消登记），信封里的 Caller 不能
-	// 与服务端路由的归属 uid 脱节。
-	if dest, err := NatsSubject(r.Caller, host); err != nil || r.Subject != dest {
-		return Fail("unauthorized", "Caller does not match request destination")
+	if err := natsVerifyEnvelope(host, subject, r, now, relay); err != nil {
+		return err
 	}
 	if !hmac.Equal([]byte(signature(key, r)), []byte(r.Signature)) {
 		return Fail("unauthorized", "Invalid request signature")
 	}
+	return r.Request.Validate()
+}
+
+// NatsVerifyUnsigned 校验 Cookie/Web host 的无 HMAC 信封（tools.req 仅平台 bootstrap 可发布，
+// 由 NATS JWT 权限模型保证来源）。校验同样的目的地/时效窗/协议标签与载荷结构。
+func NatsVerifyUnsigned(host, subject string, r NatsRequest, now time.Time) error {
+	if r.Signature != "" {
+		return Fail("unauthorized", "Unexpected signature on unsigned channel")
+	}
+	if err := natsVerifyEnvelope(host, subject, r, now, false); err != nil {
+		return err
+	}
+	return r.Request.Validate()
+}
+
+func natsVerifyEnvelope(host, subject string, r NatsRequest, now time.Time, relay bool) error {
+	validTarget := r.RelayHostID == "" && r.HostID == host
+	if relay {
+		validTarget = r.RelayHostID == host && r.HostID != "" && r.HostID != host
+	}
+	if (r.Scope != "" && r.Scope != "fs") || (r.Origin != "" && !ValidID(r.Origin)) || (r.AgentID != "" && !ValidID(r.AgentID)) || r.AuthorizationUntil < r.Deadline || r.AuthorizationUntil > now.Add(authorizationWindow).UnixMilli() || !validTarget || r.Subject != subject || !ValidID(r.Caller) || !ValidID(r.Nonce) || r.Deadline <= now.Add(-clockSlack).UnixMilli() || r.Deadline > now.Add(deadlineHorizon).UnixMilli() {
+		return Fail("unauthorized", "Invalid request destination, identity or validity window")
+	}
+	// Caller 必须与 subject 目的地中的 uid 一致：执行归属统一从
+	// caller.Subject 派生（exec/任务表/取消登记），信封里的 Caller 不能
+	// 与服务端路由的归属 uid 脱节。
+	if dest, err := HostToolReqSubject(r.Caller, host); err != nil || r.Subject != dest {
+		return Fail("unauthorized", "Caller does not match request destination")
+	}
 	if r.Request.Protocol != ToolProtocol {
 		return Fail("unsupported", "Invalid request protocol")
 	}
-	return r.Request.Validate()
+	return nil
 }

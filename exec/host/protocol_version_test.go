@@ -9,10 +9,10 @@ import (
 
 func TestResolveProtocolInfoURL(t *testing.T) {
 	cases := map[string]string{
-		"https://ivec-ai.com":       "https://ivec-ai.com/api/nc/protocol",
-		"wss://ivec-ai.com/prefix":  "https://ivec-ai.com/prefix/api/nc/protocol",
-		"http://127.0.0.1:4000/api": "http://127.0.0.1:4000/api/api/nc/protocol",
-		"127.0.0.1:4000":            "https://127.0.0.1:4000/api/nc/protocol",
+		"https://ivec-ai.com":       "https://ivec-ai.com/api/link/protocol",
+		"wss://ivec-ai.com/prefix":  "https://ivec-ai.com/prefix/api/link/protocol",
+		"http://127.0.0.1:4000/api": "http://127.0.0.1:4000/api/api/link/protocol",
+		"127.0.0.1:4000":            "https://127.0.0.1:4000/api/link/protocol",
 	}
 	for in, want := range cases {
 		if got := resolveProtocolInfoURL(in); got != want {
@@ -24,7 +24,7 @@ func TestResolveProtocolInfoURL(t *testing.T) {
 func TestFetchServerMinProtocol(t *testing.T) {
 	value := "aic/1.1"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/nc/protocol" {
+		if r.URL.Path != "/api/link/protocol" {
 			t.Errorf("unexpected path %s", r.URL.Path)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"min_protocol_version": value})

@@ -22,6 +22,33 @@ function loadPure(relPath) {
 const FsPath = await loadPure('shared/MobileFsPath.ets');
 const Proto = await loadPure('bridge/MobileHostProtocol.ets');
 
+test('工作区 UI 桥脚本构造与结果解析：tabs/script 分支、安全转义、错误字段、参数校验', () => {
+  const tabsJS = Proto.buildWorkspaceUIInvokeScript('u_1', 3, null);
+  assert.ok(tabsJS.includes('aicHost.ui') && tabsJS.includes('u.tabs(3)'));
+  assert.ok(tabsJS.includes(Proto.WORKSPACE_UI_RESULT_METHOD));
+
+  const scr = "return { s: '引号\"和换行\\n' };";
+  const uiCtx = { userId: 'u1', sessionId: 's1', agentId: 'a1' };
+  const scrJS = Proto.buildWorkspaceUIInvokeScript('u_2', 2, scr, uiCtx);
+  assert.ok(scrJS.includes('u.exec(2,') && scrJS.includes(JSON.stringify(scr)) && scrJS.includes(JSON.stringify(uiCtx)));
+
+  // 语法层面可在 Node 里编译（不执行，避免触碰 window）
+  new Function(tabsJS);
+  new Function(scrJS);
+
+  const okData = Proto.parseMobileUIResultParams({ 'ok': true, 'value_json': '[1,2]', 'message': '' });
+  assert.deepEqual(okData, { ok: true, valueJSON: '[1,2]', message: '' });
+  const badData = Proto.parseMobileUIResultParams({ 'ok': false, 'message': 'tab 9 is not open' });
+  assert.equal(badData.ok, false);
+  assert.equal(badData.message, 'tab 9 is not open');
+
+  assert.throws(() => Proto.buildWorkspaceUIInvokeScript('u_3', -1, 'return 1'), Proto.MobileHostError);
+  assert.throws(() => Proto.buildWorkspaceUIInvokeScript('', 0, 'return 1'), Proto.MobileHostError);
+
+  const bridgeSrc = readFileSync(join(ETS, 'bridge/BridgeScript.ets'), 'utf8');
+  assert.ok(bridgeSrc.includes('uiBridge: true') && bridgeSrc.includes('host_id: ${hostIDLit}'));
+});
+
 test('逻辑路径规范化：折叠点段与重复斜杠，根保持 /', () => {
   assert.equal(FsPath.normalizeLogicalPath('/'), '/');
   assert.equal(FsPath.normalizeLogicalPath('/a//b/./c.txt'), '/a/b/c.txt');
@@ -164,10 +191,29 @@ test('新 Host 接入：Ensure/Issue 请求体、10 年默认 TTL 与本地凭�
   assert.equal(Proto.shouldReuseLocalComposite(`${hostId}.h1.${expired64}.sig.secret`, uid, hostId), false);
 });
 
-test('MobileHostController 使用 /api/nc/issue 且不再携带旧派生字段', () => {
+test('MobileHostController 使用 /api/link/issue 且不再携带旧派生字段', () => {
   const src = readFileSync(join(ETS, 'bridge/MobileHostController.ets'), 'utf8');
-  assert.ok(src.includes("'/api/nc/ensure'"));
-  assert.ok(src.includes("'/api/nc/issue'"));
+  assert.ok(src.includes("'/api/link/ensure'"));
+  assert.ok(src.includes("'/api/link/issue'"));
   assert.ok(!src.includes('lifetime_seconds'));
   assert.ok(!src.includes('reused'));
+});
+
+test('鸿蒙麦克风权限声明、ArkWeb 最小放行与设置页权限分组契约', () => {
+  const moduleJson = readFileSync(resolve(ETS, '../module.json5'), 'utf8');
+  assert.ok(moduleJson.includes('"name": "ohos.permission.MICROPHONE"'));
+  assert.ok(moduleJson.includes('$string:permission_reason_microphone'));
+  const strings = JSON.parse(readFileSync(resolve(ETS, '../resources/base/element/string.json'), 'utf8'));
+  const micReason = strings.string.find((item) => item.name === 'permission_reason_microphone');
+  assert.ok(micReason && micReason.value.length > 0);
+
+  const ws = readFileSync(join(ETS, 'features/WorkspaceView.ets'), 'utf8');
+  assert.ok(ws.includes('.onPermissionRequest('));
+  assert.ok(ws.includes('TYPE_AUDIO_CAPTURE'));
+  assert.ok(!ws.includes("'TYPE_VIDEO_CAPTURE'"), '摄像头未声明，代码不得放行 VIDEO_CAPTURE');
+  assert.ok(ws.includes('sameOrigin(request.getOrigin(), this.server)'));
+
+  const settings = readFileSync(join(ETS, 'features/SettingsView.ets'), 'utf8');
+  assert.ok(settings.includes("SectionTitle('settings.permissions')"));
+  assert.ok(settings.includes('openAppPermissionSettings'));
 });

@@ -543,6 +543,7 @@ func TestUnifiedUninstallReloadsAfterConfigCleanupFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", homeFile)
+	t.Setenv(cfg.StateDirEnv, homeFile)
 	if err := c.uninstallCommandPackage("private-package"); err == nil {
 		t.Fatal("expected config cleanup failure")
 	}

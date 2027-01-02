@@ -341,7 +341,7 @@ static void mark_user_active(void) {
 static void update_idle_voice_ui(void) {
     bool m = g_rt && aic_realtime_is_mic_muted(g_rt);
     ui_set_phase(m ? UI_PHASE_MUTED : UI_PHASE_IDLE);
-    ui_set_status(m ? "已静音" : "请说话");
+    ui_set_status(m ? "已静音" : "");
 }
 
 static void enter_conversation(void) {
@@ -360,7 +360,7 @@ static void exit_conversation(const char *toast_text) {
     g_conv_mode = false;
     if (g_rt) aic_realtime_set_conversation_enabled(g_rt, false);
     ui_set_phase(UI_PHASE_IDLE);
-    ui_set_status("点下方按钮开始对话");
+    ui_set_status("");
     if (toast_text) ui_show_toast(toast_text, 0x94A3B8);
 }
 
@@ -655,7 +655,7 @@ static void agent_ctrl_task(void *arg) {
         /* Switching agent never auto-starts a conversation: go back to standby first. */
         exit_conversation(NULL);
         ui_set_agent_name(new_name[0] ? new_name : new_id);
-        ui_set_status("点下方按钮开始对话");
+        ui_set_status("");
 
         if (g_rt) aic_realtime_set_agent(g_rt, new_id);
         apply_cached_avatar(new_id, new_name);
@@ -670,7 +670,7 @@ static void on_rt_state(aic_rt_state_t st, const char *detail, void *user) {
     if (!g_conv_mode || st == AIC_RT_STATE_STOPPED) {
         ui_set_conversation_active(false);
         ui_set_phase(UI_PHASE_IDLE);
-        ui_set_status("点下方按钮开始对话");
+        ui_set_status("");
         return;
     }
     switch (st) {
@@ -852,7 +852,7 @@ static int tool_voice(aic_cmd_ctx_t *ctx) {
         int on = (v && strcmp(v, "1") == 0) || (v && strcmp(v, "true") == 0) ? 1 : 0;
         aic_realtime_set_mic_muted(g_rt, on != 0);
         ui_set_phase(on ? UI_PHASE_MUTED : UI_PHASE_IDLE);
-        ui_set_status(on ? "已静音" : "请说话");
+        ui_set_status(on ? "已静音" : "");
         aic_cmd_printf(ctx, "mic_muted=%d\n", on);
         return 0;
     }
@@ -936,7 +936,7 @@ static void start_stacks_if_ready(void) {
             audio_io_start(g_rt);
             if (!g_conv_mode) {
                 ui_set_phase(UI_PHASE_IDLE);
-                ui_set_status("点下方按钮开始对话");
+                ui_set_status("");
             }
         } else {
             ESP_LOGE(TAG, "realtime init failed: %s", esp_err_to_name(realtime_err));

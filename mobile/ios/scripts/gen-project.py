@@ -411,8 +411,8 @@ def main() -> int:
     parser.add_argument("--bundle-id", default="com.ivec.ai")
     parser.add_argument("--team-id", default="CC6VQMAF97")
     parser.add_argument("--deployment-target", default="17.0")
-    parser.add_argument("--marketing-version", default="0.1.0")
-    parser.add_argument("--build-version", default="1")
+    parser.add_argument("--marketing-version", default="0.2.0")
+    parser.add_argument("--build-version", default="2")
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parent.parent

@@ -142,18 +142,18 @@ make docker-build ; make docker-push ; make release ; make clean ; make help
   `ParseConnectProtocolVersion` returns the full label. Platform `natsauth` enforces `client >= min`
   before DB lookup; `client_version` is display-only (`MinPodVersion` is removed).
   (2) `ToolProtocol` (derived `var` = `"aic/" + major`, JS `TOOL_PROTOCOL`, C `AIC_PROTOCOL_NAME`,
-  current `"aic/1"`) is the single `Request/Response.protocol` value and NATS HMAC prefix
-  (`ToolProtocol + "\n"`, current `"aic/1\n"`) across NATS, RTC tool frames and HTTP proxy — no
-  `hosts_nats/x` or `hosts_rtc/y` envelope tags and no `NatsProtocol`/`RtcProtocol` constants.
-  Keeping a family tag lets `>=` admit newer same-major clients (e.g. `aic/1.2` at `min=aic/1.1`)
-  and still interoperate under exact `protocol` equality. `caps.tool_protocols` has this single
-  tag; `caps.mgmt.transports` uses map keys (`proxy`, `rtc`) to distinguish transport. RTC
-  DataChannel label stays `RtcChannel = "aic-tools"` (channel name, not envelope `protocol`).
+  current `"aic/1"`) is the NATS / HTTP `proxy` `Request/Response.protocol` value and NATS HMAC prefix
+  (`ToolProtocol + "\n"`, current `"aic/1\n"`). Host ↔ host WebRTC tools use `RtcToolProtocol = "aic_rtc/1"`
+  (`RtcRequest.Tool.protocol`) and DataChannel label `RtcChannel = "aic_rtc/1"` — distinct from `ToolProtocol`,
+  and `caps.mgmt.transports.rtc.protocol` advertises `aic_rtc/1` while `proxy.protocol` is `aic/1`.
+  Keeping `ToolProtocol` a family tag lets `>=` admit newer same-major NATS clients; wire subjects are
+  uplink `u.{uid}.hup.{host_id}.caps|presence` and downlink `u.{uid}.hdn.{host_id}.tools.req` (exact
+  subscription, queue group `host_id`), with `cancel` as a request `action` (`exec`/`fs`/`cancel` only).
   (3) `NearbyProtocol = "aic_nearby/1"` is ONLY the outer BLE provisioning frame `protocol`
   (`hello`/`apply`/`relay`); inner relayed `nats_request` and nested outer `response` tool
   envelopes use `ToolProtocol`.
 - **Upgrade discovery & retry behavior (broker masks auth errors as `Authorization Violation`)**:
-  public unauthenticated `GET /api/nc/protocol` (`Cache-Control: no-store`) returns
+  public unauthenticated `GET /api/link/protocol` (`Cache-Control: no-store`) returns
   `{"min_protocol_version":"aic/1"}` (full label). Clients only treat failure as version-too-old
   when min label passes `IsProtocolVersionLabel` and local version is numerically `<` min (or an
   explicit `protocol_upgrade_required` marker is present). Go Pod sets in-memory `protocolBlocked`
@@ -168,12 +168,15 @@ make docker-build ; make docker-push ; make release ; make clean ; make help
   section at release time. Pushing a single `v*` tag triggers `build.yml` (3 desktop + 5 CLI targets
   and GitHub Release). Never pre-create the GitHub Release locally with `make release` before CI
   runs — the CI release job aborts if a Release for that tag already exists.
-- **Device credentials (Ensure / Issue, not derived per-session keys)**: top-level Hosts get an
-  independent stable composite credential `<host_id>.<4-segment credential>` via `/api/nc/ensure`
-  (resolves/creates Host only) then `/api/nc/issue` (issues/renews stable Key; repeat Issue renews
-  TTL without rotating key_id/version/secret; only explicit Reset rotates secret). Only the JWT
-  first three segments go on wire as `auth_token` / Bearer; segment 4 stays local for HKDF. Device
-  keys are not auto-revoked on user logout; local credentials with unexpired JWT `exp` are reused.
+- **Device credentials (native vbase JWT only, `/api/link` only)**: NATS CONNECT `auth_token` is a
+  native vbase JWT (`type=static` key JWT or `type=access` user JWT), never a self-minted envelope.
+  Mobile (iOS/Harmony) and ESP32 use `/api/link/ensure` + `/api/link/issue` to obtain a fixed `host_id`
+  `type=static` key: composite `<host_id>.<4-segment>` stays local (segment 4 = HMAC secret), JWT first
+  three segments go on wire as `auth_token` and tools envelopes use K_tool HMAC (`UseHMAC=true`).
+  Desktop login sessions use `EnsureHostOnly` + native access JWT directly (`UseHMAC=false`, no HMAC).
+  `exec_lang` dialects are `vsh` (default) / `js` (mobile QuickJS) / `webjs` (browser JS) / `cmd` (ESP32
+  single command line, no pipes); `caps.ui_bridge: true` marks hosts supporting unified `tabs`/`ui`
+  (and `fs.actions: []` means no `fs`, never advertise `fs` for it).
 - **Skills are ordinary packages**: pod embeds no skill code and ships no package-specific
   branches. browser/cua/blender live in `aic-skills` as packages with their own services (browser
   drives Chrome over CDP; cua launches the official `cua-driver mcp`; blender runs the

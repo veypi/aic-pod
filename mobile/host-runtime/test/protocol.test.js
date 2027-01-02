@@ -9,8 +9,8 @@ import { deriveKTool } from "../src/crypto.js";
 const KTOOL = "lmxaIVI5gvaf-gE8JIxAoisq_vjdKcMd8LZ8at6ImKo";
 const HOST_ID = "0123456789abcdef0123456789abcdef0001";
 const UID = "0123456789abcdef0123456789abcdef";
-const R1 = JSON.parse('{"host_id":"0123456789abcdef0123456789abcdef0001","subject":"u.0123456789abcdef0123456789abcdef.h.host_0123456789abcdef0123456789abcdef0001.tools.req","caller":"0123456789abcdef0123456789abcdef","origin":"sess_1","authorization_until_ms":1767201800000,"nonce":"n_abc123","deadline_ms":1767200300000,"request":{"protocol":"aic/1","request_id":"r_1","action":"exec","exec":{"script":"return await phone.battery();","stdin":"abc","wait_ms":30000},"timeout_ms":35000},"signature":"7FtykdzEHLaqY8UFh52SZ_fSxoLJYQJZFnsW5RHHU1A"}');
-const R2 = JSON.parse('{"host_id":"0123456789abcdef0123456789abcdef0001","subject":"u.0123456789abcdef0123456789abcdef.h.host_0123456789abcdef0123456789abcdef0001.tools.req","caller":"0123456789abcdef0123456789abcdef","origin":"sess_2","scope":"fs","authorization_until_ms":1767201800000,"nonce":"n_abc123","deadline_ms":1767200300000,"request":{"protocol":"aic/1","request_id":"r_2","action":"fs","fs":{"method":"text","action":"read","args":{"path":"/notes/a.txt","offset":10,"limit":50}},"timeout_ms":15000},"signature":"h4flr30MWU6jKteMvvXkMBQ_tv_W0zwzUpEIaxrFPtg"}');
+const R1 = JSON.parse('{"host_id":"0123456789abcdef0123456789abcdef0001","subject":"u.0123456789abcdef0123456789abcdef.hdn.0123456789abcdef0123456789abcdef0001.tools.req","caller":"0123456789abcdef0123456789abcdef","origin":"sess_1","authorization_until_ms":1767201800000,"nonce":"n_abc123","deadline_ms":1767200300000,"request":{"protocol":"aic/1","request_id":"r_1","action":"exec","exec":{"script":"return await phone.battery();","stdin":"abc","wait_ms":30000},"timeout_ms":35000},"signature":"KtRtznKHICOaSw380VzNk-VyAwhEfDNIZM07BQWVuzU"}');
+const R2 = JSON.parse('{"host_id":"0123456789abcdef0123456789abcdef0001","subject":"u.0123456789abcdef0123456789abcdef.hdn.0123456789abcdef0123456789abcdef0001.tools.req","caller":"0123456789abcdef0123456789abcdef","origin":"sess_2","scope":"fs","authorization_until_ms":1767201800000,"nonce":"n_abc123","deadline_ms":1767200300000,"request":{"protocol":"aic/1","request_id":"r_2","action":"fs","fs":{"method":"text","action":"read","args":{"path":"/notes/a.txt","offset":10,"limit":50}},"timeout_ms":15000},"signature":"QMT6t45LO9coRLQssIHO8NZq5IXjSE7ky-u3qAOJeNI"}');
 
 test("CONNECT protocol name format matches Go ConnectClientName contract", () => {
   const name = connectClientName(HOST_ID);
@@ -55,7 +55,7 @@ test("NatsVerify accepts exact Go-signed envelopes and rejects tampering", async
 
   const badCaller = structuredClone(e1);
   badCaller.caller = UID.slice(0, -1) + "0";
-  badCaller.subject = `u.${badCaller.caller}.h.host_${HOST_ID}.tools.req`;
+  badCaller.subject = `u.${badCaller.caller}.hdn.${HOST_ID}.tools.req`;
   await assert.rejects(natsVerify(KTOOL, HOST_ID, badCaller.subject, badCaller, now), /unauthorized|signature/i);
 
   await assert.rejects(natsVerify(KTOOL, HOST_ID, R1.subject, e1, now + 20 * 60 * 1000), /validity window/i);
@@ -64,20 +64,32 @@ test("NatsVerify accepts exact Go-signed envelopes and rejects tampering", async
 test("NatsVerify matches Go HTML-escaped canonical JSON (script with < > & U+2028)", async () => {
   const obj = {
     host_id: HOST_ID,
-    subject: `u.${UID}.h.host_${HOST_ID}.tools.req`,
+    subject: `u.${UID}.hdn.${HOST_ID}.tools.req`,
     caller: UID, origin: "sess_live_1", authorization_until_ms: 1767201800000, nonce: "n_escape", deadline_ms: 1767200015000,
     request: { protocol: "aic/1", request_id: "r_escape", action: "exec", exec: { script: 'if (a < b && a > 0) return "\u2028ok\u2029";', wait_ms: 15000 }, timeout_ms: 15000 },
-    signature: "HcVL_phvA_ik5fRj1DFZj3Exz6UdUdMwenoNlVW1TZs",
+    signature: "VHKdp5SA3uCSODxKF3xFNI2lCucVcHL68s39HWXDKYU",
   };
   const env = decodeEnvelopeBytes(JSON.stringify(obj));
   await natsVerify("test-escape-k-tool", HOST_ID, env.subject, env, 1767200000000);
+});
+
+test("NatsVerify and natsSign match Go vector carrying agent_id", async () => {
+  const vecKTool = "mtqcsOOgw8OVZi6R-m5lP91zocaLGwSAC5BjacVSsg8"; // 与 esp/tests/testdata_vectors.h 的 AIC_TEST_KTOOL 同源
+  const obj = JSON.parse('{"host_id":"0123456789abcdef0123456789abcdef0001","subject":"u.0123456789abcdef0123456789abcdef.hdn.0123456789abcdef0123456789abcdef0001.tools.req","caller":"0123456789abcdef0123456789abcdef","origin":"sess_agent_1","agent_id":"agent-001","authorization_until_ms":1798361800000,"nonce":"nonce-agent-007","deadline_ms":1798360060000,"request":{"protocol":"aic/1","request_id":"req-agent-1","action":"exec","exec":{"script":"echo $AIC_AGENTID","wait_ms":5000},"timeout_ms":10000},"signature":"7bJxyqTgfOxDqvkyGS0g67kRy4zVQLJ7lYmUUL6UDB4"}');
+  const env = decodeEnvelopeBytes(JSON.stringify(obj));
+  const now = 1798360000000;
+  await natsVerify(vecKTool, HOST_ID, obj.subject, env, now);
+  const resigned = await natsSign(vecKTool, obj);
+  assert.equal(resigned.signature, obj.signature);
+  await assert.rejects(natsVerify(vecKTool, HOST_ID, obj.subject, { ...env, agent_id: "agent-002" }, now), /signature/i);
+  await assert.rejects(natsVerify(vecKTool, HOST_ID, obj.subject, { ...env, agent_id: "bad id" }, now), /unauthorized|validity/i);
 });
 
 test("NatsRelayVerify binds child target and parent route", async () => {
   const child = HOST_ID.slice(0, -4) + "0002";
   const unsigned = {
     host_id: child, relay_host_id: HOST_ID,
-    subject: `u.${UID}.h.host_${HOST_ID}.tools.req`, caller: UID,
+    subject: `u.${UID}.hdn.${HOST_ID}.tools.req`, caller: UID,
     authorization_until_ms: 1767201800000, nonce: "n_relay", deadline_ms: 1767200300000,
     request: { protocol: "aic/1", request_id: "r_relay", action: "exec", exec: { script: "return 1" } },
   };

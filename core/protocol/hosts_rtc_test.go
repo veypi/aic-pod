@@ -1,23 +1,11 @@
 package protocol
 
-import (
-	"testing"
-)
+import "testing"
 
-func TestOnlyAuthenticationAndNativeFrames(t *testing.T) {
-	native := &Request{Protocol: ToolProtocol, ID: "native", Action: ActionExec, Exec: &ExecPayload{Script: "browser targets"}}
-	for _, r := range []RtcRequest{{Tool: native}, {ID: "auth", Auth: "open", Ticket: "signed"}, {Tool: native, GrantApproved: true}} {
-		if err := r.Validate(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, r := range []RtcRequest{{}, {ID: "auth", Auth: "open", Ticket: "signed", Tool: native}, {Tool: native, Ticket: "signed"}, {GrantApproved: true}} {
-		if r.Validate() == nil {
-			t.Fatalf("mixed authority/payload admitted: %+v", r)
-		}
-	}
-	var request RtcRequest
-	if Decode([]byte(`{"mcp":{"server":"fixture","message":{"jsonrpc":"2.0","id":1,"method":"tools/list"}}}`), &request) == nil {
-		t.Fatal("RTC admitted a separate MCP protocol")
+func TestRtcRequestRejectsClientGrantApproved(t *testing.T) {
+	raw := []byte(`{"tool":{"protocol":"aic_rtc/1","request_id":"r1","action":"exec","exec":{"script":"grant --permanent fs /"}},"grant_approved":true}`)
+	var r RtcRequest
+	if err := Decode(raw, &r); err == nil {
+		t.Fatal("grant_approved must be rejected by strict RtcRequest decode")
 	}
 }

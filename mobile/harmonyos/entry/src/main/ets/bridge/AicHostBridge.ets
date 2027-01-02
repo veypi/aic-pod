@@ -1,4 +1,4 @@
-import { common } from '@kit.AbilityKit';
+import { bundleManager, common } from '@kit.AbilityKit';
 import { webview } from '@kit.ArkWeb';
 import { image } from '@kit.ImageKit';
 import { util } from '@kit.ArkTS';
@@ -15,6 +15,7 @@ import {
   requireTheme
 } from '../shared/Preferences';
 import { bridgeScript } from './BridgeScript';
+import { buildWorkspaceUIInvokeScript, parseMobileUIResultParams } from './MobileHostProtocol';
 
 interface BridgeRequest {
   id: string;
@@ -40,6 +41,149 @@ interface JavaScriptProxyPermission {
 export class HostEventBus {
   static emit: (event: string, payload: string) => void = (_event: string, _payload: string): void => {};
   static applyPreferences: (preferences: string) => void = (_preferences: string): void => {};
+}
+
+interface PendingUIReturn {
+  resolve: (value: string) => void;
+  reject: (err: Error) => void;
+  timer: number;
+}
+
+/** 原生 host（MobileHostController）→ 工作区 WebView 的统一 UI 桥：经 aicHost.ui.exec / aicHost.ui.tabs 执行并回调结果。 */
+export class WorkspaceUI {
+  static controller: webview.WebviewController | null = null;
+  static hostID: string = '';
+  private static pending: Map<string, PendingUIReturn> = new Map<string, PendingUIReturn>();
+  private static seq: number = 0;
+
+  static attach(c: webview.WebviewController): void {
+    WorkspaceUI.controller = c;
+  }
+
+  /** Ensure 拿到 host_id 后同时更新下次注入快照与当前已加载工作区页的 window.aicHost.host_id。 */
+  static updateHostID(id: string): void {
+    WorkspaceUI.hostID = id;
+    const c = WorkspaceUI.controller;
+    if (c !== null) {
+      c.runJavaScript('if (window.aicHost) window.aicHost.host_id = ' + JSON.stringify(id) + ';')
+        .catch((): void => {});
+    }
+  }
+
+  static detach(c: webview.WebviewController): void {
+    if (WorkspaceUI.controller === c) {
+      WorkspaceUI.controller = null;
+    }
+  }
+
+  static completeFromParams(params: Record<string, Object>): void {
+    const d = parseMobileUIResultParams(params);
+    const callId = typeof params['call_id'] === 'string' ? String(params['call_id']) : '';
+    const p = WorkspaceUI.pending.get(callId);
+    if (!p) {
+      return;
+    }
+    WorkspaceUI.pending.delete(callId);
+    clearTimeout(p.timer);
+    if (d.ok) {
+      p.resolve(d.valueJSON);
+    } else {
+      p.reject(new Error(d.message || 'workspace UI command failed'));
+    }
+  }
+
+  static invoke(tabID: number, script: string | null, ctx: Object = new Object()): Promise<string> {
+    const c = WorkspaceUI.controller;
+    if (c === null) {
+      return Promise.reject(new Error('Workspace WebView is not ready'));
+    }
+    const callID = 'wu_' + (++WorkspaceUI.seq).toString(36) + '_' + Date.now().toString(36);
+    return new Promise<string>((resolve: (v: string) => void, reject: (e: Error) => void) => {
+      const timerId: number = setTimeout((): void => {
+        WorkspaceUI.pending.delete(callID);
+        reject(new Error('workspace UI call timed out'));
+      }, 180000);
+      const entry: PendingUIReturn = { resolve: resolve, reject: reject, timer: timerId };
+      WorkspaceUI.pending.set(callID, entry);
+      const js = buildWorkspaceUIInvokeScript(callID, tabID, script, ctx);
+      c.runJavaScript(js).catch((err: Object) => {
+        const cur = WorkspaceUI.pending.get(callID);
+        if (cur !== undefined) {
+          WorkspaceUI.pending.delete(callID);
+          clearTimeout(cur.timer);
+          reject(new Error(err instanceof Error ? err.message : 'workspace eval failed'));
+        }
+      });
+    });
+  }
+}
+
+interface PendingHostBridgeCall {
+  resolve: (value: Record<string, Object>) => void;
+  reject: (err: Error) => void;
+  timer: number;
+}
+
+/** 工作区 WebView（$client aicHost.call）与隐藏移动 host runtime 之间的异步调用桥。
+ * host 在自己的 NATS 连接上订阅执行与通知；页面只收 host.notify 事件。 */
+export class WorkspaceHostBridge {
+  static invokeHost: ((script: string) => void) | null = null;
+  private static pending: Map<string, PendingHostBridgeCall> = new Map<string, PendingHostBridgeCall>();
+  private static seq: number = 0;
+
+  static call(method: string, params: Record<string, Object>): Promise<Record<string, Object>> {
+    const send = WorkspaceHostBridge.invokeHost;
+    if (send === null) {
+      return Promise.reject(new Error('mobile host bridge is not attached'));
+    }
+    const callID: string = 'hb_' + (++WorkspaceHostBridge.seq).toString(36) + '_' + Date.now().toString(36);
+    const timeoutMs: number = 20000;
+    return new Promise<Record<string, Object>>((resolve: (value: Record<string, Object>) => void, reject: (err: Error) => void) => {
+      const timerId: number = setTimeout((): void => {
+        WorkspaceHostBridge.pending.delete(callID);
+        reject(new Error('host bridge call timed out'));
+      }, timeoutMs);
+      WorkspaceHostBridge.pending.set(callID, { resolve: resolve, reject: reject, timer: timerId });
+      const script: string = 'if (window.aicMobileHost && window.aicMobileHost.bridgeInvoke) { window.aicMobileHost.bridgeInvoke(' +
+        JSON.stringify(callID) + ',' + JSON.stringify(method) + ',' + JSON.stringify(JSON.stringify(params)) + '); }';
+      try {
+        send(script);
+      } catch (err) {
+        clearTimeout(timerId);
+        WorkspaceHostBridge.pending.delete(callID);
+        reject(err instanceof Error ? err : new Error('host bridge eval failed'));
+      }
+    });
+  }
+
+  static complete(params: Record<string, Object>): void {
+    const callID: string = String(params['call_id'] ?? '');
+    const p = WorkspaceHostBridge.pending.get(callID);
+    if (!p) {
+      return;
+    }
+    WorkspaceHostBridge.pending.delete(callID);
+    clearTimeout(p.timer);
+    if (params['ok'] === true) {
+      const result = (params['result'] ?? {}) as Record<string, Object>;
+      p.resolve(result);
+    } else {
+      p.reject(new Error(String(params['error'] ?? 'host bridge call failed')));
+    }
+  }
+
+  static pushEvent(params: Record<string, Object>): void {
+    const payload: Object = params['payload'] ?? new Object();
+    HostEventBus.emit('host.notify', JSON.stringify(payload));
+  }
+
+  static failAll(message: string): void {
+    for (const p of WorkspaceHostBridge.pending.values()) {
+      clearTimeout(p.timer);
+      p.reject(new Error(message));
+    }
+    WorkspaceHostBridge.pending.clear();
+  }
 }
 
 export class AicHostBridge {
@@ -95,7 +239,7 @@ export class AicHostBridge {
   }
 
   script(): string {
-    return bridgeScript(this.currentPreferences(), this.sessionBootstrap);
+    return bridgeScript(this.currentPreferences(), this.sessionBootstrap, WorkspaceUI.hostID);
   }
 
   emit(event: string, payload: Object): void {
@@ -133,6 +277,22 @@ export class AicHostBridge {
     this.controller.runJavaScript(script).catch((): void => {});
   }
 
+  private appVersionName(): string {
+    try {
+      return bundleManager.getBundleInfoForSelfSync(0).versionName || '0.2.0';
+    } catch (_) {
+      return '0.2.0';
+    }
+  }
+
+  private appVersionCode(): string {
+    try {
+      return String(bundleManager.getBundleInfoForSelfSync(0).versionCode);
+    } catch (_) {
+      return '1000003';
+    }
+  }
+
   private async handle(request: BridgeRequest, frameURL: string): Promise<string> {
     if (this.auth === null) {
       throw new AuthError('原生认证尚未就绪。');
@@ -145,11 +305,14 @@ export class AicHostBridge {
     }
     const params = request.params ?? {};
     switch (request.method) {
+      case 'mobile_ui_result':
+        WorkspaceUI.completeFromParams(params);
+        return JSON.stringify({ 'ok': true });
       case 'app_info':
         return JSON.stringify({
-          'version': '0.1.0',
+          'version': this.appVersionName(),
           'platform': 'harmonyos',
-          'build': '1000000'
+          'build': this.appVersionCode()
         });
       case 'auth_state':
         return JSON.stringify(this.auth.state);
@@ -199,6 +362,11 @@ export class AicHostBridge {
       case 'page_error':
         this.onPageError(String(params['message'] ?? ''));
         return JSON.stringify({ 'ok': true });
+      case 'host_sub':
+      case 'host_unsub':
+      case 'host_pub':
+      case 'host_status':
+        return JSON.stringify(await WorkspaceHostBridge.call(request.method, params));
       case 'tab_session_save':
         // 壳内标签会话：归属取原生当前登录 uid，不信任页面自报 uid。
         if (this.context !== null && this.auth.state.signedIn && this.auth.state.user !== null) {

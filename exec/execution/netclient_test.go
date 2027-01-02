@@ -7,9 +7,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/veypi/vbox"
 	vshnet "github.com/veypi/vsh/network"
@@ -55,6 +58,294 @@ func TestNetClientPrivateBlocked(t *testing.T) {
 	if !errors.As(err, &denied) {
 		t.Fatalf("link-local should be blocked: %v", err)
 	}
+}
+
+func TestSSRFBlockedIPCoversCGNATAndMappedIPv4(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		ip      string
+		blocked bool
+	}{
+		{"100.64.0.0", true},
+		{"100.64.1.2", true},
+		{"100.127.255.255", true},
+		{"100.63.255.255", false},
+		{"100.128.0.0", false},
+		{"::ffff:100.64.1.2", true},
+		{"::ffff:10.1.2.3", true},
+		{"8.8.8.8", false},
+	}
+	for _, tc := range cases {
+		addr, err := netip.ParseAddr(tc.ip)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := ssrfBlockedIP(addr); got != tc.blocked {
+			t.Fatalf("ssrfBlockedIP(%s) = %v, want %v", tc.ip, got, tc.blocked)
+		}
+	}
+}
+
+func TestNetClientCGNATBlockedEndToEnd(t *testing.T) {
+	t.Parallel()
+	c := NewNetClient(NetClientConfig{})
+	_, err := c.Do(context.Background(), &vshnet.Request{Method: "GET", URL: "http://100.64.0.1/"})
+	var denied *vshnet.AccessDeniedError
+	if !errors.As(err, &denied) {
+		t.Fatalf("CGNAT request error = %v, want AccessDeniedError", err)
+	}
+}
+
+type scriptedResolver struct {
+	mu    sync.Mutex
+	calls int
+	seq   [][]string
+}
+
+func (r *scriptedResolver) LookupIPAddr(_ context.Context, host string) ([]net.IPAddr, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	idx := r.calls
+	r.calls++
+	if idx >= len(r.seq) {
+		idx = len(r.seq) - 1
+	}
+	out := make([]net.IPAddr, 0, len(r.seq[idx]))
+	for _, ipStr := range r.seq[idx] {
+		out = append(out, net.IPAddr{IP: net.ParseIP(ipStr)})
+	}
+	return out, nil
+}
+
+func TestNetClientDialPinsIPAndRejectsRebinding(t *testing.T) {
+	t.Parallel()
+	t.Run("pins resolved IP literal", func(t *testing.T) {
+		resolver := &scriptedResolver{seq: [][]string{{"93.184.216.34"}}}
+		var dialedAddrs []string
+		c := NewNetClient(NetClientConfig{
+			Resolver: resolver,
+			DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
+				dialedAddrs = append(dialedAddrs, addr)
+				left, _ := net.Pipe()
+				return left, nil
+			},
+		})
+		conn, err := c.dialChecked(context.Background(), "tcp", "example.com:80", "http://example.com/")
+		if err != nil {
+			t.Fatalf("dialChecked = %v", err)
+		}
+		_ = conn.Close()
+		if len(dialedAddrs) != 1 || dialedAddrs[0] != "93.184.216.34:80" {
+			t.Fatalf("dialedAddrs = %v, want pinned [93.184.216.34:80]", dialedAddrs)
+		}
+	})
+}
+
+type trackingConn struct {
+	net.Conn
+	closed *atomic.Int32
+}
+
+func (c *trackingConn) Close() error {
+	if c.closed.Add(1) == 1 {
+		return c.Conn.Close()
+	}
+	return nil
+}
+
+func TestNetClientDialCheckedRacesMultiIPWithSingleIPTimeout(t *testing.T) {
+	t.Parallel()
+	ips := []string{"203.0.113.1", "198.51.100.2", "192.0.2.3"}
+	resolver := &scriptedResolver{seq: [][]string{ips}}
+	var mu sync.Mutex
+	var dialed []string
+	firstDone := make(chan struct{})
+
+	c := NewNetClient(NetClientConfig{
+		Resolver: resolver,
+		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+			mu.Lock()
+			dialed = append(dialed, addr)
+			mu.Unlock()
+			if addr == "203.0.113.1:80" {
+				// 首 IP 模拟 SYN DROP 黑洞：阻塞到 ctx 取消才返回。
+				<-ctx.Done()
+				close(firstDone)
+				return nil, ctx.Err()
+			}
+			left, right := net.Pipe()
+			_ = right.Close()
+			return left, nil
+		},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	start := time.Now()
+	conn, err := c.dialChecked(ctx, "tcp", "example.com:80", "http://example.com/")
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("dialChecked must succeed via second IP, got %v", err)
+	}
+	_ = conn.Close()
+	if elapsed > 2*time.Second {
+		t.Fatalf("dialChecked took %v, want far below parent 30s timeout (and per-IP 5s)", elapsed)
+	}
+	mu.Lock()
+	gotAddrs := append([]string(nil), dialed...)
+	mu.Unlock()
+	for _, a := range gotAddrs {
+		if strings.Contains(a, "example.com") {
+			t.Fatalf("DialContext must receive verified IP literal:port, got %q", a)
+		}
+	}
+	// 胜者返回后必须取消黑洞尝试的 ctx，不允许后台残留阻塞协程。
+	select {
+	case <-firstDone:
+	case <-time.After(1 * time.Second):
+		t.Fatal("blackhole first IP dial context was not canceled after winner returned")
+	}
+}
+
+func TestNetClientDialCheckedValidatesAllIPsBeforeRacing(t *testing.T) {
+	t.Parallel()
+	// 首 IP 公网、后续含私网：必须在拨号前全部校验拒绝，绝不能先竞速放行。
+	resolver := &scriptedResolver{seq: [][]string{{"203.0.113.1", "10.0.0.9"}}}
+	var dialCalls atomic.Int32
+	c := NewNetClient(NetClientConfig{
+		Resolver: resolver,
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			dialCalls.Add(1)
+			l, _ := net.Pipe()
+			return l, nil
+		},
+	})
+	_, err := c.dialChecked(context.Background(), "tcp", "mixed.example:80", "http://mixed.example/")
+	var denied *vshnet.AccessDeniedError
+	if !errors.As(err, &denied) {
+		t.Fatalf("mixed public+private resolution must fail AccessDeniedError, got %v", err)
+	}
+	if dialCalls.Load() != 0 {
+		t.Fatalf("DialContext called %d times despite blocked private IP, want 0", dialCalls.Load())
+	}
+}
+
+func TestNetClientDialCheckedLateConnClosedByReaper(t *testing.T) {
+	t.Parallel()
+	resolver := &scriptedResolver{seq: [][]string{{"203.0.113.1", "198.51.100.2"}}}
+	var lateClosed atomic.Int32
+	releaseLate := make(chan struct{})
+	lateStarted := make(chan struct{})
+	c := NewNetClient(NetClientConfig{
+		Resolver: resolver,
+		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+			if addr == "203.0.113.1:80" {
+				close(lateStarted)
+				// 模拟忽略 ctx 的慢拨号，在胜者返回后才迟到建立连接。
+				<-releaseLate
+				l, r := net.Pipe()
+				_ = r.Close()
+				return &trackingConn{Conn: l, closed: &lateClosed}, nil
+			}
+			<-lateStarted
+			l, r := net.Pipe()
+			_ = r.Close()
+			return l, nil
+		},
+	})
+	conn, err := c.dialChecked(context.Background(), "tcp", "late.example:80", "http://late.example/")
+	if err != nil {
+		t.Fatalf("dialChecked = %v", err)
+	}
+	_ = conn.Close()
+	close(releaseLate)
+	deadline := time.Now().Add(1 * time.Second)
+	for lateClosed.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if lateClosed.Load() != 1 {
+		t.Fatalf("late connection closed count = %d, want 1", lateClosed.Load())
+	}
+}
+
+func TestNetClientDialCheckedParentCancelExitsAndCapsInFlight(t *testing.T) {
+	t.Parallel()
+	ips := []string{"203.0.113.1", "198.51.100.2", "192.0.2.3", "203.0.113.4", "198.51.100.5"}
+	resolver := &scriptedResolver{seq: [][]string{ips}}
+	var active, maxActive atomic.Int32
+	startedAll := make(chan struct{})
+
+	c := NewNetClient(NetClientConfig{
+		Resolver: resolver,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			n := active.Add(1)
+			defer active.Add(-1)
+			for {
+				m := maxActive.Load()
+				if n <= m || maxActive.CompareAndSwap(m, n) {
+					break
+				}
+			}
+			if n == dialMaxInFlight {
+				select {
+				case <-startedAll:
+				default:
+					close(startedAll)
+				}
+			}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	resCh := make(chan error, 1)
+	go func() {
+		conn, err := c.dialChecked(ctx, "tcp", "cancel.example:80", "http://cancel.example/")
+		if conn != nil {
+			_ = conn.Close()
+		}
+		resCh <- err
+	}()
+
+	select {
+	case <-startedAll:
+	case <-time.After(2 * time.Second):
+		t.Fatal("initial in-flight window did not start")
+	}
+	cancel()
+	select {
+	case err := <-resCh:
+		if err == nil {
+			t.Fatal("dialChecked must fail after parent ctx cancel")
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("dialChecked did not exit promptly on parent ctx cancel")
+	}
+	if maxActive.Load() > dialMaxInFlight {
+		t.Fatalf("max concurrent in-flight dials = %d, want <= %d", maxActive.Load(), dialMaxInFlight)
+	}
+	t.Run("rebinding flip to private rejected before dial", func(t *testing.T) {
+		// 第一次解析（checkTarget）返回公网，第二次解析（拨号阶段）返回回环。
+		resolver := &scriptedResolver{seq: [][]string{{"93.184.216.34"}, {"127.0.0.1"}}}
+		dialCalls := 0
+		c := NewNetClient(NetClientConfig{
+			Resolver: resolver,
+			DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+				dialCalls++
+				left, _ := net.Pipe()
+				return left, nil
+			},
+		})
+		_, err := c.Do(context.Background(), &vshnet.Request{Method: "GET", URL: "http://rebind.example/x"})
+		var denied *vshnet.AccessDeniedError
+		if !errors.As(err, &denied) {
+			t.Fatalf("rebinding Do error = %v, want AccessDeniedError", err)
+		}
+		if dialCalls != 0 {
+			t.Fatalf("DialContext called %d times during rebinding, want 0", dialCalls)
+		}
+	})
 }
 
 func TestNetClientRuleTableDeny(t *testing.T) {

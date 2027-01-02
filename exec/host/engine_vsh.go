@@ -45,6 +45,12 @@ func hostCanonical(p string) string {
 	return protocol.NormalizeHostPath(filepath.ToSlash(p))
 }
 
+// hostPlatformAuthPrefixes 是 host 虚拟 curl 的平台身份注入前缀：在共享默认
+// （/skills/cloud/）之上追加 /fs/cloud/。只作用于 host，不改 cloud 默认注入面。
+func hostPlatformAuthPrefixes() []string {
+	return append(append([]string(nil), execution.DefaultPlatformAuthPrefixes...), "/fs/cloud/")
+}
+
 func (c *Client) buildVSHEngine(reg *commands.Registry) (*execution.Engine, error) {
 	c.ssh = sshx.New(sshx.Deps{
 		Processes: c.procs,
@@ -75,6 +81,9 @@ func (c *Client) buildVSHEngine(reg *commands.Registry) (*execution.Engine, erro
 	if err := c.registerOpen(reg); err != nil {
 		return nil, err
 	}
+	if err := c.registerUICommands(reg); err != nil {
+		return nil, err
+	}
 	engine, err := execution.NewEngine(execution.EngineConfig{
 		Registry: reg,
 		BaseEnv:  hostIdentityBaseEnv(),
@@ -102,7 +111,7 @@ func (c *Client) buildVSHEngine(reg *commands.Registry) (*execution.Engine, erro
 			},
 			Platform: &execution.PlatformHTTPConfig{
 				BaseURL:      c.options().Host,
-				AuthPrefixes: execution.DefaultPlatformAuthPrefixes,
+				AuthPrefixes: hostPlatformAuthPrefixes(),
 				Inject: func(ctx context.Context, req *http.Request) error {
 					token, err := c.bearerToken(ctx)
 					if err != nil {
@@ -176,7 +185,7 @@ func endpointKey(u *url.URL) string {
 
 func (c *Client) hostDiscoverable(name string) bool {
 	switch name {
-	case "commands", "bg", "grant", "ssh", "scp", "sftp", "pull", "push", "open", "html-to-markdown", "vhtml":
+	case "commands", "bg", "grant", "ssh", "scp", "sftp", "pull", "push", "open", "ui", "html-to-markdown", "vhtml":
 		return true
 	}
 	return c.cmds != nil && c.cmds.has(name)
@@ -276,11 +285,12 @@ func (c *Client) execScript(ctx context.Context, caller protocol.Caller, reqID s
 		env["HOME"] = hostCanonical(home)
 	}
 	// 平台会话身份（与 cloud 端同名同义）：AIC_USERID = 用户 id，
-	// AIC_SESSIONID = 会话 id。两者都取自已认证信封（Caller.Subject/Origin），
+	// AIC_SESSIONID = 会话 id，AIC_AGENTID = Agent id。均取自已认证信封，
 	// 不由脚本参数携带——脚本改不了自己的归属。带 AIC_ 前缀避开本机同名变量；
 	// 本机若已有同名变量，以这里的平台值为准。
 	env["AIC_USERID"] = caller.Subject
 	env["AIC_SESSIONID"] = caller.Origin
+	env["AIC_AGENTID"] = caller.AgentID
 	var stdin io.Reader
 	if p.Stdin != "" {
 		stdin = strings.NewReader(p.Stdin)
@@ -295,6 +305,7 @@ func (c *Client) execScript(ctx context.Context, caller protocol.Caller, reqID s
 	wait := time.Duration(p.WaitMS) * time.Millisecond
 	outcome := execution.Execute(ctx, engine, execution.ExecRequest{
 		SessionKey:    sid,
+		AgentID:       caller.AgentID,
 		Owner:         caller.Subject,
 		Script:        p.Script,
 		WorkDir:       workdir,

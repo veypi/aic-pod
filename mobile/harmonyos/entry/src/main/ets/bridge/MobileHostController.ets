@@ -9,6 +9,7 @@ import { ApiClient, ApiResponse } from '../shared/ApiClient';
 import { AuthManager } from '../shared/AuthManager';
 import { normalizeServer } from '../shared/Models';
 import { MobileFsBridge } from './MobileFsBridge';
+import { WorkspaceUI, WorkspaceHostBridge } from './AicHostBridge';
 import { MobileNativeMethods } from './MobileNativeMethods';
 import {
   DEFAULT_HOST_ISSUE_TTL_SECONDS,
@@ -80,6 +81,17 @@ export class MobileHostProxy {
  * 与登录后工作区 WebView 完全独立，只加载本地 $rawfile('mobile_host.html')。
  * 用户 access token 只在原生 HTTP 头里使用，绝不注入或回传给 WebView。
  */
+class UiScriptContext {
+  userId: string;
+  sessionId: string;
+  agentId: string;
+  constructor(userId: string, sessionId: string, agentId: string) {
+    this.userId = userId;
+    this.sessionId = sessionId;
+    this.agentId = agentId;
+  }
+}
+
 export class MobileHostController {
   readonly controller: webview.WebviewController = new webview.WebviewController();
   readonly proxyObject: MobileHostProxy;
@@ -112,6 +124,9 @@ export class MobileHostController {
     this.fsBridge = new MobileFsBridge(context);
     this.nativeMethods = new MobileNativeMethods(context);
     this.proxyObject = new MobileHostProxy((msg: string): void => this.handleBridgeMessage(msg));
+    WorkspaceHostBridge.invokeHost = (script: string): void => {
+      this.controller.runJavaScript(script).catch((): void => {});
+    };
     try {
       this.fsBridge.ensureRoot();
     } catch (error) {
@@ -173,12 +188,14 @@ export class MobileHostController {
     this.desiredServer = '';
     this.desiredUid = '';
     this.running = false;
+    WorkspaceHostBridge.failAll('mobile host stopped');
     this.configJSON = '';
     this.generation += 1;
     this.retryDelayMs = 3000;
     this.pendingForceIssue = false;
     this.stopTickTimer();
     this.clearRetryTimer();
+    WorkspaceUI.updateHostID('');
     if (this.pageLoaded) {
       this.controller.runJavaScript(buildStopScript()).catch((): void => {});
       // 同时发送可选控制 envelope，兼容只监听桥的宿主脚本实现。
@@ -239,6 +256,7 @@ export class MobileHostController {
       if (ensured.hostId.length === 0 || ensured.uid.length === 0 || ensured.uid !== uid) {
         throw new Error('ensure returned an invalid host identity');
       }
+      WorkspaceUI.updateHostID(ensured.hostId);
 
       let chosenComposite = '';
       if (!forceIssue && shouldReuseLocalComposite(localComposite, uid, ensured.hostId)) {
@@ -318,7 +336,7 @@ export class MobileHostController {
     deviceUUID: string): Promise<EnsureHostPayload> {
     const body = buildHostEnsureBody(deviceUUID, deviceInfo.marketName || '华为手机',
       'app', 'harmonyos', '');
-    const response: ApiResponse = await this.api.post(server, '/api/nc/ensure', body, {
+    const response: ApiResponse = await this.api.post(server, '/api/link/ensure', body, {
       'Authorization': 'Bearer ' + accessToken,
       'Origin': server
     });
@@ -333,7 +351,7 @@ export class MobileHostController {
   private async postIssue(server: string, accessToken: string, hostId: string,
     ttlSeconds: number): Promise<IssueHostPayload> {
     const body = buildHostIssueBody(hostId, ttlSeconds);
-    const response: ApiResponse = await this.api.post(server, '/api/nc/issue', body, {
+    const response: ApiResponse = await this.api.post(server, '/api/link/issue', body, {
       'Authorization': 'Bearer ' + accessToken,
       'Origin': server
     });
@@ -450,6 +468,33 @@ export class MobileHostController {
         throw new MobileHostError('unavailable', 'Time endpoint returned invalid response');
       }
       return { 'server_ms': nowMs };
+    }
+    if (method === 'ui_tabs') {
+      const tabId = Number(params['tab_id'] ?? 0);
+      const valueJSON = await WorkspaceUI.invoke(tabId, null);
+      return { 'value_json': valueJSON };
+    }
+    if (method === 'ui_script') {
+      const tabId = Number(params['tab_id'] ?? 0);
+      const script = String(params['script'] ?? '');
+      if (script.trim().length === 0) {
+        throw new MobileHostError('invalid_argument', 'ui_script requires non-empty script');
+      }
+      const ctx = new UiScriptContext(
+        String(params['user_id'] ?? ''),
+        String(params['session_id'] ?? ''),
+        String(params['agent_id'] ?? '')
+      );
+      const valueJSON = await WorkspaceUI.invoke(tabId, script, ctx);
+      return { 'value_json': valueJSON };
+    }
+    if (method === 'host_bridge_result') {
+      WorkspaceHostBridge.complete(params);
+      return { 'ok': true };
+    }
+    if (method === 'host_bridge_event') {
+      WorkspaceHostBridge.pushEvent(params);
+      return { 'ok': true };
     }
     if (method.startsWith('fs_')) {
       return this.fsBridge.invoke(method, params);

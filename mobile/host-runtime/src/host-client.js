@@ -3,7 +3,7 @@
 import { wsconnect as defaultWsConnect } from "@nats-io/nats-core";
 import {
   TOOL_PROTOCOL, ActionExec, ActionFS, ActionCancel,
-  parseDeviceCredential, capsSubject, presenceSubject, hostInboxSubject, natsSubject,
+  parseDeviceCredential, capsSubject, presenceSubject, natsSubject,
   decodeEnvelopeBytes, natsVerify, natsRelayVerify, replyOK, replyError, connectClientName, isProtocolUpgradeRequired,
   CONNECT_PROTOCOL_VERSION, protocolVersionAtLeast, isProtocolVersionLabel,
 } from "./protocol.js";
@@ -11,6 +11,7 @@ import { deriveKTool } from "./crypto.js";
 import { FaultError, asFault, fsFault } from "./errors.js";
 import { JSScriptSandbox } from "./sandbox.js";
 import { TextFS } from "./fs-text.js";
+import { TypedFS } from "./fs-typed.js";
 
 const PRESENCE_INTERVAL_MS = 15000;
 const CLOCK_SYNC_INTERVAL_MS = 30 * 60 * 1000;
@@ -20,7 +21,7 @@ export function resolveNatsUrl(serverOrigin) {
   const u = new URL(serverOrigin);
   const proto = (u.protocol === "http:" || u.protocol === "ws:") ? "ws:" : "wss:";
   const prefix = u.pathname.replace(/\/+$/, "");
-  return `${proto}//${u.host}${prefix}/api/nc`;
+  return `${proto}//${u.host}${prefix}/api/link`;
 }
 
 function normalizeVersion(v) {
@@ -39,6 +40,42 @@ function isCredentialFailure(value) {
   return detail.includes("authorization") || detail.includes("authentication") ||
     detail.includes("invalid credential") || detail.includes("expired") || detail.includes("unauthorized");
 }
+
+const validBridgeTokenList = (suffix, allowWild) => {
+  if (typeof suffix !== "string" || !suffix || suffix.length > 512 || suffix !== suffix.trim()) return false;
+  if (suffix.startsWith(".") || suffix.endsWith(".") || suffix.includes("..")) return false;
+  if (suffix.includes("tools.req") || suffix === "hup" || suffix.startsWith("hup.") || suffix.includes(".hup.")) return false;
+  const parts = suffix.split(".");
+  for (const part of parts) {
+    if (!part) return false;
+    if (part === "*") {
+      if (!allowWild) return false;
+      continue;
+    }
+    for (const ch of part) {
+      const ok = (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || (ch >= "0" && ch <= "9") || ch === "_" || ch === "-";
+      if (!ok) return false;
+    }
+  }
+  return true;
+};
+
+// 与 host JWT Sub.Allow 对齐：只放行 s./aigc. 通知流与自身精确 rtc.in，不支持 > 多级通配。
+const validHostBridgeSubSuffix = (suffix, selfHostID) => {
+  if (!validBridgeTokenList(suffix, true)) return false;
+  if (suffix.startsWith("s.") || suffix.startsWith("aigc.")) return true;
+  return !!selfHostID && suffix === `hdn.${selfHostID}.rtc.in`;
+};
+
+// 与 host JWT Pub.Allow 对齐：只放行 hdn.{targetHostID}.rtc.in 信令发布。
+const validHostBridgePubSuffix = (suffix) => {
+  if (!validBridgeTokenList(suffix, false)) return false;
+  const parts = suffix.split(".");
+  return parts.length === 4 && parts[0] === "hdn" && parts[1] !== "" && parts[2] === "rtc" && parts[3] === "in";
+};
+
+const validBridgeOwner = (owner) =>
+  typeof owner === "string" && owner.length > 0 && owner.length <= 128 && owner.trim() === owner;
 
 export class MobileHostClient {
   constructor(options) {
@@ -64,6 +101,8 @@ export class MobileHostClient {
     this.lastClockSync = 0;
     this.nonces = new Map();
     this.activeRuns = new Map();
+    this.bridgeSubs = new Map(); // subId -> {suffix, sub, token}
+    this.bridgeOwner = ""; // 当前桥订阅归属的页面代次（新 owner 订阅时接管清理上一代）
     this.sandboxFactory = options.sandboxFactory || ((cfg) => new JSScriptSandbox(cfg));
   }
 
@@ -74,7 +113,9 @@ export class MobileHostClient {
     this.config = this.#normalizeConfig(config);
     this.identity = parseDeviceCredential(this.config.credential);
     this.kTool = await deriveKTool(this.identity.secret, this.identity.hostID);
-    this.textFS = new TextFS((method, params) => this.bridge.invoke(method, params), { workdir: "/" });
+    const nativeFS = (method, params) => this.bridge.invoke(method, params);
+    this.textFS = new TextFS(nativeFS, { workdir: "/" });
+    this.typedFS = new TypedFS(nativeFS, { workdir: "/" });
     this.retryMs = 2000;
     this.nextConnectAt = 0;
     this.#emitStatus("starting");
@@ -116,7 +157,7 @@ export class MobileHostClient {
       await task;
     } catch (err) {
       // 协议版本过低被拒是终态：NATS 会把自定义拒因抹成 Authorization Violation，
-      // 因此鉴权类失败时再查一次公开 /api/nc/protocol 比对服务端最低版本；确认过旧则
+      // 因此鉴权类失败时再查一次公开 /api/link/protocol 比对服务端最低版本；确认过旧则
       // 不重试，报明确升级客户端提示，由用户升级 App。
       const message = String(err?.message || err);
       let upgradeDetail = isProtocolUpgradeRequired(message) ? message : "";
@@ -150,7 +191,7 @@ export class MobileHostClient {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 5000);
     try {
-      const resp = await fetch(base + "/api/nc/protocol", { signal: ctrl.signal, cache: "no-store" });
+      const resp = await fetch(base + "/api/link/protocol", { signal: ctrl.signal, cache: "no-store" });
       if (!resp.ok) return null;
       const body = await resp.json();
       return isProtocolVersionLabel(body?.min_protocol_version) ? body.min_protocol_version : null;
@@ -195,7 +236,8 @@ export class MobileHostClient {
     if (this.stopped) { try { nc.close(); } catch {} return; }
 
     // 每次连上即重建订阅，代次内单次发布 caps；closed 回调只接管仍指向当前 nc 的连接。
-    const sub = nc.subscribe(hostInboxSubject(id.uid, id.hostID), {
+    const sub = nc.subscribe(natsSubject(id.uid, id.hostID), {
+      queue: id.hostID,
       callback: (err, msg) => {
         if (err) { this.log("host inbox error: " + String(err?.message || err)); return; }
         void this.#handleMsg(nc, msg);
@@ -205,6 +247,7 @@ export class MobileHostClient {
     this.nc = nc;
     this.sub = sub;
     this.connected = true;
+    this.#resubscribeBridgeSubs(nc);
     this.retryMs = 2000;
     this.nextConnectAt = 0;
     if (this.connectTimer) { clearTimeout(this.connectTimer); this.connectTimer = null; }
@@ -215,9 +258,12 @@ export class MobileHostClient {
       this.nc = null;
       this.sub = null;
       this.connected = false;
+      this.#markBridgeSubsDetached();
+      this.#pushBridgeEvent({ type: "state", state: "disconnected" });
       if (!this.stopped && !this.upgradeRequired) this.#scheduleRetry("nats connection closed");
     });
     this.#emitStatus("online");
+    this.#pushBridgeEvent({ type: "state", state: "connected" });
     this.log(`mobile host online: ${id.hostID} (${cfg.deviceType})`);
   }
 
@@ -269,6 +315,7 @@ export class MobileHostClient {
       hostname: cfg.hostname,
       device_info: { os: cfg.deviceType, arch: cfg.arch, num_cpu: cfg.numCpu },
       exec_lang: "js",
+      ui_bridge: cfg.uiBridge !== false,
       fs: { actions: this.fsEnabled ? actions : [] },
     };
     nc.publish(capsSubject(id.uid, id.hostID, id.credVer), JSON.stringify(caps));
@@ -377,7 +424,7 @@ export class MobileHostClient {
         throw new FaultError("permission_denied", "File proxy only permits fs");
       }
       if (r.action === ActionExec) {
-        const out = await this.#runExec(r, { uid: env.caller, origin, grantApproved: !!env.grant_approved, deadlineLocal });
+        const out = await this.#runExec(r, { uid: env.caller, origin, agentId: env.agent_id || "", grantApproved: !!env.grant_approved, deadlineLocal });
         reply(replyOK(reqID, out));
       } else if (r.action === ActionFS) {
         const result = await this.#runFS(r.fs);
@@ -409,7 +456,7 @@ export class MobileHostClient {
     const bridgeCall = (method, params) => this.bridge.invoke(method, params, { timeoutMs: budget });
     const sandbox = this.sandboxFactory({
       bridgeCall,
-      identity: { userId: caller.uid, sessionId: caller.origin, stdin: p.stdin || "" },
+      identity: { userId: caller.uid, sessionId: caller.origin, agentId: caller.agentId || "", stdin: p.stdin || "" },
       timeoutMs: budget,
     });
     this.activeRuns.set(r.request_id, { sandbox, uid: caller.uid, origin: caller.origin });
@@ -427,14 +474,108 @@ export class MobileHostClient {
   }
 
   async #runFS(f) {
-    if (f.method !== "text") {
-      throw fsFault("unsupported", `structured fs method ${f.method} is not supported on mobile JS host`);
-    }
     if (!this.fsEnabled) throw fsFault("unsupported", "mobile fs capability is disabled");
+    if (f.method !== "text") {
+      return await this.typedFS.run(f.method, f.args);
+    }
     const res = await this.textFS.run(f.action, f.args);
     const attrs = {};
     for (const [k, v] of Object.entries(res.attrs || {})) attrs[k] = String(v);
     return Object.keys(attrs).length ? { content: String(res.content ?? ""), attrs } : { content: String(res.content ?? "") };
+  }
+
+  // ---- 宿主通知桥（供同壳工作区 WebView 经原生 aicHost.call 调用） ----
+  // 只操作 host 自己的 nc 连接，网页不建任何 NATS 连接；suffix 拼 host 自身 uid 前缀。
+
+  bridgeStatus() {
+    return { connected: !!(this.connected && this.nc && !this.nc.isClosed()), host_id: this.identity?.hostID || "" };
+  }
+
+  async bridgeSub(subId, suffix, owner) {
+    if (typeof subId !== "string" || !subId || subId.length > 128 || subId.trim() !== subId || !validBridgeOwner(owner)) {
+      throw new FaultError("invalid_argument", "invalid bridge sub_id or owner");
+    }
+    if (!validHostBridgeSubSuffix(suffix, this.identity?.hostID || "")) {
+      throw new FaultError("invalid_argument", "invalid bridge suffix");
+    }
+    const nc = this.nc;
+    if (!nc || !this.connected || nc.isClosed()) throw new FaultError("unavailable", "host NATS is not connected");
+    if (this.bridgeOwner !== owner) {
+      // 页面代次接管：整体回收上一代页面的桥订阅，不依赖旧页面卸载时的异步退订。
+      for (const id of [...this.bridgeSubs.keys()]) this.#unsubBridgeHandle(id);
+      this.bridgeSubs.clear();
+      this.bridgeOwner = owner;
+    }
+    this.#unsubBridgeHandle(subId);
+    const token = {};
+    const entry = { suffix, token, sub: null };
+    entry.sub = this.#bridgeSubOn(nc, subId, suffix, token);
+    this.bridgeSubs.set(subId, entry);
+    // 确认 SUB 到达服务端后再回成功，页面收到 sub_ready 时订阅已生效。
+    // flush 失败时回滚本次订阅（本地退订 + 按 token 删 map 项），避免页面认为失败却仍收到推送；
+    // owner 代次接管已生效，保留新 owner 不复活上一代订阅。
+    try {
+      if (typeof nc.flush === "function") await nc.flush();
+    } catch (err) {
+      try { entry.sub?.unsubscribe(); } catch { /* best effort */ }
+      if (this.bridgeSubs.get(subId)?.token === token) this.bridgeSubs.delete(subId);
+      throw err;
+    }
+    return { ok: true };
+  }
+
+  async bridgeUnsub(subId, owner) {
+    // 旧页面代次迟到的退订不得误删新代次刚建立的订阅。
+    if (this.bridgeOwner !== owner) return { ok: true };
+    this.#unsubBridgeHandle(subId);
+    this.bridgeSubs.delete(subId);
+    return { ok: true };
+  }
+
+  async bridgePub(suffix, data) {
+    if (!validHostBridgePubSuffix(suffix)) throw new FaultError("invalid_argument", "invalid bridge suffix");
+    if (!this.nc || !this.connected || this.nc.isClosed()) throw new FaultError("unavailable", "host NATS is not connected");
+    this.nc.publish(`u.${this.identity.uid}.${suffix}`, String(data ?? ""));
+    return { ok: true };
+  }
+
+  #bridgeSubOn(nc, subId, suffix, token) {
+    const full = `u.${this.identity.uid}.${suffix}`;
+    return nc.subscribe(full, {
+      callback: (err, msg) => {
+        if (err || this.bridgeSubs.get(subId)?.token !== token) return;
+        const data = typeof msg.string === "function" ? msg.string() : new TextDecoder().decode(msg.data);
+        this.#pushBridgeEvent({ type: "msg", sub_id: subId, subject: msg.subject, data });
+      },
+    });
+  }
+
+  #unsubBridgeHandle(subId) {
+    const entry = this.bridgeSubs.get(subId);
+    if (entry?.sub) {
+      try { entry.sub.unsubscribe(); } catch { /* best effort */ }
+      entry.sub = null;
+    }
+  }
+
+  #markBridgeSubsDetached() {
+    for (const entry of this.bridgeSubs.values()) entry.sub = null;
+  }
+
+  #resubscribeBridgeSubs(nc) {
+    for (const [subId, entry] of this.bridgeSubs) {
+      if (entry.sub) { try { entry.sub.unsubscribe(); } catch { /* ignore */ } }
+      const token = {};
+      entry.token = token;
+      try { entry.sub = this.#bridgeSubOn(nc, subId, entry.suffix, token); }
+      catch { entry.sub = null; }
+    }
+  }
+
+  #pushBridgeEvent(payload) {
+    if (!this.bridge?.invoke) return;
+    try { void this.bridge.invoke("host_bridge_event", { payload }, { timeoutMs: 10000 }).catch(() => {}); }
+    catch { /* native bridge unavailable */ }
   }
 
   #cancelRun(cancelID, uid, origin) {
@@ -454,6 +595,12 @@ export class MobileHostClient {
     for (const run of this.activeRuns.values()) {
       try { run.sandbox.abort("cancelled"); } catch { /* best effort */ }
     }
+    for (const id of [...this.bridgeSubs.keys()]) {
+      this.#unsubBridgeHandle(id);
+    }
+    this.bridgeSubs.clear();
+    this.bridgeOwner = "";
+    if (this.nc) this.#pushBridgeEvent({ type: "state", state: "disconnected" });
     const sub = this.sub, nc = this.nc;
     this.sub = null;
     this.nc = null;

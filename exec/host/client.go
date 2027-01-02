@@ -12,6 +12,7 @@ package host
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 	"github.com/veypi/aic-pod/core/protocol"
@@ -35,12 +36,14 @@ import (
 
 // Options 客户端配置。
 type Options struct {
-	Commands      map[string]cfg.CommandConfig
-	CommandConfig map[string]cfg.CommandDefConfig
-	Transfers     hostfs.TransferConfig
-	Host          string // 平台地址（如 https://ivec-ai.com，可带路径前缀），NATS 端点据此推断
-	Key           string // 静态设备凭证复合串 <36位host_id>.<四段credential>
-	WorkDir       string // exec/fs 缺省工作区（§2.1.1 workdir 缺省值），默认 /tmp
+	Commands         map[string]cfg.CommandConfig
+	CommandConfig    map[string]cfg.CommandDefConfig
+	Transfers        hostfs.TransferConfig
+	Host             string           // 平台地址（如 https://ivec-ai.com，可带路径前缀），NATS 端点据此推断
+	Key              string           // 静态设备凭证复合串 <36位host_id>.<四段credential>（Session 非空时忽略）
+	Session          *SessionAuth     // 可选登录会话模式：Cookie/登录 token 换票据直连，免静态 Key 与 HMAC
+	UICommandHandler UICommandHandler // 可选界面命令处理器（`ui` 根命令转发目标）
+	WorkDir          string           // exec/fs 缺省工作区（§2.1.1 workdir 缺省值），默认 /tmp
 	// WalkRules 是目录遍历的三条跳过规则：隐藏目录、自定义忽略目录、
 	// 规模限制。零值 = 用库内缺省。
 	WalkRules   walkrules.Config
@@ -84,8 +87,21 @@ type Client struct {
 	hostID          string
 	uid             string
 	credVer         uint64
-	authToken       string // 凭证前 3 段 JWT（NATS CONNECT token / HTTP Bearer 上线形态；第 4 段 secret 不出设备）
-	secret          string // 凭证第 4 段（HKDF 根：K_tool / RTC 票据）
+	authToken       string // 静态模式凭证前 3 段 JWT；会话模式由 natsTokenFn 动态提供
+	secret          string // 仅静态 Key：凭证第 4 段（HKDF 根 K_tool）
+	allowUnsigned   bool   // 会话模式 true：tools.req 走平台专属 ACL 免 HMAC；零值 false 默认强制验签
+	natsTokenFn     func(context.Context) (string, error)
+	bearerFn        TokenProvider
+	rtcPubKey       []byte // 当前 rtcSvc 使用的平台验签公钥（rtcMu 守卫）
+	rtcEpoch        uint64 // stopRTC 递增；startRTC 锁外拉公钥后据此丢弃过期结果（rtcMu 守卫）
+	rtcConnsMu      sync.Mutex
+	rtcConns        map[string]remoteToolConn
+	rtcOpening      map[string]*pendingRemoteConn
+	uiMu            sync.RWMutex
+	uiHandler       UICommandHandler
+	bridgeMu        sync.Mutex
+	bridgeSubs      map[string]bridgeSubEntry
+	bridgeOwner     string // 当前桥订阅归属的工作区页面代次（新 owner 订阅时接管清理旧代次）
 	replay          *replayCache
 	// auth 跟踪服务端拒凭证的连续次数与时间窗（见 authTracker）：
 	// 平台侧几十秒的临时鉴权故障不该打死一台健康设备。
@@ -153,6 +169,7 @@ func New(opts Options) *Client {
 		perms:      perms,
 		logf:       logf,
 		walkPolicy: newWalkPolicy(),
+		uiHandler:  opts.UICommandHandler,
 	}
 	if identity, err := identityFromOptions(opts); err == nil {
 		c.installIdentity(identity)
@@ -218,9 +235,12 @@ func (c *Client) connect() error {
 			c.auth.resetRejects()
 			c.publishCaps(nc)
 			go c.syncClock()
+			go c.refreshRTCOnReconnect()
 			writeState(State{Connected: true, HostID: c.hostID, NATSURL: natsURL, Version: c.options().Version})
+			emitBridgeEvent(BridgeEvent{Type: BridgeEventState, State: "connected"})
 		}),
 		nats.DisconnectErrHandler(func(nc *nats.Conn, err error) {
+			emitBridgeEvent(BridgeEvent{Type: BridgeEventState, State: "disconnected"})
 			c.logf("NATS disconnected: %v", err)
 			if err == nil {
 				return
@@ -253,20 +273,32 @@ func (c *Client) connect() error {
 	}
 	c.logf("connected to NATS: %s", natsURL)
 
-	c.publishCaps(nc)
-
-	inbox, err := protocol.HostInboxSubject(c.uid, c.hostID)
+	// 精确订阅 tools.req（queue group 保证同 host 短暂多订阅也只投递一个成员）；
+	// 开启 RTC 时再精确订阅 rtc.in 信令主题。均为非通配订阅，职责单一。
+	toolsSubj, err := protocol.HostToolReqSubject(c.uid, c.hostID)
 	if err != nil {
 		nc.Close()
 		return err
 	}
-	// 每个请求独立 goroutine：避免 handler 阻塞造成 head-of-line 阻塞
-	if _, err := nc.Subscribe(inbox, func(msg *nats.Msg) { go c.handleMsg(msg) }); err != nil {
+	if _, err := nc.QueueSubscribe(toolsSubj, c.hostID, func(msg *nats.Msg) { go c.handleToolsMsg(msg) }); err != nil {
 		nc.Close()
-		return fmt.Errorf("subscribe: %w", err)
+		return fmt.Errorf("subscribe tools.req: %w", err)
 	}
-	c.logf("listening on %s", inbox)
+	c.logf("listening on %s (queue %s)", toolsSubj, c.hostID)
+	// rtc.in 对所有 Go host 订阅：不仅服务被叫（options.RTC），也收本端主动外呼 WebRTC 时的 answer/candidate。
+	{
+		rtcSubj, err := protocol.HostRTCInSubject(c.uid, c.hostID)
+		if err != nil {
+			nc.Close()
+			return err
+		}
+		if _, err := nc.Subscribe(rtcSubj, func(msg *nats.Msg) { go c.handleRTCSignal(msg.Data) }); err != nil {
+			nc.Close()
+			return fmt.Errorf("subscribe rtc.in: %w", err)
+		}
+	}
 
+	c.publishCaps(nc)
 	c.installConnection(nc)
 
 	if c.options().RTC {
@@ -312,48 +344,98 @@ func (c *Client) Close() error {
 
 // ---- RTC 直连应答（2026-09-10，libs/rtc） ----
 
-// startRTC 启动 RTC 应答服务：信令出向发布到 RtcOutSubject（natsauth host JWT
-// pub allow 已放行），设备命令使用独立签名票据（验签材料 = 设备凭据派生
-// direct key；认证租约由 peer 自持）。幂等（重连不重复启动——UDP mux 与
-// PeerConnection 生命周期独立于 NATS 连接）。
+// startRTC 启动 RTC 应答服务：对称信令向对端 rtc.in 发布，票据由平台 Ed25519 私钥
+// 签发、本端用平台公钥验签（不依赖静态 client_secret）。公钥未变时幂等复用；
+// 平台重启换钥（如未配固定 issuer_seed 时随机密钥）后，重连自动换用新公钥重建服务。
 func (c *Client) startRTC() error {
 	c.rtcMu.Lock()
-	defer c.rtcMu.Unlock()
-	if c.rtcSvc != nil {
+	epoch := c.rtcEpoch
+	c.rtcMu.Unlock()
+
+	pub, fetchErr := fetchRTCTicketPublicKey(resolveProtocolInfoURL(c.options().Host))
+	if fetchErr != nil {
+		c.rtcMu.RLock()
+		hasSvc := c.rtcSvc != nil
+		c.rtcMu.RUnlock()
+		if hasSvc {
+			c.logf("rtc ticket pubkey refresh failed, keep current service: %v", fetchErr)
+			return nil
+		}
+		return fetchErr
+	}
+	c.rtcMu.Lock()
+	if c.rtcEpoch != epoch {
+		c.rtcMu.Unlock()
+		return fmt.Errorf("rtc start superseded by concurrent stop")
+	}
+	if c.rtcSvc != nil && string(c.rtcPubKey) == string(pub) {
+		c.rtcMu.Unlock()
 		return nil
 	}
-	key, err := protocol.RtcDirectKey(c.secret, c.hostID)
+	svc, err := rtc.New(c.newRTCConfig(pub))
 	if err != nil {
+		c.rtcMu.Unlock()
 		return err
 	}
-	svc, err := rtc.New(c.newRTCConfig(key))
-	if err != nil {
-		return err
-	}
+	old := c.rtcSvc
 	c.rtcSvc = svc
+	c.rtcPubKey = append([]byte(nil), pub...)
+	c.rtcMu.Unlock()
+	if old != nil {
+		old.Close()
+		c.clearRemoteConns(old)
+	}
 	return nil
 }
 
+// refreshRTCOnReconnect 在 NATS 重连后异步刷新平台验签公钥（公钥未变时 startRTC 幂等复用）。
+func (c *Client) refreshRTCOnReconnect() {
+	if !c.options().RTC {
+		return
+	}
+	if err := c.startRTC(); err != nil {
+		c.logf("rtc pubkey refresh on reconnect failed: %v", err)
+	}
+}
+
+// ensureRTC 返回当前可用的 rtcSvc：已有实例直接复用（外呼缓存未命中不再额外打 HTTP 拉公钥）；
+// 公钥轮换刷新由 startRTC / refreshRTCOnReconnect 负责，本地尚无实例时在此首次启动。
+func (c *Client) ensureRTC() (*rtc.Service, error) {
+	c.rtcMu.RLock()
+	svc := c.rtcSvc
+	c.rtcMu.RUnlock()
+	if svc != nil {
+		return svc, nil
+	}
+	if err := c.startRTC(); err != nil {
+		return nil, err
+	}
+	c.rtcMu.RLock()
+	svc = c.rtcSvc
+	c.rtcMu.RUnlock()
+	if svc == nil {
+		return nil, fmt.Errorf("RTC service unavailable")
+	}
+	return svc, nil
+}
+
 // newRTCConfig 装配 RTC 应答服务配置（抽出以便锁定关键接线）。
-func (c *Client) newRTCConfig(key []byte) rtc.Config {
+func (c *Client) newRTCConfig(pubKey ed25519.PublicKey) rtc.Config {
 	return rtc.Config{
-		HostID:            c.hostID,
-		UserID:            c.uid,
-		CredentialVersion: c.credVer,
-		Key:               key,
-		// 票据时效校验用平台校准时钟（旧 hostauth.Access 即接 clockNow）：
-		// 宿主机系统时钟可能显著偏离平台（win 实测落后 70s），用原始
-		// time.Now 会把刚签发的票据判为「未生效/过期」。
+		HostID:          c.hostID,
+		UserID:          c.uid,
+		TicketPublicKey: pubKey,
+		// 票据时效校验用平台校准时钟（宿主机系统时钟可能显著偏离平台）。
 		Now:        clockNow,
 		Dispatch:   c.HandleTool,
 		Disconnect: c.DisconnectTools,
 		Streams:    c.streamResolver,
 		Send: func(sig *protocol.RtcSignal) {
 			nc := c.connection()
-			if nc == nil {
+			if nc == nil || sig.To == "" {
 				return
 			}
-			subj, err := protocol.RtcOutSubject(c.uid, c.hostID, c.credVer)
+			subj, err := protocol.HostRTCInSubject(c.uid, sig.To)
 			if err != nil {
 				return
 			}
@@ -395,6 +477,7 @@ func (c *Client) buildCaps() *protocol.Caps {
 		Mgmt:          c.buildMgmt(),
 		ToolProtocols: []string{protocol.ToolProtocol},
 		FS:            protocol.FSCaps{Actions: &actions},
+		UIBridge:      c.getUIHandler() != nil,
 	}
 }
 
@@ -409,7 +492,7 @@ func (c *Client) buildMgmt() *protocol.MgmtCaps {
 	if c.rtcSvc != nil {
 		commands := []string{"fs", "exec"}
 
-		m.Transports["rtc"] = protocol.TransportCaps{Enabled: true, Protocol: protocol.ToolProtocol, Commands: commands}
+		m.Transports["rtc"] = protocol.TransportCaps{Enabled: true, Protocol: protocol.RtcToolProtocol, Commands: commands}
 	}
 	return m
 }
@@ -417,14 +500,17 @@ func (c *Client) stopRTC() {
 	c.rtcMu.Lock()
 	svc := c.rtcSvc
 	c.rtcSvc = nil
+	c.rtcPubKey = nil
+	c.rtcEpoch++
 	c.rtcMu.Unlock()
 	if svc != nil {
 		svc.Close()
+		c.clearRemoteConns(svc)
 	}
 }
 
 func (c *Client) publishCaps(nc *nats.Conn) {
-	subj, err := protocol.CapsSubject(c.uid, c.hostID, c.credVer)
+	subj, err := protocol.CapsSubject(c.uid, c.hostID)
 	if err != nil {
 		c.logf("caps subject: %v", err)
 		return
@@ -449,10 +535,12 @@ func (c *Client) installConnection(nc *nats.Conn) {
 	c.ncMu.Lock()
 	c.nc, c.heartbeatCancel, c.heartbeatDone = nc, cancel, done
 	c.ncMu.Unlock()
+	c.resubscribeBridgeSubs(nc)
 	go func() { defer close(done); c.heartbeatLoop(ctx, nc) }()
 }
 
 func (c *Client) closeConnection() {
+	c.detachBridgeSubHandles()
 	c.ncMu.Lock()
 	nc, cancel, done := c.nc, c.heartbeatCancel, c.heartbeatDone
 	c.nc, c.heartbeatCancel, c.heartbeatDone = nil, nil, nil
@@ -485,7 +573,7 @@ func (c *Client) heartbeatLoop(ctx context.Context, nc *nats.Conn) {
 		if nc.IsClosed() {
 			return
 		}
-		subj, err := protocol.PresenceSubject(c.uid, c.hostID, c.credVer)
+		subj, err := protocol.PresenceSubject(c.uid, c.hostID)
 		if err != nil {
 			continue
 		}

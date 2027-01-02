@@ -58,6 +58,7 @@ struct Index {
   // 全屏后系统不做内容避让，显式用 avoidArea padding，并监听变化。
   @State private avoidTop: number = 0;
   @State private avoidBottom: number = 0;
+  @State private foregroundTick: number = 0;
   private win: window.Window | null = null;
 
   aboutToAppear(): void {
@@ -76,12 +77,16 @@ struct Index {
     };
     MobileHostForegroundBus.listener = (foreground: boolean): void => {
       this.mobileHost.setForeground(foreground);
+      if (foreground) {
+        this.foregroundTick++;
+      }
     };
     this.initAvoidArea();
     this.bootstrap();
   }
 
   onPageShow(): void {
+    this.foregroundTick++;
     this.mobileHost.setForeground(true);
     if (!this.ready) {
       return;
@@ -452,6 +457,7 @@ struct Index {
           server: this.server,
           theme: this.theme,
           language: this.language,
+          refreshTick: this.foregroundTick,
           signedIn: this.signedIn,
           userName: this.userName,
           history: this.settings.servers,

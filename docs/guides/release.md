@@ -24,7 +24,7 @@
 ### 0.x 版本号规则与协议升级协调
 
 - 本仓 `0.x` 阶段遵循 SemVer：**破坏性变更进位 minor**。v0.14.0 同时变更工具信封 `protocol` 标签（统一为 `ToolProtocol = "aic/1"`、HMAC 前缀 `"aic/1\n"`，废除 `hosts_nats/3`/`hosts_rtc/3`）与 CONNECT 版本门禁（完整标签常量 + 数值 `>=` 比较），因此进位 `v0.14.0` 而非 patch。线上命名唯一契约见 [../reference/hosts-tools.md](../reference/hosts-tools.md)「协议版本、信封标签与升级发现」。
-- **接入协议与信封硬门槛（先规划客户端升级）**：工具信封 `Request/Response.protocol` 与 HMAC 前缀不再接受旧的 `hosts_*` 标签；CONNECT `name` 要求数值版本 `>= ConnectProtocolVersion`（完整版本标签如 `"aic/1"`，未来 `"aic/1.1"` 时旧 `"aic/1"` 被拒，符合 `>=` 的同族新客户端继续用 `"aic/1"` 信封互签）。官方 `v0.13.4` 及更早 Pod 连上新后端会拒连或验签失败；升级提示由客户端被拒后查询公开 `GET /api/nc/protocol`（返回完整标签 `min_protocol_version`）本地比对触发。
+- **接入协议与信封硬门槛（先规划客户端升级）**：工具信封 `Request/Response.protocol` 与 HMAC 前缀不再接受旧的 `hosts_*` 标签；CONNECT `name` 要求数值版本 `>= ConnectProtocolVersion`（完整版本标签如 `"aic/1"`，未来 `"aic/1.1"` 时旧 `"aic/1"` 被拒，符合 `>=` 的同族新客户端继续用 `"aic/1"` 信封互签）。官方 `v0.13.4` 及更早 Pod 连上新后端会拒连或验签失败；升级提示由客户端被拒后查询公开 `GET /api/link/protocol`（返回完整标签 `min_protocol_version`）本地比对触发。
 - tag CI **只构建桌面（3 目标）和 CLI（5 目标）并建 GitHub Release**；**不构建 iOS / HarmonyOS App，也不刷 ESP32 固件**。近场外层协议本次改为 `aic_nearby/1` 且 `relay` 外层响应改用嵌套 `response` 字段，ESP 固件和 iOS App 必须同步重刷/重装。
 
 ### 跨仓发布顺序与不可复用已发版本规则（本版强约束）
@@ -39,9 +39,9 @@
 
 ### 上线顺序与缓存刷新检查
 
-- **建议切流顺序**：先发布客户端/固件安装载体并让管理员升级关键 Desktop / CLI 设备、刷好 ESP 固件、分发新版移动 App（或明确接受升级窗口内离线）→ 部署新版 `aic` 后端（含新 `/api/nc/protocol` 路由与 `natsauth` 版本门禁）→ 同步刷新前端静态与技能包资源。
+- **建议切流顺序**：先发布客户端/固件安装载体并让管理员升级关键 Desktop / CLI 设备、刷好 ESP 固件、分发新版移动 App（或明确接受升级窗口内离线）→ 部署新版 `aic` 后端（含新 `/api/link/protocol` 路由与 `natsauth` 版本门禁）→ 同步刷新前端静态与技能包资源。
 - **缓存刷新必测**：`ui/hosts/protocol.js` 等工具协议代码变了 `TOOL_PROTOCOL`。后端上线后必须按 `aic` 平台发布纪律刷新 ESA/CDN 边缘缓存，并用 `--resolve` 抽样验证多地边缘节点返回的入口 JS 与工具模块图一致指向新版本；同时清理或重新发布内嵌技能包以覆盖数据库里的旧 browser UI（触发 `skills.builtin` 指纹更新或后台手动重跑维护事件），并提醒仍在旧标签页的浏览器强刷。
-- **健康验证**：新后端起来后，抽查公开端点 `curl -i https://<平台域名>/api/nc/protocol` 返回 200、`Cache-Control: no-store` 和正确的完整标签 `min_protocol_version`（如 `"aic/1"`）；检查新版客户端上线 `caps.tool_protocols == ["aic/1"]` 且不再出现 `Authorization Violation` 循环。
+- **健康验证**：新后端起来后，抽查公开端点 `curl -i https://<平台域名>/api/link/protocol` 返回 200、`Cache-Control: no-store` 和正确的完整标签 `min_protocol_version`（如 `"aic/1"`）；检查新版客户端上线 `caps.tool_protocols == ["aic/1"]` 且不再出现 `Authorization Violation` 循环。
 
 ### CI 构建与 Release 触发
 

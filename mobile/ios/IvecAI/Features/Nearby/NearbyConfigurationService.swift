@@ -72,11 +72,11 @@ final class NearbyPlatformClient {
     }
 
     func ensure(_ body: [String: Any]) async throws -> [String: Any] {
-        try await post(path: "/api/nc/ensure", body: body)
+        try await post(path: "/api/link/ensure", body: body)
     }
 
     func issue(_ body: [String: Any]) async throws -> [String: Any] {
-        try await post(path: "/api/nc/issue", body: body)
+        try await post(path: "/api/link/issue", body: body)
     }
 
     private func post(path: String, body: [String: Any]) async throws -> [String: Any] {

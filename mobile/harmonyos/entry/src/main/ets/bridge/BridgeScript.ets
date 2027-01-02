@@ -7,8 +7,9 @@ export function preferencesLiteral(preferences: ShellPreferences): string {
 
 // 注入网页的 aicHost 引导脚本。幂等：重复注入只刷新偏好快照，不重复挂错误监听。
 // 快照放在脚本里，保证文档开始（root.html 自身脚本之前）就能读到设备偏好。
-export function bridgeScript(preferences: ShellPreferences, tabSessionJSON: string = 'null'): string {
+export function bridgeScript(preferences: ShellPreferences, tabSessionJSON: string = 'null', nativeHostID: string = ''): string {
   const snapshot = preferencesLiteral(preferences);
+  const hostIDLit = JSON.stringify(nativeHostID || '');
   const tabSession = tabSessionJSON.replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   return `(function () {
   var prefs = ${snapshot};
@@ -55,7 +56,9 @@ export function bridgeScript(preferences: ShellPreferences, tabSessionJSON: stri
     window.aicHost = {
       version: 1,
       platform: 'harmonyos',
+      host_id: ${hostIDLit},
       capabilities: {
+        uiBridge: true,
         auth: true, accountDelete: true, settings: true, screenshot: true,
         share: false, clipboard: false, files: false, notify: false,
         external: false, deeplink: false, theme: true, locale: true

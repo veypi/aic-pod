@@ -45,11 +45,11 @@ enum NearbyTests {
         let log = RequestLog()
         URLProtocolStub.handler = { request, body in
             let path = request.url?.path ?? ""
-            if path == "/api/nc/ensure" {
+            if path == "/api/link/ensure" {
                 log.ensures.append(body)
                 return ["host_id": "child-host", "host_ref": "0002", "uid": "owner"]
             }
-            if path == "/api/nc/issue" {
+            if path == "/api/link/issue" {
                 log.issues.append(body)
                 return [
                     "host_id": "child-host", "host_ref": "0002", "uid": "owner",

@@ -22,7 +22,7 @@ func TestHandleNATSRelayNeverFallsBackToLocalExecution(t *testing.T) {
 	c, _ := testClient(t)
 	relay := &testNearbyRelay{}
 	c.opts.NearbyRelay = relay
-	subject, _ := protocol.NatsSubject("owner", "host_1")
+	subject, _ := protocol.HostToolReqSubject("owner", "host_1")
 	envelope := protocol.NatsRequest{
 		HostID: "child_1", RelayHostID: "host_1", Subject: subject, Caller: "owner",
 		Nonce: "relay-nonce", Deadline: time.Now().Add(time.Minute).UnixMilli(),

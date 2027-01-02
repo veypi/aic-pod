@@ -11,8 +11,7 @@ import (
 )
 
 var (
-	main      atomic.Pointer[mygo.Window]
-	keepalive atomic.Bool
+	main atomic.Pointer[mygo.Window]
 )
 
 // open 建主窗口（平台页）与桥。没登录时它先藏着，由原生登录窗接手；
@@ -48,6 +47,8 @@ func open() {
 		},
 	})
 	main.Store(win)
+	// Windows 下 WebView2 原生加速器层吃掉 Alt 组合键：挂隐藏菜单加速键表截住后推回页面 keymap。
+	installDesktopKeyFilter(win)
 	appHost.attach(web, win)
 	watchPlatform(win, home)
 	// 渲染进程崩了（WebKit 崩 / 内存压力）就重载，别停在白屏。
@@ -86,9 +87,7 @@ func open() {
 	})
 	startLink(web, trigger)
 	trayOnce.Do(installTray)
-	if signedIn {
-		ensureKeepalive()
-	} else {
+	if !signedIn {
 		openLogin()
 	}
 }
